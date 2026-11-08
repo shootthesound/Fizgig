@@ -77,3 +77,4 @@ packaging==25.0  # Explicit — used by src/fizgig/training/trainer.py for Versi
 # Status bar / system metrics
 psutil>=5.9  # system-RAM checks (sample-model cache) + status bar
 nvidia-ml-py>=12.0  # fast GPU VRAM reads for the status bar (falls back to nvidia-smi)
+hidapi>=0.14  # Stream Deck support (Preferences > Stream Deck); its wheels carry the HID library

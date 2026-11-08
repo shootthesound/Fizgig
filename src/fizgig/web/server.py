@@ -58,6 +58,10 @@ MEDIA = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".avif", ".gif", ".wav", ".mp
 LOCAL_HOSTS = {"localhost", "127.0.0.1", "[::1]", "::1"}
 
 TOKEN = secrets.token_urlsafe(24)       # this server's session token, placed in the page it serves
+# the Stream Deck's own calls (web/deck/controller.py, in this process): never sent to a page; accepted from this
+# computer only, in place of a login when a password is set
+_DECK_KEY = secrets.token_urlsafe(24)
+_deck_tab = {"tab": "", "at": 0.0}      # a tab the deck asked the open page to show (read with /api/run)
 _SESSION_KEY = [""]          # the logins' key, kept in prefs.json so a login outlives a restart; Log out everywhere
                              # replaces it
 
@@ -2888,6 +2892,10 @@ class Handler(BaseHTTPRequestHandler):
     def _logged_in(self):
         if not self.password:
             return True
+        deck = self.headers.get("X-Fizgig-Deck") or ""
+        if deck and hmac.compare_digest(deck, _DECK_KEY) and \
+                self.client_address[0] in ("127.0.0.1", "::1", "::ffff:127.0.0.1"):
+            return True
         for part in (self.headers.get("Cookie") or "").split(";"):
             k, _, v = part.strip().partition("=")
             if k == "fizgig_session" and hmac.compare_digest(v, self._session()):
@@ -2989,6 +2997,12 @@ class Handler(BaseHTTPRequestHandler):
             if shared:                               # the desktop's choice, if it made one since
                 st["image_folder"] = shared
             return self.json(st)
+        if path == "/api/deck":                      # Preferences > Stream Deck: whether it's on, and how it is
+            from fizgig.web.deck import controller as deck, device as deck_dev
+            p = load_prefs()
+            return self.json({"enabled": str(p.get("stream_deck") or "") == "1",
+                              "brightness": deck.CONTROLLER.brightness(), "status": deck.CONTROLLER.status,
+                              "installed": deck_dev.hid_module() is not None})
         if path == "/api/trigger":                   # the training folder's trigger word
             return self.json({"word": folder_trigger((qs.get("folder") or [""])[0])})
         if path == "/api/fetch":
@@ -3389,6 +3403,7 @@ class Handler(BaseHTTPRequestHandler):
             with _lock:
                 r = {k: v for k, v in _run.items() if k != "proc"}
                 r["running"] = _run["proc"] is not None and _run["proc"].poll() is None
+            r["deck_tab"] = dict(_deck_tab)
             r["resume"] = r.get("resume") if r["state"] == "paused" else ""
             from fizgig.web import helpers
             r["move"] = helpers.move_status()
@@ -4187,6 +4202,18 @@ class Handler(BaseHTTPRequestHandler):
                     return self.json({"error": "A fine-tune saves and previews at whole rotations only."}, 400)
                 open(os.path.join(out, f".{what}_now"), "w").close()
                 return self.json({"ok": True})
+            if path == "/api/deck":                  # Preferences > Stream Deck: on / off, brightness
+                from fizgig.web.deck import controller as deck
+                ch = {}
+                if "enabled" in b:
+                    ch["stream_deck"] = "1" if b.get("enabled") else "0"
+                if "brightness" in b:
+                    ch["stream_deck_brightness"] = str(max(10, min(100, int(b.get("brightness") or 70))))
+                update_prefs(ch)
+                if deck.CONTROLLER.deck is not None and "brightness" in b:
+                    deck.CONTROLLER.deck.brightness(deck.CONTROLLER.brightness())
+                deck.CONTROLLER.start()
+                return self.json({"ok": True})
             if path == "/api/pause":
                 with _lock:
                     out, running = _run["output_dir"], _run["proc"] is not None and _run["proc"].poll() is None
@@ -4932,6 +4959,8 @@ def run_server(host, port=None, password=None, password_arg=False, open_browser=
     if str(load_prefs().get("update_check", "1")) != "0":     # Preferences > Network: Check for new releases
         __import__("fizgig.web.update_check", fromlist=["x"]).start()   # a newer release? (the About button says)
     threading.Thread(target=_poll_stats_loop, daemon=True).start()
+    if not on_pod():                                   # Preferences > Stream Deck (idle unless it's switched on)
+        __import__("fizgig.web.deck.controller", fromlist=["x"]).CONTROLLER.start()
     # the page's first ask is the schema, and its first build imports torch (block maps, the optimizer list): seconds,
     # more on a slow disk. Built now, while the window or browser opens, the page has it sooner (#249)
     def _warm():

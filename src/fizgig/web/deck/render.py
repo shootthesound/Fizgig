@@ -1,0 +1,325 @@
+"""Stream Deck key pictures, in Fizgig's palette (static/style.css): a tile with an icon and a label, live numbers, a
+progress ring, a loss sparkline, a preview thumbnail, and a picture cut across the whole deck. Icons are drawn as
+shapes, so they look the same on every OS (no icon font). Everything is drawn at 4x and scaled down, for clean edges."""
+import math
+import os
+
+from PIL import Image, ImageDraw, ImageFont, ImageFilter
+
+S = 4                                  # supersampling
+BG = (18, 22, 29)                      # --bg-deep
+SURFACE = (26, 32, 41)                 # --bg-surface
+RAISED = (33, 40, 52)                  # --bg-raised
+TEXT = (240, 244, 248)                 # --text-primary
+SECOND = (147, 163, 181)               # --text-secondary
+MUTED = (102, 119, 138)                # --text-muted
+ACCENT = (59, 130, 246)                # --accent
+ACCENT_TEXT = (147, 197, 253)          # --accent-text
+SUCCESS = (16, 185, 129)
+WARNING = (245, 158, 11)
+DANGER = (239, 68, 68)
+SPECIAL = (139, 92, 246)
+TEAL = (20, 184, 166)
+
+_FONT_FILES = {
+    "bold": ("segoeuib.ttf", "DejaVuSans-Bold.ttf", "arialbd.ttf"),
+    "semi": ("seguisb.ttf", "DejaVuSans-Bold.ttf", "arialbd.ttf"),
+    "regular": ("segoeui.ttf", "DejaVuSans.ttf", "arial.ttf"),
+}
+_fonts = {}
+
+
+def font(kind, size):
+    key = (kind, size)
+    if key not in _fonts:
+        f = None
+        for name in _FONT_FILES[kind]:
+            for base in ("", r"C:\Windows\Fonts", "/usr/share/fonts/truetype/dejavu"):
+                try:
+                    f = ImageFont.truetype(os.path.join(base, name) if base else name, size)
+                    break
+                except OSError:
+                    continue
+            if f:
+                break
+        _fonts[key] = f or ImageFont.load_default()
+    return _fonts[key]
+
+
+def mix(a, b, t):
+    return tuple(int(round(a[i] + (b[i] - a[i]) * t)) for i in range(3))
+
+
+def canvas(px, top=None, bottom=None):
+    """A key's background: a soft vertical gradient (the colour's glow at the top fading to the deep background)."""
+    W = px * S
+    im = Image.new("RGB", (W, W), BG)
+    top = top or SURFACE
+    bottom = bottom or BG
+    d = ImageDraw.Draw(im)
+    for y in range(W):
+        d.line([(0, y), (W, y)], fill=mix(top, bottom, y / (W - 1)))
+    return im, d
+
+
+def finish(im, px):
+    return im.resize((px, px), Image.LANCZOS)
+
+
+def label(d, px, text, colour=SECOND, y=None, size=11, kind="semi"):
+    W = px * S
+    f = font(kind, size * S * px // 72)
+    t = text
+    while d.textlength(t, font=f) > W - 6 * S and len(t) > 2:
+        t = t[:-2] + "…"
+    d.text((W // 2, y if y is not None else W - 9 * S * px // 72), t, font=f, fill=colour, anchor="mm")
+
+
+def big(d, px, text, colour=TEXT, y=None, size=22, kind="bold"):
+    W = px * S
+    s = size
+    f = font(kind, s * S * px // 72)
+    while d.textlength(text, font=f) > W - 8 * S and s > 9:
+        s -= 1
+        f = font(kind, s * S * px // 72)
+    d.text((W // 2, y if y is not None else W // 2 - 4 * S), text, font=f, fill=colour, anchor="mm")
+
+
+# ---- icons: drawn in a box centred at (cx, cy) of half-size r (all in supersampled pixels) ----------------------
+def icon(d, name, cx, cy, r, col):
+    w = max(2, int(r * 0.16))
+    if name == "play":
+        d.polygon([(cx - r * .55, cy - r * .75), (cx - r * .55, cy + r * .75), (cx + r * .8, cy)], fill=col)
+    elif name == "pause":
+        d.rounded_rectangle([cx - r * .6, cy - r * .7, cx - r * .15, cy + r * .7], r * .12, fill=col)
+        d.rounded_rectangle([cx + r * .15, cy - r * .7, cx + r * .6, cy + r * .7], r * .12, fill=col)
+    elif name == "stop":
+        d.rounded_rectangle([cx - r * .62, cy - r * .62, cx + r * .62, cy + r * .62], r * .18, fill=col)
+    elif name == "camera":                        # Sample now
+        d.rounded_rectangle([cx - r * .85, cy - r * .5, cx + r * .85, cy + r * .65], r * .18, outline=col, width=w)
+        d.rectangle([cx - r * .3, cy - r * .72, cx + r * .3, cy - r * .5], fill=col)
+        d.ellipse([cx - r * .35, cy - r * .25, cx + r * .35, cy + r * .45], outline=col, width=w)
+    elif name == "save":                          # a disk
+        d.rounded_rectangle([cx - r * .75, cy - r * .75, cx + r * .75, cy + r * .75], r * .14, outline=col, width=w)
+        d.rectangle([cx - r * .45, cy - r * .75, cx + r * .35, cy - r * .25], fill=col)
+        d.rounded_rectangle([cx - r * .45, cy + r * .1, cx + r * .45, cy + r * .75], r * .08, outline=col, width=w)
+    elif name == "home":
+        d.polygon([(cx, cy - r * .8), (cx - r * .85, cy - r * .05), (cx + r * .85, cy - r * .05)], fill=col)
+        d.rectangle([cx - r * .55, cy - r * .1, cx + r * .55, cy + r * .75], fill=col)
+        d.rectangle([cx - r * .15, cy + r * .25, cx + r * .15, cy + r * .75], fill=BG)
+    elif name == "folder":                        # Start
+        d.polygon([(cx - r * .85, cy - r * .55), (cx - r * .25, cy - r * .55), (cx - r * .1, cy - r * .35),
+                   (cx + r * .85, cy - r * .35), (cx + r * .85, cy + r * .65), (cx - r * .85, cy + r * .65)], fill=col)
+    elif name == "crop":                          # Image Prep
+        d.line([(cx - r * .45, cy - r * .85), (cx - r * .45, cy + r * .45), (cx + r * .85, cy + r * .45)], fill=col, width=w)
+        d.line([(cx - r * .85, cy - r * .45), (cx + r * .45, cy - r * .45), (cx + r * .45, cy + r * .85)], fill=col, width=w)
+    elif name == "lines":                         # Captions
+        for i, f in enumerate((1, .8, .95, .55)):
+            y = cy - r * .6 + i * r * .4
+            d.rounded_rectangle([cx - r * .8, y - w * .5, cx - r * .8 + r * 1.6 * f, y + w * .5], w * .5, fill=col)
+    elif name == "spark":                         # Samples
+        for (sx, sy, sr) in ((0, 0, 1), (.55, -.5, .45), (-.55, .55, .35)):
+            x, y, rr = cx + sx * r, cy + sy * r, r * .55 * sr
+            d.polygon([(x, y - rr), (x + rr * .28, y - rr * .28), (x + rr, y), (x + rr * .28, y + rr * .28),
+                       (x, y + rr), (x - rr * .28, y + rr * .28), (x - rr, y), (x - rr * .28, y - rr * .28)], fill=col)
+    elif name == "bolt":                          # Training
+        d.polygon([(cx + r * .15, cy - r * .9), (cx - r * .55, cy + r * .1), (cx - r * .05, cy + r * .1),
+                   (cx - r * .2, cy + r * .9), (cx + r * .55, cy - r * .15), (cx + r * .05, cy - r * .15)], fill=col)
+    elif name == "list":                          # Runs
+        for i in range(3):
+            y = cy - r * .55 + i * r * .55
+            d.ellipse([cx - r * .85, y - w, cx - r * .85 + 2 * w, y + w], fill=col)
+            d.rounded_rectangle([cx - r * .45, y - w * .5, cx + r * .85, y + w * .5], w * .5, fill=col)
+    elif name == "bars":                          # Profiler
+        for i, h in enumerate((.5, 1, .7, .35)):
+            x = cx - r * .8 + i * r * .45
+            d.rounded_rectangle([x, cy + r * .75 - r * 1.5 * h, x + r * .3, cy + r * .75], r * .06, fill=col)
+    elif name == "sliders":                       # Studio
+        for i, k in enumerate((.3, -.4, .55)):
+            x = cx - r * .6 + i * r * .6
+            d.line([(x, cy - r * .8), (x, cy + r * .8)], fill=col, width=max(1, w // 2))
+            d.ellipse([x - r * .2, cy + k * r - r * .2, x + r * .2, cy + k * r + r * .2], fill=col)
+    elif name == "crown":                         # Royale
+        d.polygon([(cx - r * .85, cy + r * .55), (cx - r * .85, cy - r * .45), (cx - r * .4, cy),
+                   (cx, cy - r * .7), (cx + r * .4, cy), (cx + r * .85, cy - r * .45), (cx + r * .85, cy + r * .55)],
+                  fill=col)
+    elif name == "funnel":                        # Extract
+        d.polygon([(cx - r * .85, cy - r * .7), (cx + r * .85, cy - r * .7), (cx + r * .15, cy + r * .1),
+                   (cx + r * .15, cy + r * .8), (cx - r * .15, cy + r * .65), (cx - r * .15, cy + r * .1)], fill=col)
+    elif name == "cloud":                         # Pods
+        d.ellipse([cx - r * .85, cy - r * .1, cx - r * .15, cy + r * .6], fill=col)
+        d.ellipse([cx - r * .45, cy - r * .6, cx + r * .4, cy + r * .4], fill=col)
+        d.ellipse([cx + r * .05, cy - r * .2, cx + r * .85, cy + r * .6], fill=col)
+        d.rectangle([cx - r * .5, cy + r * .2, cx + r * .5, cy + r * .6], fill=col)
+    elif name == "helpers":                       # two screens
+        for dx in (-.35, .35):
+            d.rounded_rectangle([cx + dx * r - r * .45, cy - r * .55, cx + dx * r + r * .45, cy + r * .2], r * .08,
+                                outline=col, width=w)
+        d.line([(cx - r * .55, cy + r * .6), (cx + r * .55, cy + r * .6)], fill=col, width=w)
+    elif name == "chip":                          # GPU
+        d.rounded_rectangle([cx - r * .55, cy - r * .55, cx + r * .55, cy + r * .55], r * .12, outline=col, width=w)
+        for i in (-.3, 0, .3):
+            for (a, b) in (((cx + i * r, cy - r * .55), (cx + i * r, cy - r * .85)),
+                           ((cx + i * r, cy + r * .55), (cx + i * r, cy + r * .85)),
+                           ((cx - r * .55, cy + i * r), (cx - r * .85, cy + i * r)),
+                           ((cx + r * .55, cy + i * r), (cx + r * .85, cy + i * r))):
+                d.line([a, b], fill=col, width=max(1, w // 2))
+    elif name == "grid":                          # gallery
+        for gx in (-1, 1):
+            for gy in (-1, 1):
+                d.rounded_rectangle([cx + gx * r * .45 - r * .35, cy + gy * r * .45 - r * .35,
+                                     cx + gx * r * .45 + r * .35, cy + gy * r * .45 + r * .35], r * .08, fill=col)
+    elif name == "queue":
+        for i in range(3):
+            y = cy - r * .5 + i * r * .5
+            d.rounded_rectangle([cx - r * .85, y - w * .55, cx + r * .4, y + w * .55], w * .5, fill=col)
+        d.polygon([(cx + r * .5, cy - r * .3), (cx + r * .5, cy + r * .3), (cx + r * .9, cy)], fill=col)
+    elif name == "flag":
+        d.line([(cx - r * .55, cy - r * .85), (cx - r * .55, cy + r * .85)], fill=col, width=w)
+        d.polygon([(cx - r * .5, cy - r * .8), (cx + r * .75, cy - r * .5), (cx - r * .5, cy - r * .1)], fill=col)
+    elif name == "check":
+        d.line([(cx - r * .65, cy), (cx - r * .15, cy + r * .5), (cx + r * .7, cy - r * .5)], fill=col, width=w * 2,
+               joint="curve")
+    elif name == "cross":
+        d.line([(cx - r * .55, cy - r * .55), (cx + r * .55, cy + r * .55)], fill=col, width=w * 2)
+        d.line([(cx - r * .55, cy + r * .55), (cx + r * .55, cy - r * .55)], fill=col, width=w * 2)
+    elif name == "logo":                          # Fizgig's spark: a four-point star in a ring
+        d.ellipse([cx - r * .95, cy - r * .95, cx + r * .95, cy + r * .95], outline=col, width=w)
+        icon(d, "spark4", cx, cy, r * .75, col)
+    elif name == "spark4":
+        d.polygon([(cx, cy - r), (cx + r * .22, cy - r * .22), (cx + r, cy), (cx + r * .22, cy + r * .22),
+                   (cx, cy + r), (cx - r * .22, cy + r * .22), (cx - r, cy), (cx - r * .22, cy - r * .22)], fill=col)
+
+
+def tile(px, icon_name, text, col=ACCENT, glow=None, badge=None, dim=False, pressed=False):
+    """A plain action or tab key: an icon over a label, the icon's colour glowing at the top."""
+    top = mix(BG, col, 0.28 if not dim else 0.1)
+    if pressed:
+        top = mix(top, (255, 255, 255), 0.35)
+    im, d = canvas(px, top=top)
+    W = px * S
+    icon(d, icon_name, W // 2, int(W * .42), int(W * .26), mix(col, (255, 255, 255), .15) if not dim else mix(col, BG, .5))
+    label(d, px, text, TEXT if not dim else MUTED)
+    if badge:                                     # a small dot, top right: something to see
+        bcol = {"live": SUCCESS, "warn": WARNING, "bad": DANGER, "info": ACCENT}.get(badge, ACCENT)
+        rr = W * .09
+        d.ellipse([W - rr * 2.6, rr * .6, W - rr * .6, rr * 2.6], fill=bcol)
+    return finish(im, px)
+
+
+def ring(px, frac, centre, sub, col=ACCENT, title="", pulse=0.0):
+    """A progress ring (frac 0-1) round a big number, with a small line under it."""
+    im, d = canvas(px, top=mix(BG, col, .18 + .12 * pulse))
+    W = px * S
+    m = int(W * .1)
+    box = [m, m, W - m, W - m]
+    d.arc(box, 0, 360, fill=mix(BG, (255, 255, 255), .12), width=int(W * .06))
+    if frac > 0:
+        d.arc(box, -90, -90 + 360 * max(0.0, min(1.0, frac)), fill=col, width=int(W * .06))
+    if title:
+        label(d, px, title, SECOND, y=int(W * .3), size=9)
+    big(d, px, centre, TEXT, y=int(W * .5), size=19)
+    label(d, px, sub, ACCENT_TEXT if col == ACCENT else col, y=int(W * .7), size=10)
+    return finish(im, px)
+
+
+def stat(px, title, value, sub="", col=ACCENT):
+    """A live number: a title, the value big, a small line under it."""
+    im, d = canvas(px, top=mix(BG, col, .16))
+    W = px * S
+    label(d, px, title, SECOND, y=int(W * .2), size=10)
+    big(d, px, value, TEXT, y=int(W * .52), size=20)
+    if sub:
+        label(d, px, sub, mix(col, (255, 255, 255), .3), y=int(W * .82), size=10)
+    return finish(im, px)
+
+
+def sparkline(px, title, value, series, col=ACCENT):
+    """The loss: its value and a sparkline of the recent steps."""
+    im, d = canvas(px, top=mix(BG, col, .16))
+    W = px * S
+    label(d, px, title, SECOND, y=int(W * .16), size=10)
+    big(d, px, value, TEXT, y=int(W * .38), size=17)
+    pts = [v for v in series if v is not None][-40:]
+    if len(pts) >= 2:
+        lo, hi = min(pts), max(pts)
+        span = (hi - lo) or 1e-9
+        x0, x1, y0, y1 = W * .1, W * .9, W * .88, W * .58
+        xy = [(x0 + (x1 - x0) * i / (len(pts) - 1), y0 + (y1 - y0) * (v - lo) / span) for i, v in enumerate(pts)]
+        d.line(xy, fill=col, width=max(2, int(W * .025)), joint="curve")
+        d.ellipse([xy[-1][0] - W * .03, xy[-1][1] - W * .03, xy[-1][0] + W * .03, xy[-1][1] + W * .03], fill=TEXT)
+    return finish(im, px)
+
+
+def thumb(px, path, text="", flash=0.0):
+    """A preview picture on a key (square crop), with an optional caption strip; flash brightens a new one."""
+    try:
+        with Image.open(path) as src:
+            im = src.convert("RGB")
+    except Exception:
+        return tile(px, "spark", text or "No preview yet", col=SPECIAL, dim=True)
+    w, h = im.size
+    s = min(w, h)
+    im = im.crop(((w - s) // 2, (h - s) // 2, (w - s) // 2 + s, (h - s) // 2 + s)).resize((px, px), Image.LANCZOS)
+    if flash > 0:
+        im = Image.blend(im, Image.new("RGB", im.size, (255, 255, 255)), min(.6, flash))
+    if text:
+        big_im = im.resize((px * S, px * S), Image.LANCZOS)
+        d = ImageDraw.Draw(big_im, "RGBA")
+        W = px * S
+        d.rectangle([0, W - 17 * S * px // 72, W, W], fill=(0, 0, 0, 150))
+        label(d, px, text, TEXT, size=10)
+        im = finish(big_im, px)
+    return im
+
+
+def wall(path, cols, rows, px, gap=0):
+    """A picture cut across the whole deck: {key: image} (the deck's bezel between keys is left out of the picture
+    by cutting `gap` pixels between keys)."""
+    W, H = cols * px + (cols - 1) * gap, rows * px + (rows - 1) * gap
+    try:
+        with Image.open(path) as src:
+            im = src.convert("RGB")
+    except Exception:
+        return {}
+    w, h = im.size
+    if w / h > W / H:
+        nw = int(h * W / H)
+        im = im.crop(((w - nw) // 2, 0, (w - nw) // 2 + nw, h))
+    else:
+        nh = int(w * H / W)
+        im = im.crop((0, (h - nh) // 2, w, (h - nh) // 2 + nh))
+    im = im.resize((W, H), Image.LANCZOS)
+    out = {}
+    for r in range(rows):
+        for c in range(cols):
+            x, y = c * (px + gap), r * (px + gap)
+            out[r * cols + c] = im.crop((x, y, x + px, y + px))
+    return out
+
+
+def colour_wave(cols, rows, px, t, col=ACCENT):
+    """The hello animation: a soft band of colour sweeping across the keys (t 0-1)."""
+    out = {}
+    for r in range(rows):
+        for c in range(cols):
+            pos = (c + r * .35) / (cols + rows * .35)
+            k = max(0.0, 1 - abs(t * 1.6 - .3 - pos) * 3.2)
+            im = Image.new("RGB", (px, px), mix(BG, col, k))
+            if k > .55:
+                d = ImageDraw.Draw(im)
+                icon(d, "spark4", px // 2, px // 2, int(px * .18 * k), mix(col, (255, 255, 255), .6))
+            out[r * cols + c] = im
+    return out
+
+
+def hold_ring(px, frac, text="Hold to stop", col=DANGER):
+    """A destructive key held down: a ring filling round its icon until it fires."""
+    im, d = canvas(px, top=mix(BG, col, .35))
+    W = px * S
+    box = [int(W * .22), int(W * .07), int(W * .78), int(W * .63)]      # round the icon, clear of the label
+    d.arc(box, 0, 360, fill=mix(col, BG, .35), width=int(W * .06))
+    d.arc(box, -90, -90 + 360 * frac, fill=TEXT, width=int(W * .06))
+    icon(d, "stop", W // 2, int(W * .35), int(W * .13), TEXT)
+    label(d, px, text, TEXT, size=9)
+    return finish(im, px)

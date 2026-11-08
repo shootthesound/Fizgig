@@ -169,6 +169,19 @@ With a run training, captioning only starts if the card has room for it beside t
 
 <p align="center"><img src="assets/screenshots/captions.png" alt="Captions: every picture with its caption, to read and edit" width="800"></p>
 
+## Stream Deck
+
+Fizgig can run an Elgato Stream Deck plugged into the computer it runs on (the 15-key Stream Deck and MK.2, and the 32-key XL), with no Elgato software. Tick **Use my Stream Deck** in Preferences. Fizgig takes over the whole deck while it's on, so close the Elgato Stream Deck app first; untick it to give the deck back.
+
+- **Home:** a key for every tab (pressing one also switches this page to that tab), the run's status as a progress ring, the newest preview and the GPU's temperature and memory.
+- **Training:** the epoch, loss with a sparkline, time left and speed; Start (or Resume), Pause, Stop, Sample now and Save now; the newest preview, the GPU, the queue (press to start the next run), and keys to Samples and Runs. **Stop is hold-to-stop**: a ring fills while you hold it, and a tap does nothing.
+- **Samples:** the newest preview of each prompt, Sample now, and the newest preview overall.
+- **Hold any preview key** to see that picture across the whole deck; let go to come back.
+- When a run finishes, a green wave crosses the deck and its last preview fills it for a few seconds. A failed run turns the status key red.
+- After ten quiet minutes the deck dims; your first press only wakes it. Brightness is set in Preferences.
+
+On Linux, the deck needs a udev rule allowing your user to open it (the Stream Deck's USB vendor is `0fd9`).
+
 ## Edit LoRA previews
 
 An Edit LoRA's previews come from the Training tab's Edit pairs card: each round applies your **Edit instruction** to the **Test photo**. Set a test photo the LoRA never trains on to see whether it learned the edit itself; with none set, the previews use your first original. To preview several instructions, for a LoRA trained on more than one kind of edit, put one per line in the **Edit instruction** box: each renders on the test photo every round. **Write captions** saves only the first line as the photos' caption. While a run trains, instructions typed in the Samples tab's **Prompts** with **Change the previews of the run going now** ticked replace its previews from the next one.

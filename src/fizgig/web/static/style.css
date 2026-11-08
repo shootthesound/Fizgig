@@ -2703,3 +2703,8 @@ a.google-pill:visited { color: var(--text-primary); }
 .google-pill .g-b { fill: var(--google-blue); }
 .google-pill .g-y { fill: var(--google-yellow); }
 .google-pill .g-g { fill: var(--google-green); }
+
+/* Preferences > Stream Deck */
+.deck-level { width: 220px; }
+.deck-status { font-weight: 600; }
+.deck-status.deck-on { color: var(--success-text); }

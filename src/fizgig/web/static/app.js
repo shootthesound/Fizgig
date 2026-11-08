@@ -981,6 +981,7 @@ function renderPrefs() {
   if (S.pod) host.append(podCard());
   host.append(webPortCard());
   if (!S.pod) host.append(networkCard());
+  if (!S.pod) host.append(deckCard());
   host.append(dataFolderCard());
   host.append(outputFolderCard());
   host.append(foldersCard());
@@ -1521,6 +1522,40 @@ function networkCard() {
         "box says when one is out). Off: no check unless you press Check for updates in the About box."})));
 }
 
+// Preferences > Stream Deck: Fizgig drives a Stream Deck plugged into this computer by itself (web/deck/)
+function deckCard() {
+  const on = el("input", {type: "checkbox"});
+  const level = el("input", {type: "range", min: "10", max: "100", step: "5", class: "deck-level"});
+  const status = el("div", {class: "field-hint deck-status"});
+  const show = (d) => {
+    on.checked = !!d.enabled; level.value = d.brightness || 70;
+    status.textContent = !d.installed ? "The Stream Deck support isn't installed yet: run the updater." :
+      d.enabled ? d.status : "Off.";
+    status.classList.toggle("deck-on", !!d.enabled && /^Connected/.test(d.status || ""));
+  };
+  const load = () => api("/api/deck").then(show).catch(() => {});
+  on.addEventListener("change", async () => {
+    await api("/api/deck", {enabled: on.checked}).catch(() => {});
+    status.textContent = on.checked ? "Looking for your Stream Deck…" : "Off.";
+    setTimeout(load, 1500); setTimeout(load, 4500);
+  });
+  level.addEventListener("change", () => api("/api/deck", {brightness: Number(level.value)}).catch(() => {}));
+  load();
+  return el("div", {class: "section-card"}, el("div", {class: "card-title"}, el("span", {text: "Stream Deck"})),
+    el("div", {class: "card-desc", text: "Run Fizgig from an Elgato Stream Deck plugged into this computer: a key for " +
+      "every tab, the run's progress, loss and time left, the newest preview, and Start, Pause, Stop, Sample now and " +
+      "Save now. Keys you press also switch this page to that tab."}),
+    el("div", {class: "card-content"},
+      el("label", {class: "checkbox-label"}, on, " Use my Stream Deck"),
+      el("div", {class: "field-hint", text: "Fizgig takes over the whole deck while this is on, so close the Elgato " +
+        "Stream Deck app first (only one program can use it). Untick to give it back."}),
+      status,
+      el("div", {class: "field-row"}, el("span", {class: "field-label", text: "Brightness:"}), level),
+      el("div", {class: "field-hint", text: "Tips: hold the preview key to see the newest preview across the whole " +
+        "deck; Stop is hold-to-stop, so a tap never ends a run; the deck dims after ten quiet minutes and your first " +
+        "press only wakes it."})));
+}
+
 // the web UI's port: saved by the first launch (8081, or the next free port if 8081 was taken)
 function webPortCard() {
   const input = el("input", {type: "number", min: "1024", max: "65535", class: "w-port", value: S.webPort || 8081});
@@ -1698,6 +1733,11 @@ const RUN_LABELS = {idle: "Idle", starting: "Starting", running: "Running", paus
 
 async function pollRun() {
   try { S.run = await api("/api/run"); } catch (e) { return; }
+  const dt = S.run.deck_tab;                      // the Stream Deck asked for a tab: show it (not on the first poll)
+  if (dt && dt.at) {
+    if (S.deckTabAt !== undefined && dt.at > S.deckTabAt && dt.tab) showTab(dt.tab);
+    S.deckTabAt = dt.at;
+  } else if (S.deckTabAt === undefined) S.deckTabAt = 0;
   resumeMarks();
   runSummary();
   if (training() !== S.wasTraining) {             // the LoRA lists' Studio buttons show only between runs

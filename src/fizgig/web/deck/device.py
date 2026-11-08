@@ -1,0 +1,117 @@
+"""A Stream Deck driven directly over USB HID (no Elgato software): find it, draw a key, read the keys, set the
+brightness. The protocol of the 15-key Original V2 / MK.2 and the 32-key XL (JPEG keys, 1024-byte image reports),
+as python-elgato-streamdeck (MIT) documents it; the transport is the `hidapi` package, whose wheels carry the HID
+library itself, so there is no DLL to install. Only one program can hold the deck: with the Elgato app running,
+open() fails and says so."""
+import io
+import threading
+
+ELGATO = 0x0FD9
+# product id -> (name, columns, rows, key pixels)
+MODELS = {
+    0x006D: ("Stream Deck", 5, 3, 72),              # Original V2
+    0x0080: ("Stream Deck MK.2", 5, 3, 72),
+    0x00A5: ("Stream Deck MK.2", 5, 3, 72),         # MK.2 (2024 revision)
+    0x006C: ("Stream Deck XL", 8, 4, 96),
+    0x008F: ("Stream Deck XL", 8, 4, 96),
+}
+_REPORT = 1024
+_HEADER = 8
+
+
+def hid_module():
+    """The hidapi module, or None when it isn't installed (the Stream Deck needs it; nothing else does)."""
+    try:
+        import hid
+        return hid
+    except Exception:
+        return None
+
+
+def find():
+    """[{path, product_id, name, serial, cols, rows, px}] for each supported deck plugged in."""
+    hid = hid_module()
+    if hid is None:
+        return []
+    out = []
+    for d in hid.enumerate(ELGATO):
+        m = MODELS.get(d.get("product_id"))
+        if m:
+            out.append({"path": d["path"], "product_id": d["product_id"], "name": m[0],
+                        "serial": d.get("serial_number") or "", "cols": m[1], "rows": m[2], "px": m[3]})
+    return out
+
+
+class Deck:
+    """One open deck. Thread-safe writes; read_keys() blocks up to `timeout_ms` for the next key report."""
+
+    def __init__(self, info):
+        hid = hid_module()
+        self.info = info
+        self.cols, self.rows, self.px = info["cols"], info["rows"], info["px"]
+        self.count = self.cols * self.rows
+        self._lock = threading.Lock()
+        self._dev = hid.device()
+        try:
+            self._dev.open_path(info["path"])
+        except Exception as e:
+            raise RuntimeError("the Stream Deck is in use by another program (close the Elgato Stream Deck app) "
+                               f"or can't be opened ({e})") from None
+        self._states = [False] * self.count
+
+    def close(self):
+        with self._lock:
+            try:
+                self._dev.close()
+            except Exception:
+                pass
+
+    def _feature(self, data):
+        payload = bytearray(32)
+        payload[:len(data)] = bytes(data)
+        with self._lock:
+            self._dev.send_feature_report(list(payload))
+
+    def reset(self):
+        """Back to the deck's own logo screen."""
+        self._feature([0x03, 0x02])
+
+    def brightness(self, percent):
+        self._feature([0x03, 0x08, max(0, min(100, int(percent)))])
+
+    def jpeg(self, image):
+        """A PIL image as the key's JPEG (sized to the key, flipped both ways as these decks show it)."""
+        from PIL import Image
+        im = image.convert("RGB")
+        if im.size != (self.px, self.px):
+            im = im.resize((self.px, self.px), Image.LANCZOS)
+        im = im.transpose(Image.FLIP_LEFT_RIGHT).transpose(Image.FLIP_TOP_BOTTOM)
+        b = io.BytesIO()
+        im.save(b, "JPEG", quality=94, subsampling=0)
+        return b.getvalue()
+
+    def set_key(self, key, data):
+        """Show `data` (JPEG bytes from jpeg()) on key `key` (0 = top left, row by row)."""
+        if not 0 <= key < self.count:
+            return
+        page, sent, left = 0, 0, len(data)
+        with self._lock:
+            while left > 0:
+                n = min(left, _REPORT - _HEADER)
+                header = [0x02, 0x07, key, 1 if n == left else 0, n & 0xFF, n >> 8, page & 0xFF, page >> 8]
+                payload = bytes(header) + data[sent:sent + n]
+                self._dev.write(list(payload + bytes(_REPORT - len(payload))))
+                sent += n
+                left -= n
+                page += 1
+
+    def read_keys(self, timeout_ms=100):
+        """[(key, pressed)] for keys whose state changed, from one report (empty when none came in time)."""
+        with self._lock:
+            data = self._dev.read(4 + self.count, timeout_ms)
+        if not data or len(data) < 4 + self.count:
+            return []
+        now = [bool(x) for x in data[4:4 + self.count]]
+        changed = [(k, now[k]) for k in range(self.count) if now[k] != self._states[k]]
+        self._states = now
+        return changed

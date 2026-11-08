@@ -176,7 +176,7 @@ Fizgig can run an Elgato Stream Deck plugged into the computer it runs on (the 1
 - **Home:** a key for every tab (pressing one also switches this page to that tab), the run's status as a progress ring, the newest preview and the GPU's temperature and memory.
 - **Training:** the epoch, loss with a sparkline, time left and speed; Start (or Resume), Pause, Stop, Sample now and Save now; the newest preview, the GPU, the queue (press to start the next run), and keys to Samples and Runs. **Stop is hold-to-stop**: a ring fills while you hold it, and a tap does nothing.
 - **Samples:** the newest preview of each prompt, Sample now, and the newest preview overall.
-- **Hold any preview key** to see that picture across the whole deck; let go to come back.
+- **Hold any preview key** to see that picture across the whole deck; let go to come back. While you hold it, the bottom row's other four keys move the picture left, right, up and down (to see what a gap between keys hides), the top-right key zooms in and the key under it zooms out.
 - When a run finishes, a green wave crosses the deck and its last preview fills it for a few seconds. A failed run turns the status key red.
 - After ten quiet minutes the deck dims; your first press only wakes it. Brightness is set in Preferences.
 

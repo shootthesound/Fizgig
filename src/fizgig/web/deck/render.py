@@ -273,29 +273,57 @@ def thumb(px, path, text="", flash=0.0):
     return im
 
 
-def wall(path, cols, rows, px, gap=0):
-    """A picture cut across the whole deck: {key: image} (the deck's bezel between keys is left out of the picture
-    by cutting `gap` pixels between keys)."""
+def wall(path, cols, rows, px, gap=0, zoom=1.0, cx=0.5, cy=0.5):
+    """A picture cut across the whole deck: {key: image}. The deck's bezel between keys is left out of the picture by
+    cutting `gap` pixels between keys. zoom (1 = the deck's shape filled) and the centre (cx, cy, 0-1 of the picture)
+    choose what part shows; the window is kept inside the picture. Returns ({key: image}, (cx, cy)) - the centre
+    after keeping it inside."""
     W, H = cols * px + (cols - 1) * gap, rows * px + (rows - 1) * gap
     try:
         with Image.open(path) as src:
             im = src.convert("RGB")
     except Exception:
-        return {}
+        return {}, (cx, cy)
     w, h = im.size
-    if w / h > W / H:
-        nw = int(h * W / H)
-        im = im.crop(((w - nw) // 2, 0, (w - nw) // 2 + nw, h))
+    if w / h > W / H:                       # the biggest deck-shaped window in the picture, then zoomed
+        ww, wh = h * W / H, h
     else:
-        nh = int(w * H / W)
-        im = im.crop((0, (h - nh) // 2, w, (h - nh) // 2 + nh))
-    im = im.resize((W, H), Image.LANCZOS)
+        ww, wh = w, w * H / W
+    ww, wh = ww / max(1.0, zoom), wh / max(1.0, zoom)
+    x0 = min(max(cx * w - ww / 2, 0), w - ww)
+    y0 = min(max(cy * h - wh / 2, 0), h - wh)
+    im = im.crop((int(x0), int(y0), int(x0 + ww), int(y0 + wh))).resize((W, H), Image.LANCZOS)
     out = {}
     for r in range(rows):
         for c in range(cols):
             x, y = c * (px + gap), r * (px + gap)
             out[r * cols + c] = im.crop((x, y, x + px, y + px))
-    return out
+    return out, ((x0 + ww / 2) / w, (y0 + wh / 2) / h)
+
+
+def control_mark(im, kind):
+    """A faint control glyph over a picture key (the preview viewer's arrows and zoom): left / right / up / down /
+    in / out, in a soft dark disc so it reads on any picture."""
+    px = im.size[0]
+    big_im = im.resize((px * S, px * S), Image.LANCZOS).convert("RGBA")
+    layer = Image.new("RGBA", big_im.size, (0, 0, 0, 0))
+    d = ImageDraw.Draw(layer)
+    W = px * S
+    cx, cy, r = W // 2, W // 2, int(W * .2)
+    d.ellipse([cx - r * 1.55, cy - r * 1.55, cx + r * 1.55, cy + r * 1.55], fill=(0, 0, 0, 105))
+    col = (255, 255, 255, 215)
+    if kind in ("in", "out"):
+        w = int(r * .32)
+        d.rounded_rectangle([cx - r, cy - w // 2, cx + r, cy + w // 2], w // 2, fill=col)
+        if kind == "in":
+            d.rounded_rectangle([cx - w // 2, cy - r, cx + w // 2, cy + r], w // 2, fill=col)
+    else:
+        rot = {"right": 0, "down": 90, "left": 180, "up": 270}[kind]
+        pts = [(r * .85, 0), (-r * .55, -r * .8), (-r * .2, 0), (-r * .55, r * .8)]
+        a = math.radians(rot)
+        d.polygon([(cx + x * math.cos(a) - y * math.sin(a), cy + x * math.sin(a) + y * math.cos(a)) for x, y in pts],
+                  fill=col)
+    return Image.alpha_composite(big_im, layer).convert("RGB").resize((px, px), Image.LANCZOS)
 
 
 def colour_wave(cols, rows, px, t, col=ACCENT):

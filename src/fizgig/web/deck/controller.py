@@ -59,6 +59,7 @@ class DeckController:
         self._last_press = time.time()
         self._dim = False
         self._overlay = None                   # (until, {key: image}): an animation or the preview wall over a page
+        self._view = None                      # the preview viewer while a preview key is held: picture, zoom, centre
         self._losses = []
         self._last_loss = None
         self._run_state = None
@@ -151,7 +152,7 @@ class DeckController:
                 spec.hold()
             elif spec and spec.wall and k not in self._fired and now - t0 >= WALL_HOLD_S:
                 self._fired.add(k)
-                self._show_wall(spec.wall, hold=True)
+                self._open_view(spec.wall, k)
         quiet = now - self._last_press > DIM_AFTER_S and not self._running()
         if quiet != self._dim:
             self._dim = quiet
@@ -167,12 +168,19 @@ class DeckController:
             self._down[k] = time.time()
             return
         self._down[k] = time.time()
+        if self._view is not None and k != self._view["held"]:     # the viewer open: its controls, nothing else
+            self._fired.add(k)
+            act = self._view["controls"].get(k)
+            if act:
+                self._view_move(act)
+            return
         self._fired.discard(k)
         self._flash[k] = time.time() + 0.12
 
     def _on_up(self, k):
         t0 = self._down.pop(k, None)
-        if self._overlay and self._overlay[0] == "held":      # the preview wall shown while held: back to the page
+        if self._view is not None and k == self._view["held"]:     # the held preview let go: back to the page
+            self._view = None
             self._overlay = None
             self._sent.clear()
         if k in self._fired:
@@ -259,10 +267,51 @@ class DeckController:
                 d.set_key(k, d.jpeg(im))
         self._sent.clear()
 
-    def _show_wall(self, path, hold=False, secs=4.0):
-        imgs = R.wall(path, self.deck.cols, self.deck.rows, self.deck.px, gap=self.deck.px // 4)   # the bezels
+    def _show_wall(self, path, secs=4.0):
+        """The picture across the deck for a few seconds (a run's end)."""
+        imgs, _c = R.wall(path, self.deck.cols, self.deck.rows, self.deck.px, gap=self.deck.px // 4)   # the bezels
         if imgs:
-            self._overlay = ("held" if hold else time.time() + secs, imgs)
+            self._overlay = (time.time() + secs, imgs)
+
+    # the preview viewer: while a preview key is held, the picture fills the deck; the bottom row's other keys move it
+    # (left, right, up, down - to see what a bezel hides), top right zooms in and the key under it zooms out
+    def _open_view(self, path, held):
+        d = self.deck
+        bottom = [k for k in range((d.rows - 1) * d.cols, d.rows * d.cols) if k != held][:4]
+        controls = dict(zip(bottom, ("left", "right", "up", "down")))
+        for k, act in ((d.cols - 1, "in"), (2 * d.cols - 1, "out")):
+            if k != held and k not in controls:
+                controls[k] = act
+        self._view = {"path": path, "held": held, "zoom": 1.0, "cx": 0.5, "cy": 0.5, "controls": controls}
+        self._render_view()
+
+    def _view_move(self, act):
+        v = self._view
+        step = 0.12 / v["zoom"]
+        if act == "left":
+            v["cx"] -= step
+        elif act == "right":
+            v["cx"] += step
+        elif act == "up":
+            v["cy"] -= step
+        elif act == "down":
+            v["cy"] += step
+        elif act == "in":
+            v["zoom"] = min(6.0, v["zoom"] * 1.4)
+        elif act == "out":
+            v["zoom"] = max(1.0, v["zoom"] / 1.4)
+        self._render_view()
+
+    def _render_view(self):
+        v, d = self._view, self.deck
+        imgs, (v["cx"], v["cy"]) = R.wall(v["path"], d.cols, d.rows, d.px, gap=d.px // 4, zoom=v["zoom"],
+                                          cx=v["cx"], cy=v["cy"])
+        if not imgs:
+            self._view = None
+            return
+        for k, act in v["controls"].items():
+            imgs[k] = R.control_mark(imgs[k], act)
+        self._overlay = ("held", imgs)
 
     # ---- the run, read from the server --------------------------------------------------------------------------
     def _run(self):

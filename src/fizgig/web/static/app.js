@@ -1551,8 +1551,8 @@ function deckCard() {
         "Stream Deck app first (only one program can use it). Untick to give it back."}),
       status,
       el("div", {class: "field-row"}, el("span", {class: "field-label", text: "Brightness:"}), level),
-      el("div", {class: "field-hint", text: "Tips: hold the preview key to see the newest preview across the whole " +
-        "deck; Stop is hold-to-stop, so a tap never ends a run; the deck dims after ten quiet minutes and your first " +
+      el("div", {class: "field-hint", text: "Tips: hold a preview key to see it across the whole deck (while held, the " +
+        "bottom row moves it and the top-right two keys zoom); Stop is hold-to-stop, so a tap never ends a run; the deck dims after ten quiet minutes and your first " +
         "press only wakes it."})));
 }
 

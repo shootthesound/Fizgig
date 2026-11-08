@@ -42,6 +42,21 @@ def find():
     return out
 
 
+def clear():
+    """Every plugged-in deck back to its own logo: for the app window, whose stop of the server (TerminateProcess on
+    Windows) skips the server's own reset at exit."""
+    for info in find():
+        try:
+            d = Deck(info)
+        except RuntimeError:
+            continue
+        try:
+            d.reset()
+        except Exception:
+            pass
+        d.close()
+
+
 class Deck:
     """One open deck. Thread-safe writes; read_keys() blocks up to `timeout_ms` for the next key report."""
 

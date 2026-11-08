@@ -4896,6 +4896,10 @@ def _follow_parent(pid):
                 studio.stop_worker()
             except Exception:
                 pass
+            try:                                  # os._exit skips the Stream Deck's reset at exit
+                __import__("fizgig.web.deck.controller", fromlist=["x"]).CONTROLLER._close("Off")
+            except Exception:
+                pass
             os._exit(0)
 
 

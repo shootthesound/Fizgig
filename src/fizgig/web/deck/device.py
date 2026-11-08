@@ -1,10 +1,12 @@
 """A Stream Deck driven directly over USB HID (no Elgato software): find it, draw a key, read the keys, set the
 brightness. The protocol of the 15-key Original V2 / MK.2 and the 32-key XL (JPEG keys, 1024-byte image reports),
 as python-elgato-streamdeck (MIT) documents it; the transport is the `hidapi` package, whose wheels carry the HID
-library itself, so there is no DLL to install. Only one program can hold the deck: with the Elgato app running,
-open() fails and says so."""
+library itself, so there is no DLL to install. The HID library opens the deck shared, so the Elgato app and Fizgig
+could both drive it at once (each drawing over the other, a press reaching both): Fizgig keeps off it while the Elgato
+app runs (elgato_running)."""
 import io
 import threading
+import time
 
 ELGATO = 0x0FD9
 # product id -> (name, columns, rows, key pixels)
@@ -42,9 +44,31 @@ def find():
     return out
 
 
+ELGATO_BUSY = ("The Elgato Stream Deck app is using your deck: quit it (its tray icon > Quit) to use the deck "
+               "with Fizgig")
+_ELGATO_EXES = {"streamdeck.exe", "stream deck", "streamdeck"}   # Windows; macOS's app; its helper's name
+_elgato = [0.0, False]
+
+
+def elgato_running():
+    """Is Elgato's own Stream Deck app running (looked up at most every 2 s)?"""
+    now = time.time()
+    if now - _elgato[0] < 2.0:
+        return _elgato[1]
+    try:
+        import psutil
+        hit = any((p.info.get("name") or "").lower() in _ELGATO_EXES for p in psutil.process_iter(["name"]))
+    except Exception:
+        hit = False
+    _elgato[:] = [now, hit]
+    return hit
+
+
 def clear():
     """Every plugged-in deck back to its own logo: for the app window, whose stop of the server (TerminateProcess on
-    Windows) skips the server's own reset at exit."""
+    Windows) skips the server's own reset at exit. Not while the Elgato app runs: the deck is showing its keys."""
+    if elgato_running():
+        return
     for info in find():
         try:
             d = Deck(info)

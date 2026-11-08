@@ -15,7 +15,7 @@ import time
 import urllib.request
 
 from fizgig.web.deck import render as R
-from fizgig.web.deck.device import Deck, find, hid_module
+from fizgig.web.deck.device import ELGATO_BUSY, Deck, elgato_running, find, hid_module
 
 HOLD_STOP_S = 1.2            # Stop fires after this long held
 WALL_HOLD_S = 0.35           # a preview key held this long shows the picture across the deck
@@ -100,6 +100,10 @@ class DeckController:
                 self._close("Off")
                 time.sleep(1.0)
                 continue
+            if elgato_running():                 # Elgato's app has the deck: leave it be (and let go if we had it)
+                self._close(ELGATO_BUSY, reset=False)
+                time.sleep(1.0)
+                continue
             if self.deck is None:
                 if hid_module() is None:
                     self.status = "The Stream Deck support isn't installed (run the updater)"
@@ -130,10 +134,11 @@ class DeckController:
                 time.sleep(1.0)
         self._close("Off")
 
-    def _close(self, status):
+    def _close(self, status, reset=True):
         if self.deck is not None:
             try:
-                self.deck.reset()
+                if reset and not elgato_running():   # the Elgato app's keys stay as they are
+                    self.deck.reset()
             except Exception:
                 pass
             self.deck.close()

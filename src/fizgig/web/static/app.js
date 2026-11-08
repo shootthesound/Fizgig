@@ -1547,8 +1547,8 @@ function deckCard() {
       "Save now. Keys you press also switch this page to that tab."}),
     el("div", {class: "card-content"},
       el("label", {class: "checkbox-label"}, on, " Use my Stream Deck"),
-      el("div", {class: "field-hint", text: "Fizgig takes over the whole deck while this is on, so close the Elgato " +
-        "Stream Deck app first (only one program can use it). Untick to give it back."}),
+      el("div", {class: "field-hint", text: "Fizgig takes over the whole deck while this is on. If the Elgato Stream " +
+        "Deck app is running, Fizgig leaves the deck to it until you quit it. Untick to give the deck back."}),
       status,
       el("div", {class: "field-row"}, el("span", {class: "field-label", text: "Brightness:"}), level),
       el("div", {class: "field-hint", text: "Tips: hold a preview key to see it across the whole deck (while held, the " +

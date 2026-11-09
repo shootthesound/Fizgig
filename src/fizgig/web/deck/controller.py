@@ -80,7 +80,8 @@ class DeckController:
         self._preview_new_until = 0.0
         self._rep = {}                         # key -> next repeat time (a held - / +)
         self._st = {"mode": "groups", "side": "p", "zone": 0, "shown": 0, "new_until": 0.0, "save_msg": "",
-                    "saving": 0.0}
+                    "saving": 0.0, "show": "tweaked"}
+        self._pick = ""                        # Samples: the prompt picture tapped, shown on the bottom-left key
 
     # ---- life ---------------------------------------------------------------------------------------------------
     def start(self):
@@ -173,7 +174,7 @@ class DeckController:
             if spec and spec.hold and k not in self._fired and now - t0 >= spec.hold_s:
                 self._fired.add(k)
                 spec.hold()
-            elif spec and spec.wall and k not in self._fired and now - t0 >= WALL_HOLD_S:
+            elif spec and spec.wall and k == self._hold_key() and k not in self._fired and now - t0 >= WALL_HOLD_S:
                 self._fired.add(k)
                 self._open_view(spec.wall, k, spec.alt)
         quiet = now - self._last_press > DIM_AFTER_S and not self._running()
@@ -313,6 +314,10 @@ class DeckController:
 
     # the preview viewer: while a preview key is held, the picture fills the deck; the bottom row's other keys move it
     # (left, right, up, down - to see what a bezel hides), top right zooms in and the key under it zooms out
+    def _hold_key(self):
+        """The one key that holds a picture across the deck, on every page: bottom left."""
+        return (self.deck.rows - 1) * self.deck.cols
+
     def _open_view(self, path, held, alt=None):
         d = self.deck
         # the bottom row's right-hand four (bottom-left is where a preview is held on Training): the held key itself
@@ -543,7 +548,7 @@ class DeckController:
     def _page_home(self, r):
         px = self.deck.px
         keys = {0: self._status_key(r)}
-        slots = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+        slots = [1, 2, 3, 4, 5, 6, 7, 8, 9, 11, 12, 13]       # bottom left is the preview
         for slot, (tab, name, ic, col) in zip(slots, TABS):
             badge = None
             if tab == "training" and r.get("running"):
@@ -552,7 +557,7 @@ class DeckController:
                 badge = "bad"
             keys[slot] = Key(("tab", tab, badge), lambda n=name, i=ic, c=col, b=badge: R.tile(px, i, n, c, badge=b),
                              press=lambda t=tab: self._go(t))
-        keys[13] = self._preview_key(r)
+        keys[10] = self._preview_key(r)
         keys[14] = self._gpu_key()
         return keys
 
@@ -602,15 +607,25 @@ class DeckController:
             parts = os.path.basename(f).split("_")
             idx = next((parts[i + 1] for i, x in enumerate(parts[:-1]) if x.startswith("e") and x[1:].isdigit()), "00")
             latest.setdefault(idx, f)
+        name = lambda i: f"Prompt {int(i) + 1}" if i.isdigit() else ""
+        if self._pick not in latest.values():
+            self._pick = ""
         for slot, (idx, f) in zip([2, 3, 4, 7, 8, 9, 12, 13], sorted(latest.items())):
-            keys[slot] = Key(("sp", f, os.path.getmtime(f)),
-                             lambda f=f, i=idx: R.thumb(px, f, f"Prompt {int(i) + 1}" if i.isdigit() else ""),
-                             wall=f)
+            on = f == self._pick
+            keys[slot] = Key(("sp", f, os.path.getmtime(f), on),
+                             lambda f=f, i=idx, on=on: R.thumb(px, f, ("● " if on else "") + name(i), 0.25 if on else 0),
+                             press=lambda f=f: setattr(self, "_pick", "" if self._pick == f else f))
         running = r.get("running")
         keys[5] = Key(("sample", running), lambda: R.tile(px, "camera", "Sample now", R.SPECIAL, dim=not running),
                       press=lambda: self._now(5, "sample"))
         keys[6] = Key(("train",), lambda: R.tile(px, "bolt", "Training", R.ACCENT), press=lambda: self._go("training"))
-        keys[10] = self._preview_key(r, "Newest")
+        if self._pick:                            # the tapped prompt's picture: hold it here
+            f = self._pick
+            i = next(i for i, x in latest.items() if x == f)
+            keys[10] = Key(("sp-pick", f, os.path.getmtime(f)), lambda: R.thumb(px, f, f"{name(i)}: hold"), wall=f,
+                           press=lambda: setattr(self, "_pick", ""))
+        else:
+            keys[10] = self._preview_key(r, "Newest: hold")
         keys[11] = self._gpu_key()
         if not latest:
             keys[2] = Key(("nosp",), lambda: R.tile(px, "spark", "No previews yet", R.SPECIAL, dim=True))
@@ -618,9 +633,10 @@ class DeckController:
 
 
     # ---- Studio: the open page holds the sliders; these keys send it presses and draw what it reports ----------
-    # 0 Home   1 Baseline   2 Tweaked   3 Undo   4 Redo
+    # 0 Home   1 Baseline (tap: bottom left shows it)   2 Undo   3 Redo   4 Lucky
     # 5 -      6 the group  7 +         8 < group  9 group >
-    # 10 Lucky 11 Freeze    12 Groups / Blocks (Primary / Donor)   13 Hold: reset   14 Hold: save the LoRA
+    # 10 the picture (Tweaked, or Baseline; hold it across the deck)   11 Freeze   12 Groups / Blocks
+    # 13 Hold: reset   14 Hold: save the LoRA
     def _studio_send(self, **cmd):
         _srv().deck_studio_send(cmd)
 
@@ -671,18 +687,22 @@ class DeckController:
         frac = prog[0] / prog[1] if prog and prog[1] else None
         new = now < self._st["new_until"]
         spin = (round(now * 6) if frac is None else round(frac, 2)) if busy else None
+        show_b = self._st["show"] == "baseline" and bool(base)
+        flip = lambda: self._st.update(show="tweaked" if self._st["show"] == "baseline" else "baseline")
         if base:
-            keys[1] = Key(("st-b", base, shown), lambda: R.thumb(px, base, "Baseline"), wall=base, alt=tw or None,
-                          press=lambda: self._show_tab("studio"))
+            keys[1] = Key(("st-b", base, shown, show_b),
+                          lambda: R.thumb(px, base, "● Baseline" if show_b else "Baseline", 0.25 if show_b else 0),
+                          press=flip)
         else:
             keys[1] = Key(("st-b0",), lambda: R.tile(px, "spark", "Baseline", R.SPECIAL, dim=True))
+        pic, other, word = (base, tw, "Baseline") if show_b else (tw, base, "Tweaked")
 
-        def tweaked():
-            im = R.thumb(px, tw, "Tweaked", 0.35 if new else 0) if tw else R.tile(px, "spark", "Tweaked", R.SPECIAL,
-                                                                                   dim=True)
+        def picture():                                 # bottom left: the picture held across the deck (A/B inside)
+            im = R.thumb(px, pic, f"{word}: hold", 0.35 if new and not show_b else 0) if pic else \
+                R.tile(px, "spark", word, R.SPECIAL, dim=True)
             return R.spinner(im, now, frac) if busy else im
-        keys[2] = Key(("st-t", tw, shown, spin, new), tweaked, wall=tw or None, alt=base or None,
-                      press=lambda: self._show_tab("studio"))
+        keys[10] = Key(("st-pic", pic, shown, spin, new, word), picture, wall=pic or None, alt=other or None,
+                       press=flip if base else None)
         if not st.get("ready"):                       # nothing loaded: Start (the page's Start button)
             loading = sst.get("state") == "loading"
             keys[6] = Key(("st-start", loading, spin),
@@ -691,10 +711,10 @@ class DeckController:
                           press=None if loading else self._studio_start)
             return keys
         nu, nr = st.get("undo") or 0, st.get("redo") or 0
-        keys[3] = Key(("st-u", nu), lambda: R.tile(px, "undo", f"Undo {nu}" if nu else "Undo", R.ACCENT, dim=not nu),
-                      press=lambda: self._studio_send(op="undo") if nu else self._message(3, "Nothing to undo", R.MUTED))
-        keys[4] = Key(("st-r", nr), lambda: R.tile(px, "redo", f"Redo {nr}" if nr else "Redo", R.ACCENT, dim=not nr),
-                      press=lambda: self._studio_send(op="redo") if nr else self._message(4, "Nothing to redo", R.MUTED))
+        keys[2] = Key(("st-u", nu), lambda: R.tile(px, "undo", f"Undo {nu}" if nu else "Undo", R.ACCENT, dim=not nu),
+                      press=lambda: self._studio_send(op="undo") if nu else self._message(2, "Nothing to undo", R.MUTED))
+        keys[3] = Key(("st-r", nr), lambda: R.tile(px, "redo", f"Redo {nr}" if nr else "Redo", R.ACCENT, dim=not nr),
+                      press=lambda: self._studio_send(op="redo") if nr else self._message(3, "Nothing to redo", R.MUTED))
         # the group (or block) - / + move, with the ones either side of it
         tg = self._studio_targets(st)
         side, donor = self._st["side"], self._st["side"] == "d"
@@ -723,8 +743,8 @@ class DeckController:
                           press=lambda: self._studio_zone(1), repeat=True)
         else:
             keys[6] = Key(("st-none",), lambda: R.tile(px, "sliders", "No blocks", R.MUTED, dim=True))
-        keys[10] = Key(("st-lucky",), lambda: R.tile(px, "dice", "Lucky", R.SPECIAL),
-                       press=lambda: (self._studio_send(op="lucky"), self._message(10, "Rolled", R.SPECIAL, 0.8)))
+        keys[4] = Key(("st-lucky",), lambda: R.tile(px, "dice", "Lucky", R.SPECIAL),
+                      press=lambda: (self._studio_send(op="lucky"), self._message(4, "Rolled", R.SPECIAL, 0.8)))
         fresh, frozen = st.get("fresh") or 0, st.get("frozen") or 0
         if fresh:
             keys[11] = Key(("st-fr", fresh), lambda: R.tile(px, "lock", f"Freeze {fresh}", R.TEAL),

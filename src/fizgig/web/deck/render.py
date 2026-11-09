@@ -321,13 +321,14 @@ def spinner(im, t, frac=None):
     big_im = im.resize((px * S, px * S), Image.LANCZOS)
     d = ImageDraw.Draw(big_im, "RGBA")
     W = px * S
-    m, w = int(W * .07), max(3, int(W * .05))
-    d.arc([m, m, W - m, W - m], 0, 360, fill=(0, 0, 0, 120), width=w)
+    w = max(3, int(W * .05))
+    box = [int(W * .18), int(W * .05), int(W * .82), int(W * .69)]     # above the caption strip
+    d.arc(box, 0, 360, fill=(0, 0, 0, 120), width=w)
     if frac is not None:
-        d.arc([m, m, W - m, W - m], -90, -90 + 360 * max(.03, min(1.0, frac)), fill=ACCENT_TEXT, width=w)
+        d.arc(box, -90, -90 + 360 * max(.03, min(1.0, frac)), fill=ACCENT_TEXT, width=w)
     else:
         a = (t * 300) % 360
-        d.arc([m, m, W - m, W - m], a, a + 90, fill=ACCENT_TEXT, width=w)
+        d.arc(box, a, a + 90, fill=ACCENT_TEXT, width=w)
     return finish(big_im, px)
 
 

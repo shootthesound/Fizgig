@@ -1551,7 +1551,7 @@ function deckCard() {
         "Deck app is running, Fizgig leaves the deck to it until you quit it. Untick to give the deck back."}),
       status,
       el("div", {class: "field-row"}, el("span", {class: "field-label", text: "Brightness:"}), level),
-      el("div", {class: "field-hint", text: "Tips: hold a preview key to see it across the whole deck (while held, the " +
+      el("div", {class: "field-hint", text: "Tips: hold the bottom-left key (the picture) to see it across the whole deck (while held, the " +
         "bottom row moves it and the top-right two keys zoom); Stop is hold-to-stop, so a tap never ends a run; the deck dims after ten quiet minutes and your first " +
         "press only wakes it."})));
 }

@@ -82,6 +82,7 @@ class DeckController:
         self._st = {"mode": "groups", "side": "p", "zone": 0, "shown": 0, "new_until": 0.0, "save_msg": "",
                     "saving": 0.0, "show": "tweaked"}
         self._pick = ""                        # Samples: the prompt picture tapped, shown on the bottom-left key
+        self._page_seen = 0.0                  # the page's last tab switch the deck has followed
 
     # ---- life ---------------------------------------------------------------------------------------------------
     def start(self):
@@ -137,7 +138,9 @@ class DeckController:
                     continue
                 self.status = f"Connected: {found[0]['name']} ({self.deck.count} keys)"
                 self._sent.clear()
-                self.page = "home"
+                tab = str(_srv().load_state().get("tab") or "")       # the page's tab as it is now
+                self.page = tab if tab in DECK_PAGES else "home"
+                self._page_seen = _srv()._page_tab.get("at", 0)
                 self.deck.brightness(self.brightness())
                 self._hello()
             try:
@@ -159,7 +162,20 @@ class DeckController:
         self.status = status
 
     # ---- the loop's work ----------------------------------------------------------------------------------------
+    def _follow_page(self):
+        """The page switched tab (a mouse click, the keyboard, or a deck key's own switch): the deck shows that tab's
+        page, or Home (where that tab's key is) for a tab without one. Not while a key is held or the viewer is up."""
+        pt = _srv()._page_tab
+        if pt.get("at", 0) <= self._page_seen or self._down or self._view is not None:
+            return
+        self._page_seen = pt["at"]
+        want = pt.get("tab") if pt.get("tab") in DECK_PAGES else "home"
+        if want != self.page:
+            self.page = want
+            self._sent.clear()
+
     def _tick(self):
+        self._follow_page()
         for k, down in self.deck.read_keys(40):
             (self._on_down if down else self._on_up)(k)
         now = time.time()

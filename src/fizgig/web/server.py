@@ -62,6 +62,7 @@ TOKEN = secrets.token_urlsafe(24)       # this server's session token, placed in
 # computer only, in place of a login when a password is set
 _DECK_KEY = secrets.token_urlsafe(24)
 _deck_tab = {"tab": "", "at": 0.0}      # a tab the deck asked the open page to show (read with /api/run)
+_page_tab = {"tab": "", "at": 0.0}      # the tab the page last switched to (the deck follows it to that tab's page)
 # Studio on the Stream Deck: Studio's sliders live in the page, so the deck's presses go to the page (it waits for them
 # on /api/deck/studio/wait; each is handed to one page only) and the page reports what it shows (state)
 _deck_studio = {"cmds": [], "next": 0, "taken": 0, "state": {}, "at": 0.0}
@@ -4320,6 +4321,8 @@ class Handler(BaseHTTPRequestHandler):
                         st["values"] = vals
                         _write_json(STATE_FILE, st)
                 save_state({k: v for k, v in b.items() if k in ("family", "image_folder", "tab", "captions", "prep")})
+                if isinstance(b.get("tab"), str) and b["tab"]:
+                    _page_tab.update(tab=b["tab"], at=time.time())    # the Stream Deck follows the page
                 if isinstance(b.get("image_folder"), str) and b["image_folder"].strip():
                     update_last_used({"image_folder": b["image_folder"].strip()})     # the desktop shows it too
                     remember_folder(b["image_folder"])

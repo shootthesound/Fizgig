@@ -173,6 +173,7 @@ With a run training, captioning only starts if the card has room for it beside t
 
 Fizgig can run an Elgato Stream Deck plugged into the computer it runs on (the 15-key Stream Deck and MK.2, and the 32-key XL), with no Elgato software. Tick **Use my Stream Deck** in Preferences. Fizgig takes over the whole deck while it's on. While the Elgato Stream Deck app is running, Fizgig leaves the deck to it and Preferences says so; quit Elgato's app (its tray icon > Quit) and Fizgig takes the deck within a few seconds. Untick to give the deck back.
 
+- **It follows the page:** switch tabs with the mouse and the deck goes to that tab's page (Training, Samples or Studio), or Home for a tab without one.
 - **Home:** a key for every tab (pressing one also switches this page to that tab), the run's status as a progress ring, the newest preview and the GPU's temperature and memory.
 - **Training:** the epoch, loss with a sparkline, time left and speed; Start (or Resume), Pause, Stop, Sample now and Save now; the newest preview, the GPU, the queue (press to start the next run), and keys to Samples and Runs. **Stop is hold-to-stop**: a ring fills while you hold it, and a tap does nothing.
 - **Samples:** the newest preview of each prompt (tap one to put it on the bottom-left key), Sample now, and the newest preview overall.

@@ -315,7 +315,9 @@ class DeckController:
     # (left, right, up, down - to see what a bezel hides), top right zooms in and the key under it zooms out
     def _open_view(self, path, held, alt=None):
         d = self.deck
-        bottom = [k for k in range((d.rows - 1) * d.cols, d.rows * d.cols) if k != held][:4]
+        # the bottom row's right-hand four (bottom-left is where a preview is held on Training): the held key itself
+        # is never one, so holding one in that row, the other four take its place
+        bottom = [k for k in range((d.rows - 1) * d.cols, d.rows * d.cols) if k != held][-4:]
         controls = dict(zip(bottom, ("left", "right", "up", "down")))
         for k, act in ((d.cols - 1, "in"), (2 * d.cols - 1, "out")):
             if k != held and k not in controls:

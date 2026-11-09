@@ -1544,7 +1544,7 @@ function deckCard() {
   return el("div", {class: "section-card"}, el("div", {class: "card-title"}, el("span", {text: "Stream Deck"})),
     el("div", {class: "card-desc", text: "Run Fizgig from an Elgato Stream Deck plugged into this computer: a key for " +
       "every tab, the run's progress, loss and time left, the newest preview, and Start, Pause, Stop, Sample now and " +
-      "Save now. Keys you press also switch this page to that tab."}),
+      "Save now, and Studio's sliders, undo, Lucky and save. Keys you press also switch this page to that tab."}),
     el("div", {class: "card-content"},
       el("label", {class: "checkbox-label"}, on, " Use my Stream Deck"),
       el("div", {class: "field-hint", text: "Fizgig takes over the whole deck while this is on. If the Elgato Stream " +
@@ -1738,6 +1738,7 @@ async function pollRun() {
     if (S.deckTabAt !== undefined && dt.at > S.deckTabAt && dt.tab) showTab(dt.tab);
     S.deckTabAt = dt.at;
   } else if (S.deckTabAt === undefined) S.deckTabAt = 0;
+  if (S.run.deck_on && $("tab-studio").classList.contains("active")) deckStudioLoop();   // Studio on the deck
   resumeMarks();
   runSummary();
   if (training() !== S.wasTraining) {             // the LoRA lists' Studio buttons show only between runs
@@ -6407,6 +6408,7 @@ function studioSync(ids) {
     if (!ids || ids.includes(box.dataset.id)) box._rows.forEach((r) => r._sync());
   });
   studioFreezeState();
+  deckStudioReport();
 }
 
 // ---- I'm feeling lucky's pill: how many blocks a roll changes, and Freeze / Unfreeze the ones you've moved ----------
@@ -6837,6 +6839,7 @@ async function studioPoll() {
     $("stReport").href = `/api/studio/report?t=${encodeURIComponent(TOKEN)}`;
   }
   if (st.saved && st.saved.out !== S.st.savedShown) { S.st.savedShown = st.saved.out; studioSavedSay(st.saved); }
+  deckStudioReport();
   const active = st.state === "loading" || st.rendering || st.pending;
   if ($("tab-studio").classList.contains("active")) S.st.poll = setTimeout(studioPoll, active ? 400 : 2000);
 }
@@ -6903,6 +6906,101 @@ async function studioSave(overwrite) {
     $("stSaveMsg").replaceChildren(el("div", {class: "field-hint", text: "Saving…"}));
     studioPoll();
   } catch (e) { $("stSaveMsg").replaceChildren(el("div", {class: "problems", text: e.message})); }
+}
+
+// ---- Studio on the Stream Deck (web/deck/controller.py): while the deck is connected and this tab is Studio, the
+// deck's presses arrive here (/api/deck/studio/wait) and move the sliders as the page's own buttons would; what
+// Studio shows goes back (/api/deck/studio/state) for the deck to draw. Groups: the model's category masters (Klein),
+// else its block groups, a long one in runs of about ten blocks
+function deckStudioZones() {
+  const L = S.st.layout;
+  if (!L) return [];
+  const rgb = (c) => { const m = /var\((--[\w-]+)\)/.exec(c || ""); return m ? themeColor(m[1]) : ""; };
+  if (L.masters.length) return L.masters.map((m) => ({key: "c:" + m.cat, label: m.label, color: rgb(m.color),
+    ids: Object.entries(L.category_of).filter(([, c]) => c === m.cat).map(([id]) => id)}));
+  const out = [], num = (b) => ((/(\d+)\s*$/.exec(b.label) || [])[1] ?? b.label);
+  for (const g of L.groups) {
+    const parts = Math.max(1, Math.round(g.blocks.length / 10));
+    const size = Math.ceil(g.blocks.length / parts);
+    for (let i = 0; i < g.blocks.length; i += size) {
+      const bs = g.blocks.slice(i, i + size);
+      out.push({key: `g:${g.label}:${i}`, color: "", ids: bs.map((b) => b.id),
+        label: parts > 1 ? `${g.label} ${num(bs[0])}–${num(bs[bs.length - 1])}` : g.label});
+    }
+  }
+  return out;
+}
+
+function deckStudioReport() {
+  if (!S.deckStudio || !$("tab-studio").classList.contains("active")) return;
+  clearTimeout(S.deckStudio.rep);
+  S.deckStudio.rep = setTimeout(() => {
+    const L = S.st.layout;
+    if (!L) return;
+    const rgb = (c) => { const m = /var\((--[\w-]+)\)/.exec(c || ""); return m ? themeColor(m[1]) : ""; };
+    const blocks = L.groups.flatMap((g) => g.blocks.map((b) => ({id: b.id, label: b.label, color: rgb(b.color)})));
+    const vals = {};
+    for (const [id, b] of Object.entries(S.st.blocks)) vals[id] = [b.pe, b.ps, b.de, b.ds];
+    const ids = Object.keys(S.st.blocks);
+    api("/api/deck/studio/state", {family: L.key, name: L.name, ready: !!S.st.ready, donor: !!S.st.donor,
+      zones: deckStudioZones(), blocks, vals, primary: [...S.st.primaryBlocks], donorBlocks: [...S.st.donorBlocks],
+      locks: [...S.st.locks], dlocks: [...S.st.dlocks],
+      undo: Math.max(0, S.st.hist.length - 1), redo: S.st.redo.length,
+      fresh: ids.filter((id) => studioTweaked(id, "p") && !S.st.locks.has(id)).length +
+        ids.filter((id) => studioTweaked(id, "d") && !S.st.dlocks.has(id)).length,
+      frozen: S.st.frozen ? S.st.frozen.size + S.st.dfrozen.size : 0,
+      prompt: !!$("stPrompt").value.trim(), status: $("stStatus").textContent,
+      out: ($("stOut").value || "").split(/[\\/]/).pop(), saveMsg: $("stSaveMsg").textContent}).catch(() => {});
+  }, 60);
+}
+
+function deckStudioApply(c) {
+  const L = S.st.layout;
+  if (!L) return;
+  if (c.op === "start") return studioStart();
+  if (!S.st.ready) return;
+  const side = c.side === "d" ? "d" : "p", sv = side === "p" ? "ps" : "ds", en = side === "p" ? "pe" : "de";
+  const has = side === "p" ? S.st.primaryBlocks : S.st.donorBlocks, locks = side === "p" ? S.st.locks : S.st.dlocks;
+  const zone = c.zone ? (deckStudioZones().find((z) => z.key === c.zone) || {ids: []}).ids : c.block ? [c.block] : [];
+  const ids = zone.filter((id) => S.st.blocks[id] && has.has(id) && !locks.has(id));
+  const settle = () => {                           // one undo step for a run of presses
+    clearTimeout(S.deckStudio.commit);
+    S.deckStudio.commit = setTimeout(studioCommit, 700);
+  };
+  if (c.op === "nudge" && ids.length) {
+    // each block moves by the step (the group's shape kept), within -3..3; a block that's off comes on
+    for (const id of ids) {
+      const b = S.st.blocks[id];
+      b[sv] = Math.max(-3, Math.min(3, Math.round((b[sv] + c.delta) * 100) / 100));
+      b[en] = true;
+    }
+    studioSync(); studioSchedule(true); settle();
+  } else if (c.op === "toggle" && ids.length) {
+    const on = !ids.some((id) => S.st.blocks[id][en]);
+    for (const id of ids) S.st.blocks[id][en] = on;
+    studioSync(); studioSchedule(); studioCommit();
+  } else if (c.op === "one" && ids.length) {          // the group (or block) back to 1, on
+    for (const id of ids) Object.assign(S.st.blocks[id], {[sv]: 1, [en]: true});
+    studioSync(); studioSchedule(); studioCommit();
+  } else if (c.op === "undo" || c.op === "redo") studioUndo(c.op === "redo");
+  else if (c.op === "lucky") studioBulk("lucky");
+  else if (c.op === "reset") studioBulk("reset");
+  else if (c.op === "freeze") studioFreeze(!!c.on);
+  else if (c.op === "save") studioSave(false);
+  if (L.masters.length) studioMastersFollow();
+}
+
+async function deckStudioLoop() {
+  if (S.deckStudio) return;
+  S.deckStudio = {};
+  deckStudioReport();
+  while (S.run && S.run.deck_on && $("tab-studio").classList.contains("active")) {
+    let r;
+    try { r = await api("/api/deck/studio/wait"); } catch (e) { await new Promise((ok) => setTimeout(ok, 2000)); continue; }
+    for (const c of r.cmds || []) { try { await deckStudioApply(c); } catch (e) { /* the deck shows the result */ } }
+    deckStudioReport();
+  }
+  S.deckStudio = null;
 }
 
 // ---- the preview kept in view: the Preview card's panes moved into a panel that floats (move it, resize it from the

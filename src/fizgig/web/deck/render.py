@@ -186,6 +186,40 @@ def icon(d, name, cx, cy, r, col):
     elif name == "logo":                          # Fizgig's spark: a four-point star in a ring
         d.ellipse([cx - r * .95, cy - r * .95, cx + r * .95, cy + r * .95], outline=col, width=w)
         icon(d, "spark4", cx, cy, r * .75, col)
+    elif name in ("undo", "redo"):                # a curved arrow, back or forward
+        sgn = -1 if name == "undo" else 1
+        box = [cx - r * .7, cy - r * .45, cx + r * .7, cy + r * .85]
+        d.arc(box, 180, 360, fill=col, width=w)
+        tx, ty = cx + sgn * r * .7, cy + r * .2
+        d.polygon([(tx - r * .32, ty - r * .1), (tx + r * .32, ty - r * .1), (tx, ty + r * .4)], fill=col)
+    elif name == "dice":                          # I'm feeling lucky
+        d.rounded_rectangle([cx - r * .72, cy - r * .72, cx + r * .72, cy + r * .72], r * .2, outline=col, width=w)
+        for (px_, py_) in ((-.35, -.35), (.35, .35), (0, 0), (.35, -.35), (-.35, .35)):
+            rr = r * .12
+            d.ellipse([cx + px_ * r - rr, cy + py_ * r - rr, cx + px_ * r + rr, cy + py_ * r + rr], fill=col)
+    elif name in ("minus", "plus"):
+        d.rounded_rectangle([cx - r * .75, cy - w * .8, cx + r * .75, cy + w * .8], w * .8, fill=col)
+        if name == "plus":
+            d.rounded_rectangle([cx - w * .8, cy - r * .75, cx + w * .8, cy + r * .75], w * .8, fill=col)
+    elif name in ("prev", "next"):                # a chevron
+        s = -1 if name == "prev" else 1
+        d.line([(cx - s * r * .3, cy - r * .7), (cx + s * r * .35, cy), (cx - s * r * .3, cy + r * .7)], fill=col,
+               width=w * 2, joint="curve")
+    elif name in ("lock", "unlock"):
+        d.rounded_rectangle([cx - r * .65, cy - r * .1, cx + r * .65, cy + r * .8], r * .14, fill=col)
+        sh = [cx - r * .4, cy - r * .75, cx + r * .4, cy + r * .1]
+        d.arc(sh, 180, 360 if name == "lock" else 300, fill=col, width=w)
+        d.line([(cx - r * .4, cy - r * .32), (cx - r * .4, cy - r * .1)], fill=col, width=w)
+        if name == "lock":
+            d.line([(cx + r * .4, cy - r * .32), (cx + r * .4, cy - r * .1)], fill=col, width=w)
+    elif name == "reset":                         # a circle arrow
+        d.arc([cx - r * .7, cy - r * .7, cx + r * .7, cy + r * .7], 40, 330, fill=col, width=w)
+        d.polygon([(cx + r * .62, cy - r * .62), (cx + r * .85, cy - r * .05), (cx + r * .2, cy - r * .25)], fill=col)
+    elif name == "layers":                        # groups / single blocks
+        for i in range(3):
+            y = cy - r * .5 + i * r * .45
+            d.polygon([(cx, y - r * .3), (cx + r * .8, y), (cx, y + r * .3), (cx - r * .8, y)],
+                      outline=col, fill=mix(col, BG, .55) if i == 0 else None, width=max(1, w // 2))
     elif name == "spark4":
         d.polygon([(cx, cy - r), (cx + r * .22, cy - r * .22), (cx + r, cy), (cx + r * .22, cy + r * .22),
                    (cx, cy + r), (cx - r * .22, cy + r * .22), (cx - r, cy), (cx - r * .22, cy - r * .22)], fill=col)
@@ -251,6 +285,52 @@ def sparkline(px, title, value, series, col=ACCENT):
     return finish(im, px)
 
 
+def zone(px, name, value, on=True, col=ACCENT, sub=""):
+    """A Studio slider group (or one block) on a key: its name, its value big, and a bar from -3 to 3 with marks at 0
+    and 1 (the LoRA as trained); a group that's off shows Off, dimmed."""
+    im, d = canvas(px, top=mix(BG, col, .3 if on else .08))
+    W = px * S
+    label(d, px, name, mix(col, TEXT, .45) if on else MUTED, y=int(W * .17), size=10, kind="bold")
+    big(d, px, f"{value:+.2f}".replace("+", "") if on else "Off", TEXT if on else MUTED, y=int(W * .47), size=21)
+    x0, x1, y = W * .12, W * .88, W * .72
+    at = lambda v: x0 + (x1 - x0) * (max(-3.0, min(3.0, v)) + 3) / 6
+    h = max(2, int(W * .035))
+    d.rounded_rectangle([x0, y - h, x1, y + h], h, fill=mix(BG, TEXT, .12))
+    if on:
+        a, b = sorted((at(0), at(value)))
+        d.rounded_rectangle([a, y - h, max(b, a + h), y + h], h, fill=col)
+    for v, c in ((0, SECOND), (1, TEXT)):
+        d.line([(at(v), y - h * 2.2), (at(v), y + h * 2.2)], fill=c, width=max(1, h // 2))
+    if sub:
+        label(d, px, sub, SECOND, y=int(W * .89), size=8)
+    return finish(im, px)
+
+
+def nav(px, which, name, col=ACCENT, dim=False):
+    """The previous / next group key: a chevron and the group it goes to."""
+    im, d = canvas(px, top=mix(BG, col, .14 if not dim else .05))
+    W = px * S
+    icon(d, which, W // 2, int(W * .4), int(W * .22), mix(col, TEXT, .3) if not dim else MUTED)
+    label(d, px, name, TEXT if not dim else MUTED, size=10)
+    return finish(im, px)
+
+
+def spinner(im, t, frac=None):
+    """A rendering mark over a key: an arc going round (t: seconds), or filling to frac when the steps are known."""
+    px = im.size[0]
+    big_im = im.resize((px * S, px * S), Image.LANCZOS)
+    d = ImageDraw.Draw(big_im, "RGBA")
+    W = px * S
+    m, w = int(W * .07), max(3, int(W * .05))
+    d.arc([m, m, W - m, W - m], 0, 360, fill=(0, 0, 0, 120), width=w)
+    if frac is not None:
+        d.arc([m, m, W - m, W - m], -90, -90 + 360 * max(.03, min(1.0, frac)), fill=ACCENT_TEXT, width=w)
+    else:
+        a = (t * 300) % 360
+        d.arc([m, m, W - m, W - m], a, a + 90, fill=ACCENT_TEXT, width=w)
+    return finish(big_im, px)
+
+
 def thumb(px, path, text="", flash=0.0):
     """A preview picture on a key (square crop), with an optional caption strip; flash brightens a new one."""
     try:
@@ -301,7 +381,7 @@ def wall(path, cols, rows, px, gap=0, zoom=1.0, cx=0.5, cy=0.5):
     return out, ((x0 + ww / 2) / w, (y0 + wh / 2) / h)
 
 
-def control_mark(im, kind):
+def control_mark(im, kind, text=""):
     """A faint control glyph over a picture key (the preview viewer's arrows and zoom): left / right / up / down /
     in / out, in a soft dark disc so it reads on any picture."""
     px = im.size[0]
@@ -312,7 +392,13 @@ def control_mark(im, kind):
     cx, cy, r = W // 2, W // 2, int(W * .2)
     d.ellipse([cx - r * 1.55, cy - r * 1.55, cx + r * 1.55, cy + r * 1.55], fill=(0, 0, 0, 105))
     col = (255, 255, 255, 215)
-    if kind in ("in", "out"):
+    if kind == "swap":                            # Baseline <-> Tweaked: two opposing arrows
+        w = int(r * .22)
+        for sgn, y in ((1, cy - r * .35), (-1, cy + r * .35)):
+            d.line([(cx - r * .8, y), (cx + r * .8, y)], fill=col, width=w)
+            tip = cx + sgn * r * .95
+            d.polygon([(tip, y), (tip - sgn * r * .45, y - r * .32), (tip - sgn * r * .45, y + r * .32)], fill=col)
+    elif kind in ("in", "out"):
         w = int(r * .32)
         d.rounded_rectangle([cx - r, cy - w // 2, cx + r, cy + w // 2], w // 2, fill=col)
         if kind == "in":
@@ -323,6 +409,9 @@ def control_mark(im, kind):
         a = math.radians(rot)
         d.polygon([(cx + x * math.cos(a) - y * math.sin(a), cy + x * math.sin(a) + y * math.cos(a)) for x, y in pts],
                   fill=col)
+    if text:                                      # what the swap key is showing now (Baseline / Tweaked)
+        d.rectangle([0, W - 17 * S * px // 72, W, W], fill=(0, 0, 0, 150))
+        label(d, px, text, TEXT, size=10)
     return Image.alpha_composite(big_im, layer).convert("RGB").resize((px, px), Image.LANCZOS)
 
 
@@ -341,13 +430,13 @@ def colour_wave(cols, rows, px, t, col=ACCENT):
     return out
 
 
-def hold_ring(px, frac, text="Hold to stop", col=DANGER):
-    """A destructive key held down: a ring filling round its icon until it fires."""
+def hold_ring(px, frac, text="Hold to stop", col=DANGER, icon_name="stop"):
+    """A hold-to key held down: a ring filling round its icon until it fires."""
     im, d = canvas(px, top=mix(BG, col, .35))
     W = px * S
     box = [int(W * .22), int(W * .07), int(W * .78), int(W * .63)]      # round the icon, clear of the label
     d.arc(box, 0, 360, fill=mix(col, BG, .35), width=int(W * .06))
     d.arc(box, -90, -90 + 360 * frac, fill=TEXT, width=int(W * .06))
-    icon(d, "stop", W // 2, int(W * .35), int(W * .13), TEXT)
+    icon(d, icon_name, W // 2, int(W * .35), int(W * .13), TEXT)
     label(d, px, text, TEXT, size=9)
     return finish(im, px)

@@ -62,6 +62,28 @@ TOKEN = secrets.token_urlsafe(24)       # this server's session token, placed in
 # computer only, in place of a login when a password is set
 _DECK_KEY = secrets.token_urlsafe(24)
 _deck_tab = {"tab": "", "at": 0.0}      # a tab the deck asked the open page to show (read with /api/run)
+# Studio on the Stream Deck: Studio's sliders live in the page, so the deck's presses go to the page (it waits for them
+# on /api/deck/studio/wait; each is handed to one page only) and the page reports what it shows (state)
+_deck_studio = {"cmds": [], "next": 0, "taken": 0, "state": {}, "at": 0.0}
+_deck_cv = threading.Condition()
+
+
+def deck_studio_send(cmd):
+    with _deck_cv:
+        _deck_studio["cmds"] = (_deck_studio["cmds"] + [(_deck_studio["next"], time.time(), cmd)])[-40:]
+        _deck_studio["next"] += 1
+        _deck_cv.notify_all()
+
+
+def deck_studio_wait(timeout=20.0):
+    """The deck's presses not yet handed to a page (waiting up to `timeout` for one); a press no page took within 5 s
+    is dropped, not acted on late."""
+    with _deck_cv:
+        _deck_cv.wait_for(lambda: _deck_studio["next"] > _deck_studio["taken"], timeout=timeout)
+        old = time.time() - 5.0
+        out = [c for n, t, c in _deck_studio["cmds"] if n >= _deck_studio["taken"] and t >= old]
+        _deck_studio["taken"] = _deck_studio["next"]
+    return out
 _SESSION_KEY = [""]          # the logins' key, kept in prefs.json so a login outlives a restart; Log out everywhere
                              # replaces it
 
@@ -3003,6 +3025,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.json({"enabled": str(p.get("stream_deck") or "") == "1",
                               "brightness": deck.CONTROLLER.brightness(), "status": deck.CONTROLLER.status,
                               "installed": deck_dev.hid_module() is not None})
+        if path == "/api/deck/studio/wait":          # the open Studio page waits here for the deck's presses
+            return self.json({"cmds": deck_studio_wait()})
         if path == "/api/trigger":                   # the training folder's trigger word
             return self.json({"word": folder_trigger((qs.get("folder") or [""])[0])})
         if path == "/api/fetch":
@@ -3404,6 +3428,8 @@ class Handler(BaseHTTPRequestHandler):
                 r = {k: v for k, v in _run.items() if k != "proc"}
                 r["running"] = _run["proc"] is not None and _run["proc"].poll() is None
             r["deck_tab"] = dict(_deck_tab)
+            from fizgig.web.deck import controller as _deck
+            r["deck_on"] = _deck.CONTROLLER.deck is not None
             r["resume"] = r.get("resume") if r["state"] == "paused" else ""
             from fizgig.web import helpers
             r["move"] = helpers.move_status()
@@ -4213,6 +4239,9 @@ class Handler(BaseHTTPRequestHandler):
                 if deck.CONTROLLER.deck is not None and "brightness" in b:
                     deck.CONTROLLER.deck.brightness(deck.CONTROLLER.brightness())
                 deck.CONTROLLER.start()
+                return self.json({"ok": True})
+            if path == "/api/deck/studio/state":     # what the open Studio page shows, for the deck to draw
+                _deck_studio.update(state=b if isinstance(b, dict) else {}, at=time.time())
                 return self.json({"ok": True})
             if path == "/api/pause":
                 with _lock:

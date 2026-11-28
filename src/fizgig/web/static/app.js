@@ -2615,8 +2615,10 @@ function runSummary() {
   const fam = (S.schema.families.find((f) => f.key === r.family) || {}).display_name || r.family;
   const yes = (k) => v[k] === true || v[k] === "1" || v[k] === "true";
   const first = (x) => String(x == null ? "" : x).split(" (")[0];
-  const net = [String(v.NETWORK_TYPE || "LoRA").split(" ")[0], v.NETWORK_DIM ? `rank ${v.NETWORK_DIM}` : "",
-    v.NETWORK_ALPHA && v.NETWORK_ALPHA !== v.NETWORK_DIM ? `alpha ${v.NETWORK_ALPHA}` : "",
+  // a LoKR has a factor, not a rank (its rank and alpha boxes are hidden and unused); a slider is always a LoRA
+  const lokr = /^LoKR/.test(String(v.NETWORK_TYPE || "")) && !yes("FAMILY_SLIDER");
+  const net = [lokr ? "LoKR" : "LoRA", lokr ? `factor ${v.LOKR_FACTOR || 8}` : v.NETWORK_DIM ? `rank ${v.NETWORK_DIM}` : "",
+    !lokr && v.NETWORK_ALPHA && v.NETWORK_ALPHA !== v.NETWORK_DIM ? `alpha ${v.NETWORK_ALPHA}` : "",
     yes("MASKED_TRAINING") ? "masked" : "", v.FAMILY_EMA && !/^off/i.test(v.FAMILY_EMA) ? `EMA ${first(v.FAMILY_EMA)}` : "",
     v.CAPTION_DROPOUT && !/^off/i.test(v.CAPTION_DROPOUT) ? `caption dropout ${first(v.CAPTION_DROPOUT)}` : ""];
   const spec = el("button", {class: "rs-spec", text: S.rsSpec ? "Hide full spec" : "{ } Full spec",

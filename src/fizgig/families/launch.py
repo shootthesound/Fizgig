@@ -1217,6 +1217,8 @@ def train_command(desc, inputs, plan):
         cmd += ["--caption_dropout", f"{float(st['CAPTION_DROPOUT']):g}"]
     if masked_on(desc, st):
         cmd += ["--masked_training", "--mask_floor", f"{mask_floor(st):g}"]
+        if background_kept(desc, st) != "1":
+            cmd += ["--background_kept", background_kept(desc, st)]
         if mask_prior(desc, st) and batch_size(desc, st) <= 1:
             cmd += ["--mask_prior", f"{mask_prior(desc, st):g}"]
     if face_weight(desc, st) is not None:
@@ -1929,6 +1931,20 @@ def dop_on(desc, st):
 MASK_FLOORS = ("0 - not at all", "0.05", "0.1 (recommended)", "0.2", "0.3", "0.5")
 # masked prior preservation (OneTrainer's weight): outside the mask, the model's own picture at this weight
 MASK_PRIORS = ("Off", "0.5", "1", "2")
+# Background kept (masked training, a family with background_thinning): the share of the background sent through the
+# model each step (families/thinning.py)
+BACKGROUND_KEPT = ("Auto (a quarter on AMD Strix Halo, else all)", "All (off)", "Half", "A quarter (fastest)")
+
+
+def background_kept(desc, st):
+    """The Training tab's Background kept as train.py's --background_kept: "auto" (the trainer picks the share measured
+    for the GPU: gpu_backend.BACKGROUND_KEPT_AUTO), "1" (all), "0.5" or "0.25"; all unless the family offers it and
+    masked training runs."""
+    if not (getattr(desc, "background_thinning", False) and masked_on(desc, st)):
+        return "1"
+    v = str(st.get("BACKGROUND_KEPT") or "").lower()
+    return ("auto" if v.startswith("auto") or not v else "0.25" if v.startswith("a quarter")
+            else "0.5" if v.startswith("half") else "1")
 
 
 def no_photos(folder, include_subfolders=False):

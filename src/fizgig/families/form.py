@@ -111,7 +111,7 @@ DEFAULTS = {
     "FAMILY_FT_FUSED": True, "FAMILY_FT_REG_DIR": "", "FAMILY_FT_REG_MULT": "0.2",
     "FAMILY_REG_ON": False, "FAMILY_REG_DIR": "", "FAMILY_REG_CAPTION": "", "FAMILY_REG_MULT": "1.0", "FAMILY_REG_USE": REG_MATCH,
     "DATASET_MEGAPIXELS": "0.25", "DATASET_CAPTION_EXT": ".txt", "ENABLE_BUCKET": True, "BUCKET_NO_UPSCALE": True,
-    "ENABLE_CACHE": True, "NATIVE_GQA": False, "MASKED_TRAINING": False, "MASK_FLOOR": "0.1 (recommended)", "MASK_PRIOR": "Off", "FACE_BOOST": False, "FACE_BOOST_AREA": "Face and hair",
+    "ENABLE_CACHE": True, "NATIVE_GQA": False, "MASKED_TRAINING": False, "MASK_FLOOR": "0.1 (recommended)", "MASK_PRIOR": "Off", "BACKGROUND_KEPT": "Auto (a quarter on AMD Strix Halo, else all)", "FACE_BOOST": False, "FACE_BOOST_AREA": "Face and hair",
     "METADATA_TITLE": "", "METADATA_AUTHOR": "", "METADATA_DESCRIPTION": "", "METADATA_LICENSE": "",
     "METADATA_TAGS": "", "METADATA_TRIGGER_PHRASE": "", "METADATA_THUMBNAIL": "",
     "SAMPLE_ENABLED": True, "SAMPLE_PROMPT": "A high quality photo", "SAMPLE_SEED": "1234",
@@ -564,7 +564,15 @@ def form(desc):
                  "model's look stay its own. The higher the number, the firmer.\n"
                  "Speed: each step takes up to about half as long again.",
                  launch.MASK_PRIORS, hint_labels=True),                 # one spaced line per choice, name in bold
-        ])
+        ] + ([_row("BACKGROUND_KEPT", "Background sent through the model (faster training)", "choice",
+                   "Trains faster by sending only part of the background through the model each step. The subject "
+                   "and a narrow ring around it always go through; of the rest, a fresh random share each step, so "
+                   "the subject still sees the scene it sits in (its light and colour).\n\n"
+                   "Auto: the share measured fastest with the same look on this kind of GPU - a quarter on AMD Strix Halo; on other GPUs all of it, until measured there.\n"
+                   "All (off): every step sees the whole picture, as before.\n"
+                   "Half / A quarter: fewer tokens a step, so each step is quicker. The smaller your subject in the "
+                   "frame, the more it saves. One picture at a time (Batch size 1).",
+                   launch.BACKGROUND_KEPT)] if desc.background_thinning else []))
     add("subjects", "Subjects", "training", subjects,
         help={"href": VIDEO, "text": "How to set up Fizgig LoRA Isolation",
               "sub": "A step-by-step video of this card · Watch on YouTube"})
@@ -1337,7 +1345,7 @@ def state(desc, values, image_folder="", captioner="", speed_file=False, checkpo
             hidden.add("masks")             # a prompt slider makes its own pictures; a folder of clips has none to mask
             hidden |= {"FACE_BOOST", "FACE_BOOST_AREA"}   # nor anything for Element boost to find
         elif not values.get("MASKED_TRAINING"):
-            hidden |= {"MASK_FLOOR", "MASK_PRIOR"}
+            hidden |= {"MASK_FLOOR", "MASK_PRIOR", "BACKGROUND_KEPT"}
         else:
             note = _mask_note(desc, values, image_folder)
             if note:
@@ -1345,6 +1353,9 @@ def state(desc, values, image_folder="", captioner="", speed_file=False, checkpo
             if kind in ("slider", "finetune"):      # it switches the LoRA off for a step: a slider or a fine-tune has none
                 disabled.add("MASK_PRIOR")
                 notes["MASK_PRIOR"] = "For a LoRA: a slider or a fine-tune trains without it."
+            if kind == "slider":                     # a slider's pairs weigh every token: all of each picture runs
+                disabled.add("BACKGROUND_KEPT")
+                notes["BACKGROUND_KEPT"] = "A slider trains on all of each picture."
     lokr = str(values.get("NETWORK_TYPE", "")).startswith("LoKR") and kind not in ("slider", "finetune")
     hidden |= {"NETWORK_DIM", "NETWORK_ALPHA"} if lokr else {"LOKR_FACTOR"}
     if lokr:
@@ -1865,7 +1876,7 @@ def inputs(desc, values, *, models, python, repo_dir, image_folder, cache_root, 
         FAMILY_TURBO_PACE=s("FAMILY_TURBO_PACE"), FAMILY_PREVIEW_LOOK=b("FAMILY_PREVIEW_LOOK"), FAMILY_PREVIEW_SMALL=b("FAMILY_PREVIEW_SMALL"),
         CAPTION_DROPOUT=caption_dropout_share(s("CAPTION_DROPOUT")) if desc.caption_dropout else 0.0,
         MASKED_TRAINING=b("MASKED_TRAINING") and desc.masked_training, MASK_FLOOR=s("MASK_FLOOR"),
-        MASK_PRIOR=s("MASK_PRIOR"), FACE_BOOST=b("FACE_BOOST") and desc.element_boost, FACE_BOOST_AREA=s("FACE_BOOST_AREA"),
+        MASK_PRIOR=s("MASK_PRIOR"), BACKGROUND_KEPT=s("BACKGROUND_KEPT"), FACE_BOOST=b("FACE_BOOST") and desc.element_boost, FACE_BOOST_AREA=s("FACE_BOOST_AREA"),
         python=python, repo_dir=repo_dir, models=models, image_folder=image_folder,
         caption_ext=s("DATASET_CAPTION_EXT") or ".txt", batch_size=1, megapixels=s("DATASET_MEGAPIXELS"),
         STAGE_MP=s("STAGE_MP") if desc.resolution_stages else "", STAGE_UNTIL=s("STAGE_UNTIL"),

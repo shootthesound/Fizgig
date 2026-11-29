@@ -1211,7 +1211,8 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
                  preview_checkpoint=None,
                  preview_checkpoint_cache="auto", preview_int8=False, family_options=None,
                  dop=False, dop_trigger=None, dop_class="", dop_weight=1.0, dop_every=1, dop_ft_samples=8,
-                 lr_boost=None, share_worker=None, masked_training=False, mask_floor=0.1, mask_prior=0.0, face_weight=1.0, face_area="face", face_cycle="1:0", face_until="0:0",
+                 lr_boost=None, share_worker=None, masked_training=False, mask_floor=0.1, mask_prior=0.0,
+                 background_kept="1", face_weight=1.0, face_area="face", face_cycle="1:0", face_until="0:0",
                  caption_dropout=0.0, stage_dataset_config=None, stage_until=0.3, stage_blend=0.1,
                  batch_size_auto=False, send_only_swap=False):
     desc = get_family(family)
@@ -1393,6 +1394,20 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
                              for b in ds.batch_manager.buckets.values() for it in b if getattr(it, "mask_path", None)})
         logger.info(f"[masks] masked training: {masked_images} picture(s) with a mask, outside the mask counts "
                     f"x{float(mask_floor):g}")
+    bg_kept = 1.0
+    if masked_training and getattr(desc, "background_thinning", False):
+        from fizgig.utils.gpu_backend import background_kept as _bg
+        bg_kept = _bg(background_kept, desc.key)
+        if bg_kept < 1.0:
+            if any(int(getattr(ds, "batch_size", 1) or 1) > 1 for ds in group.datasets):
+                logger.info("[masks] background kept: all - leaving part of the background out works one picture at "
+                            "a time (Batch size 1)")
+                bg_kept = 1.0
+            else:
+                driver.background_kept = bg_kept
+                logger.info(f"[masks] background kept: {bg_kept:g} of it, re-drawn every step (the subject and a ring "
+                            f"around it always run)"
+                            + (" - Auto for this GPU" if str(background_kept).lower().startswith("auto") else ""))
     from fizgig.dataset.image_dataset import side_by_side
     sbs_masked = sum(1 for ds in group.datasets for b in ds.batch_manager.buckets.values() for it in b
                      if getattr(it, "mask_path", None) and side_by_side(it.item_key))
@@ -2292,6 +2307,8 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
         if masked_training:
             md.update({"ss_masked_training": "True", "ss_mask_floor": f"{float(mask_floor):g}",
                        "ss_masked_images": str(masked_images)})
+            if bg_kept < 1.0:
+                md["ss_background_kept"] = f"{bg_kept:g}"
             if mask_prior:
                 md["ss_mask_prior"] = f"{mask_prior:g}"
         if folder_repeats:
@@ -3780,6 +3797,10 @@ def setup_parser():
     p.add_argument("--mask_prior", type=float, default=0.0,
                    help="masked training: outside the mask, keep the LoRA to the model's own prediction (LoRA at 0) "
                         "at this weight (OneTrainer's masked prior preservation; 0 = off; one extra forward a step)")
+    p.add_argument("--background_kept", default="1",
+                   help="masked training, a family that offers it: the share of the background (outside the mask and "
+                        "a ring around it) sent through the model each step, re-drawn every step - 1 = all (off), "
+                        "0.5, 0.25; auto = the share measured for this GPU (gpu_backend.BACKGROUND_KEPT_AUTO), else all")
     return p
 
 
@@ -3860,7 +3881,7 @@ def main():
         dop_ft_samples=a.dop_ft_samples,
         lr_boost=[(x.split("=", 1)[0], float(x.split("=", 1)[1])) for x in a.lr_boost if "=" in x] or None,
         share_worker=a.share_worker, masked_training=a.masked_training, mask_floor=a.mask_floor,
-        mask_prior=a.mask_prior, face_weight=a.face_weight, face_area=a.face_area, face_cycle=a.face_cycle, face_until=a.face_until, caption_dropout=a.caption_dropout, stage_dataset_config=a.stage_dataset_config,
+        mask_prior=a.mask_prior, background_kept=a.background_kept, face_weight=a.face_weight, face_area=a.face_area, face_cycle=a.face_cycle, face_until=a.face_until, caption_dropout=a.caption_dropout, stage_dataset_config=a.stage_dataset_config,
         stage_until=a.stage_until, stage_blend=a.stage_blend)
 
 

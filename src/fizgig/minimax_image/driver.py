@@ -350,8 +350,10 @@ class MiniMaxH3ImageDriver(FamilyDriver):
         h = cond["hidden_states"]
         return (h[None] if h.dim() == 2 else h).to(device, DTYPE)
 
-    def _forward(self, dit, x, s, cond, refs=None, seed=0):
+    def _forward(self, dit, x, s, cond, refs=None, seed=0, keep=None):
         kw = {}
+        if keep is not None:
+            kw["token_keep"] = keep
         if refs:
             kw["ref_latents"] = [_lat5(r).to(x.device, torch.float32) for r in refs]
             kw["seed"] = int(seed)
@@ -371,6 +373,13 @@ class MiniMaxH3ImageDriver(FamilyDriver):
         xt = (1.0 - s) * x0 + s * noise
         target = x0 - noise
         mw = None if loss_mask is None else loss_mask.float().to(x0.device)[..., :x0.shape[-2], :x0.shape[-1]]   # (1, 1, h, w)
+        if mw is not None and not refs and diff_ref is None and x0.shape[0] == 1 and x0.shape[2] == 1:
+            from fizgig.families.thinning import keep_share
+            frac = keep_share(self.background_kept)
+            if frac is not None:
+                out = self._thinned_loss(dit, xt, target, s, cond, mw, prior, frac, generator)
+                if out is not None:
+                    return out
         base = prior_base(prior, loss_mask, lambda: self._forward(dit, xt, s, cond, refs, seed))
         pred = self._forward(dit, xt, s, cond, refs, seed)
         wt = None
@@ -387,6 +396,38 @@ class MiniMaxH3ImageDriver(FamilyDriver):
         loss = weighted_loss((pred - target).pow(2).mean(dim=1), wt, mw)
         if base is not None:
             loss = with_prior(loss, prior, base, (pred - base).pow(2).mean(dim=1), mw, wt)
+        return loss, {"t": s}
+
+    # Background kept (masked training; train.py --background_kept, description.background_thinning): the trainer sets
+    # a share 0-1 of the background, None = all (families/thinning.py)
+    background_kept = None
+
+    def _thinned_loss(self, dit, xt, target, s, cond, mw, prior, frac, generator):
+        """training_loss with part of the background left out (families/thinning.py): the kept patch tokens'
+        prediction against their own target, latent pixel by latent pixel, under their own mask weights (the
+        background's floor weight as it was) - the ordinary masked loss when every token is kept. None when nothing
+        would be left out this step (the ordinary path runs)."""
+        import torch.nn.functional as F
+        from fizgig.families import thinning
+        from fizgig.minimax.model import patchify_video
+        h = cond["hidden_states"]
+        text_len = int(h.shape[-2])
+        tok = F.avg_pool2d(mw[:, 0], 2)                                                  # (1, h/2, w/2) per token
+        keep, share, kept = thinning.thin_tokens(tok, text_len, generator, frac)
+        thinning.log_step(self, logger, frac, kept, tok[0].numel(), text_len, share)
+        if keep is None:
+            return None
+        keep = keep.to(xt.device)
+        c = target.shape[1]
+        rows_t = patchify_video(target, (1, 2, 2))[keep]                                  # (k, c * 4)
+        rows_w = patchify_video(mw[:, :, None], (1, 2, 2))[keep].reshape(1, -1)          # (1, k * 4)
+        base = prior_base(prior, mw, lambda: self._forward(dit, xt, s, cond, keep=keep))
+        pred = self._forward(dit, xt, s, cond, keep=keep)                                # (k, c * 4)
+        se = (pred - rows_t).pow(2).reshape(-1, c, 4).mean(dim=1).reshape(1, -1)         # (1, k * 4)
+        loss = weighted_loss(se, None, rows_w)
+        if base is not None:
+            bse = (pred - base).pow(2).reshape(-1, c, 4).mean(dim=1).reshape(1, -1)
+            loss = with_prior(loss, prior, base, bse, rows_w, None)
         return loss, {"t": s}
 
     def stack_conds(self, conds):

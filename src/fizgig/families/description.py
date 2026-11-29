@@ -624,6 +624,10 @@ class FamilyDescription:
     # masked training (fizgig/dataset/masks.py): the driver's training_loss takes loss_mask; opt in, so a family added
     # later never gets a tick its driver can't honour
     masked_training: bool = False
+    # Background kept (masked training): the driver can leave out part of the background's tokens each step
+    # (driver.background_kept; families/thinning.py) - the Training tab's row and train.py --background_kept. Needs
+    # masked_training too
+    background_thinning: bool = False
     # Element boost (an experiment, the loss weight of one part of each still early in a run; masks.face_box /
     # element_map): tuned on MOSS-Image only, so only a family that opts in shows it (Peter, 10 Nov 2026). Needs
     # masked_training too (the driver's training_loss takes loss_mask)

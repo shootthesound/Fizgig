@@ -133,3 +133,14 @@ def test_trainer_wiring():
     from fizgig.utils import gpu_backend as g
     assert g.background_kept("auto", "minimax_image", arch="") == 1.0             # NVIDIA: all until measured
     assert g.background_kept("0.25", "minimax_image") == 0.25 and g.background_kept("2", "x") == 1.0
+
+
+def test_small_pictures_round_finely_enough_to_thin():
+    # H3 Image at 0.25 MP: ~240 tokens and a 40-60 token caption - a 64 step rounded every token back in
+    mw = torch.full((1, 17, 14), 0.1)
+    mw[0, 3:14, 4:10] = 1.0
+    keep, _, n = thinning.thin_tokens(mw, 47, torch.Generator().manual_seed(0), 0.25)
+    assert keep is not None and n < 238 and (n + 47) % thinning.ROUND_SMALL == 0
+    big = _mask()                                                   # 1600 tokens: the 64 step, as MOSS measured
+    keep, _, n = thinning.thin_tokens(big, 40, torch.Generator().manual_seed(0), 0.25)
+    assert (n + 40) % thinning.ROUND == 0

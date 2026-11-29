@@ -2,7 +2,8 @@
 tokens run through the model this step. Every subject token runs, plus a ring RING tokens wide around the mask; of the
 rest of the background a fresh random share runs each step - context for the subject's attention, which is where its
 light and blending come from. Each kept token keeps its own position (the driver gathers its RoPE row with it). The kept
-count is rounded so image + caption tokens make a multiple of ROUND, so torch.compile sees few shapes.
+count is rounded so image + caption tokens make a multiple of ROUND (ROUND_SMALL for a picture under SMALL tokens,
+where a 64 step would round every token back in: H3 Image at 0.25 MP is ~240), so torch.compile sees few shapes.
 
 A driver that offers it sets `background_kept` (a share 0-1, None = all) from the trainer, calls `thin_tokens` with its
 step's mask weights on the token grid, runs its model on the kept tokens and takes the loss over them with their own
@@ -11,7 +12,7 @@ quarter of the background 0.61, likeness and lighting judged the same (Peter, 29
 import torch
 import torch.nn.functional as F
 
-RING, ROUND = 2, 64
+RING, ROUND, ROUND_SMALL, SMALL = 2, 64, 16, 512
 
 
 def keep_share(value):
@@ -23,14 +24,17 @@ def keep_share(value):
     return f if 0.0 <= f < 1.0 else None
 
 
-def thin_tokens(mw, text_len, generator, keep_frac, ring=RING, round_to=ROUND, avoid=None):
+def thin_tokens(mw, text_len, generator, keep_frac, ring=RING, round_to=None, avoid=None):
     """mw: the step's mask weights on the token grid, (h, w) or (1, h, w). Returns (keep, subject share, kept count):
     keep = the sorted image-token indices (LongTensor on mw's device) to run, or None when nothing would be left out.
     The subject is any token above halfway between the floor (the lowest weight) and 1. avoid: an optional (lo, hi)
-    band of total token counts (image + caption) to step out of - an AMD GPU's slow matmul sizes."""
+    band of total token counts (image + caption) to step out of - an AMD GPU's slow matmul sizes. round_to: None =
+    ROUND, or ROUND_SMALL for a picture under SMALL tokens."""
     w = mw.reshape(mw.shape[-2], mw.shape[-1]).float()
     h, wd = w.shape
     n = h * wd
+    if round_to is None:
+        round_to = ROUND if n >= SMALL else ROUND_SMALL
     lo = float(w.min())
     if lo >= 0.999:                                       # all subject (or an all-white mask): nothing to thin
         return None, 1.0, n

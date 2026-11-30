@@ -1,5 +1,13 @@
 # Fizgig news
 
+## 30 Nov 2026: Compile Blocks with masked training works on pods
+
+**Masked runs compile on pods again.** With masked training and "Outside the mask, keep the model's own picture" on, a compiled run on a pod stopped at its first step asking for a C++ compiler. It now trains, with every compiled step on the GPU. Thanks to @rsccooperinc and @CoreyCorza, whose log found it.
+
+**A LoKR run's summary shows its LoKR factor** instead of the rank and alpha boxes it doesn't use. Thanks to @tommyjohn81.
+
+[Fizgig v9.9.1 release notes](https://github.com/shootthesound/Fizgig/releases/tag/v9.9.1)
+
 ## 28 Nov 2026: Style presets that learn the style, and CAME is back
 
 **Style presets now learn the style.** Most models' Style preset trains on CAME at a fixed 5e-5. On an 8-picture papercut set, MOSS-Image's old Style preset learned no style in 50 epochs; CAME had it by epoch 20, and it learned the style on MOSS-Image, Anima, Qwen Image 2.1, Flux 3, Krea 2, Z-Image Turbo and both MiniMax H3 models. SDXL gets a Style preset of its own.

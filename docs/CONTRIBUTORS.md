@@ -248,6 +248,8 @@ Since November:
 - [mart-hill](https://github.com/mart-hill): edited captions after Continue ([#409](https://github.com/shootthesound/Fizgig/issues/409))
 - [sam00778](https://github.com/sam00778): bringing back CAME, which became the Style presets' optimizer ([#416](https://github.com/shootthesound/Fizgig/issues/416))
 - [Aymenbayoss](https://github.com/Aymenbayoss): a Studio save that never finished ([#413](https://github.com/shootthesound/Fizgig/issues/413))
+- [rsccooperinc](https://github.com/rsccooperinc) and [CoreyCorza](https://github.com/CoreyCorza): compiled Krea 2 runs that failed on pods with masked training, and the log that found it ([#414](https://github.com/shootthesound/Fizgig/issues/414))
+- [tommyjohn81](https://github.com/tommyjohn81): a LoKR run's summary showing the wrong network size ([#417](https://github.com/shootthesound/Fizgig/issues/417))
 - WiseDuck (by email): Gizmo's **Prepare a folder** and clips at any audio sample rate
 - u/Obvious-Bad7548 on r/StableDiffusion: the LCM sampler recipe for H3 Image
 

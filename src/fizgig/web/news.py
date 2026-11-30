@@ -5,6 +5,17 @@ _ARTICLE = "https://github.com/shootthesound/Fizgig/blob/master/docs/NEWS.md"
 
 NEWS = [
     {
+        "date": "30 Nov 2026",
+        "title": "Compile Blocks with masked training works on pods",
+        "body": (
+            "A compiled run with masked training and \"Outside the mask, keep the model's own picture\" stopped at its "
+            "first step on a pod, asking for a C++ compiler. It now trains, thanks to @rsccooperinc and @CoreyCorza.\n\n"
+            "A LoKR run's summary shows its LoKR factor, thanks to @tommyjohn81."
+        ),
+        "links": [{"text": "Read more", "href": _ARTICLE + "#30-nov-2026-compile-blocks-with-masked-training-works-on-pods"},
+                  {"text": "Release notes", "href": "https://github.com/shootthesound/Fizgig/releases/tag/v9.9.1"}],
+    },
+    {
         "date": "28 Nov 2026",
         "title": "Style presets that learn the style, and CAME is back",
         "body": (

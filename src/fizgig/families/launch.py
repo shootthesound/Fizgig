@@ -2091,6 +2091,11 @@ def start_problems(desc, inputs):
                                         ("Samples: Seed", "seed", int, None)):
             if str(sm.get(key) or "").strip():                  # empty = the model's own
                 out += checks.number(label, sm[key], cast, least)
+        sp = desc.preview_speed()
+        spf = _s((v.get("models") or {}).get(sp.pref_key, "")) if sp is not None and sp.pref_key else ""
+        if spf and not os.path.isfile(spf):                     # set in Preferences, then moved (#421)
+            out.append(f"Samples: the {sp.name} set in Preferences isn't there - {spf}. Set it again in Preferences, "
+                       "or clear it there for previews on the plain model.")
         for kf, p in (sm.get("keyframes") or {}).items():       # First / Last frame set but not there (#376)
             if _s(p) and not os.path.isfile(_s(p)):
                 out.append(f"Samples: {kf.capitalize()} frame - {_s(p)} isn't there. Choose the picture again, or "

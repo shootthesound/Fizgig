@@ -162,7 +162,9 @@ OPTIONS = (
         ("22 frames with sound (~1s)", "preview_frames=22 preview_audio=1"),
         ("56 frames with sound (~2.3s)", "preview_frames=56 preview_audio=1"),
         ("124 frames with sound (~5s)", "preview_frames=124 preview_audio=1")), setting="SAMPLE_FRAMES",
-        default="56 frames with sound (~2.3s)"),
+        default="56 frames with sound (~2.3s)",
+        hint="On a card under 20 GB, or when the training plan swaps blocks, clip previews are made at 22 frames: "
+             "longer ones run out of memory there. The run's log says when this happens."),
     FamilyOption("H3_FT_SCOPE", "Train on", choices=(("All media", ""), ("Photos only", "ft_scope=photo")),
                  hint="A dataset FILTER, not a mode. All media fine-tunes on everything in the folder - photos, clips, "
                       "voice. Photos only skips the clips and voice of a mixed folder (with Training mode on Default "

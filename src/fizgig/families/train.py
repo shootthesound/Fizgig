@@ -2675,7 +2675,8 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
         else:
             rows.append(["Negative prompt", "none (CFG 1 doesn't use one)"])
         rows += [["Size", f"{sample_width} × {sample_height}"],
-                 ["Seed", f"{sample_seed} for the first prompt, then one more for each prompt after it"]]
+                 ["Seed", f"{sample_seed} for the first prompt, {sample_seed + 1} for the second and so on, the same "
+                          "every round" if sample_seed else "a new random seed every round"]]
         return rows
 
     def write_mode(mode, epoch=None, look=False, helper=""):

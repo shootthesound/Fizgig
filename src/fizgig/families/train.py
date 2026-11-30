@@ -1595,6 +1595,7 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
 
     # ---- Auto precision / swap: planned on an empty card (the description's figures include the preview VAE)
     auto_precision = precision == "auto"
+    ema_on_cpu = False                         # a tight 4-bit fit keeps the EMA's average in system memory (#422)
     if precision == "auto" or blocks_to_swap < 0:
         req = (precision, blocks_to_swap)
         res = user_config.get("general", {}).get("resolution") or [1024, 1024]
@@ -1620,12 +1621,18 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
                 # slower than nf4 in #337's measurement, and the figures leave room on Linux - keep nf4, say what to
                 # change so it fits for certain (a Windows card past its memory spills into system RAM and crawls)
                 precision, blocks_to_swap, why = plain
+                # the EMA's average (fp32, 0.8 GB at LoKR factor 8) moves to system memory: the same numbers,
+                # averaged on a background thread while the next step trains (#422: the 16 GB card ran out of memory
+                # with Windows' spill into system memory turned off, and crawled with it on)
+                ema_on_cpu = bool(quant.adapter_ema(run_plan))
                 logger.warning(
                     f"[precision] tight fit: this run's {'LoKR' if str(network_type).lower() == 'lokr' else 'LoRA'}, "
                     f"its optimizer{' and EMA' if quant.adapter_ema(run_plan) else ''} take ~{adapter_gb:.1f} GB "
-                    "more than a rank-16 LoRA, so the 4-bit base may not fit this card. If steps slow down as the "
-                    "run goes (Windows spilling into system memory), or it runs out of memory: turn Weight averaging "
-                    "(EMA) off, lower Target Megapixels, or use a standard LoRA")
+                    "more than a rank-16 LoRA, so the 4-bit base may not fit this card"
+                    + (" - the EMA's average is kept in system memory to make room" if ema_on_cpu else "")
+                    + ". If steps slow down as the run goes (Windows spilling into system memory), or it runs out of "
+                    "memory: " + ("" if ema_on_cpu else "turn Weight averaging (EMA) off, ")
+                    + "lower Target Megapixels, or use a standard LoRA")
             from fizgig.utils.gpu_backend import is_rocm
             from fizgig.utils.rocm_alloc import expandable_in_effect
             if not kept and precision == "nf4" and "closely" in why and is_rocm() and not expandable_in_effect():
@@ -2095,13 +2102,14 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
         from fizgig.training.ema import EMAWeights
         _total = max(1, int(group.num_train_items) * max(1, int(max_train_epochs)))
         ema_decay = min(0.995, max(0.5, 1.0 - 4.0 / _total))
-        ema = EMAWeights(net, ema_decay, ramp=2)
+        ema = EMAWeights(net, ema_decay, ramp=2, on_cpu=ema_on_cpu)
         logger.info(f"[ema] SHORT-RUN mode: {_total} steps -> decay {ema_decay:.3f} (window ~ a quarter of the run), "
                     f"fast ramp - checkpoints and previews use the average")
     elif ema_decay and float(ema_decay) > 0:
         from fizgig.training.ema import EMAWeights
-        ema = EMAWeights(net, float(ema_decay))
-        logger.info(f"[ema] ON at decay {float(ema_decay):g} - checkpoints and previews use the running average")
+        ema = EMAWeights(net, float(ema_decay), on_cpu=ema_on_cpu)
+        logger.info(f"[ema] ON at decay {float(ema_decay):g} - checkpoints and previews use the running average"
+                    + (" (kept in system memory, averaged while the next step trains)" if ema.on_cpu else ""))
 
     start_epoch = global_step = 0
     if resume_state_dir:
@@ -2825,6 +2833,8 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
                 return list(range(sn["epoch"], sn["last"] + 1))
             comb = {k: (v + th[k].float()) if k in th else v for k, v in mine.items()}
             save_file(comb, os.path.join(sn["dir"], "combined.safetensors"))
+            if ema is not None:
+                ema.sync()
             before = [p.detach().float().clone() for p in ema.params] if ema is not None else None
             net.load_trainable(os.path.join(sn["dir"], "combined.safetensors"))
             if ema is not None:          # the average moves by the helper's change too, or saves and previews (made

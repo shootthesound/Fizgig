@@ -7155,6 +7155,7 @@ function studioKind(L, sv) {
   studioLenOther();
   S.st.kf = h3.kf || {};
   S.st.kfRect = h3.kfRect || {};
+  S.st.kfSnap = h3.kfSnap !== false;                     // Clip shape from the photo: on unless turned off
   studioClipNote();
   studioSlots();
 }
@@ -7174,6 +7175,17 @@ function studioSlots() {
   const fs = S.st.layout.video.frame_slots || ["first", "last"];
   const slots = ref ? [["ref1", "Reference 1"], ["ref2", "Reference 2"]] :
     [["first", "First frame"], ["last", "Last frame"]].filter(([s]) => fs.includes(s));
+  const shows = {};
+  if (!ref) {
+    const tick = el("input", {type: "checkbox"});
+    tick.checked = S.st.kfSnap !== false;
+    tick.addEventListener("change", () => { S.st.kfSnap = tick.checked; studioH3Remember(); });
+    host.append(el("div", {class: "field-row"}, el("label", {class: "checkbox-label", title: "Picking a photo sets " +
+      "Width and Height to its shape, so the crop takes the whole photo: the sizes in the list that make it, as close " +
+      "to the current size as they can without making it smaller. With a first and a last frame of different shapes, " +
+      "nothing changes."},
+      tick, " Clip shape from the photo")));
+  }
   for (const [slot, label] of slots) {
     const input = el("input", {type: "text", class: "w-path", value: (S.st.kf[slot] || ""), placeholder: "a photo (optional)"});
     const thumb = el("canvas", {width: 1, height: 1});
@@ -7184,12 +7196,14 @@ function studioSlots() {
       info.textContent = p && r ? `crop ${r[2] - r[0]}×${r[3] - r[1]}` : "";
       studioSlotThumb(thumb, p, r);
     };
+    shows[slot] = show;
     // a new photo: place its crop (Cancel keeps what was there); Re-crop moves the box of the one there
-    const set = (p) => {
+    const set = async (p) => {
       if (!p) { delete S.st.kf[slot]; delete S.st.kfRect[slot]; show(); studioH3Remember(); studioPending(); return; }
+      const undo = !ref && S.st.kfSnap !== false && p !== S.st.kf[slot] ? await studioFrameShape(slot, p, shows) : null;
       studioCrop(p, p === S.st.kf[slot] ? S.st.kfRect[slot] : null, (rect) => {
         S.st.kf[slot] = p; S.st.kfRect[slot] = rect; show(); studioH3Remember(); studioPending();
-      }, show);
+      }, () => { if (undo) undo(); show(); });
     };
     input.addEventListener("change", () => set(input.value.trim()));
     const up = uploadButton({kind: "path", key: "STUDIO_" + slot}, input, set);
@@ -7204,6 +7218,54 @@ function studioSlots() {
 }
 
 const mediaUrl = (p) => `/api/media?path=${encodeURIComponent(p)}&t=${encodeURIComponent(TOKEN)}`;
+
+// Width and height to the shape x:y: of the sizes on offer, the pairs closest to that shape (within 1% counts as the
+// same), then the one whose longer side is nearest the current one, not below it where one can be - keeping the
+// longer side can't always make the shape (16:9 from 768 needs 432); portrait says which side is the long one
+function stShapeTo(wId, hId, x, y, portrait) {
+  const long = Math.max(Number($(wId).value), Number($(hId).value)), r = Math.max(x, y) / Math.min(x, y);
+  const sizes = [...$(wId).options].map((o) => Number(o.value)).filter((n) => n > 0);
+  const pairs = [];
+  for (const L of sizes) for (const s of sizes) if (s <= L) pairs.push({L, s, err: Math.abs(Math.log(L / s / r)), dist: Math.abs(L - long)});
+  if (!pairs.length) return;
+  const low = Math.min(...pairs.map((p) => p.err)), near = pairs.filter((p) => p.err <= low + 0.01);
+  const up = near.filter((p) => p.L >= long);         // the clip doesn't get smaller when a size that big makes it
+  const best = (up.length ? up : near).reduce((a, b) => (b.dist < a.dist ? b : a));
+  $(wId).value = String(portrait ? best.s : best.L); $(hId).value = String(portrait ? best.L : best.s);
+  for (const id of [wId, hId]) $(id).dispatchEvent(new Event("change", {bubbles: true}));
+}
+
+async function studioFrameShape(slot, path, shows) {
+  // Clip shape from the photo: Width and Height take the new photo's shape, unless the other frame holds a photo of
+  // another shape (then nothing changes). The other frame's crop, made for the old shape, is re-centred on the new.
+  // Returns what puts it all back (the crop window's Cancel), or null when nothing changed.
+  const size = (p) => new Promise((ok) => {
+    const i = new Image(); i.onload = () => ok([i.naturalWidth, i.naturalHeight]); i.onerror = () => ok(null); i.src = mediaUrl(p);
+  });
+  const other = slot === "first" ? "last" : "first";
+  const mine = await size(path);
+  if (!mine) return null;
+  const theirs = S.st.kf[other] ? await size(S.st.kf[other]) : null;
+  if (S.st.kf[other] && (!theirs || Math.abs((mine[0] / mine[1]) / (theirs[0] / theirs[1]) - 1) > 0.02)) return null;
+  const was = [$("stH3W").value, $("stH3H").value], wasRect = S.st.kfRect[other];
+  stShapeTo("stH3W", "stH3H", mine[0], mine[1], mine[1] > mine[0]);
+  const W = Number($("stH3W").value), H = Number($("stH3H").value);
+  if ([W, H].join() === was.join()) return null;
+  $("stStatus").textContent = `Clip set to ${W}×${H}, the shape of the photo.`;
+  if (theirs) {
+    const [pw, ph] = theirs, a = W / H, bw = pw / ph >= a ? ph * a : pw, bh = bw / a;
+    S.st.kfRect[other] = [(pw - bw) / 2, (ph - bh) / 2, (pw + bw) / 2, (ph + bh) / 2].map(Math.round);
+    if (shows[other]) shows[other]();
+  }
+  studioH3Remember();
+  return () => {
+    $("stH3W").value = was[0]; $("stH3H").value = was[1];
+    for (const id of ["stH3W", "stH3H"]) $(id).dispatchEvent(new Event("change", {bubbles: true}));
+    if (theirs) { S.st.kfRect[other] = wasRect; if (shows[other]) shows[other](); }
+    $("stStatus").textContent = "";
+    studioH3Remember();
+  };
+}
 
 function studioSlotThumb(cv, path, rect) {
   // the slot's thumbnail: the crop itself, as the desktop shows it
@@ -7308,7 +7370,7 @@ function studioH3Remember() {
       h: $("stH3H").value, steps: $("stH3Steps").value, turbo: $("stH3Turbo").value,
       sound: $("stH3Sound").checked, boost: $("stH3Boost").checked, early: $("stH3Early").checked, pieces: $("stH3Pieces").checked, pieceS: $("stH3PieceS").value, loopPrompt: $("stLoopPrompt").value, loopS: $("stLoopS").value,
       up: {w: $("stUpW").value, h: $("stUpH").value, den: $("stUpDen").value, steps: $("stUpSteps").value, sec: $("stUpSec").value, auto: $("stUpAuto").checked, first: $("stUpFirst").checked, last: $("stUpLast").checked, guide: $("stUpGuide").value, guideL: $("stUpGuideL").value, bias: $("stUpBias").value, adv: $("stUpAdv").checked, low: S.st.upLow || 0, ownPrompt: $("stUpOwnPrompt").checked, prompt: $("stUpPrompt").value, which: $("stUpWhich").value, open: $("stUpBox").open, video: S.st.upVideo ? {path: S.st.upVideo.path, rect: S.st.upVideo.rect, a: S.st.upVideo.a, b: S.st.upVideo.b} : null}, kf: S.st.kf,
-      kfRect: S.st.kfRect};
+      kfRect: S.st.kfRect, kfSnap: S.st.kfSnap !== false};
     localStorage.setItem(ST_KEY, JSON.stringify(d));
   } catch (e) { /* private window */ }
 }
@@ -9850,11 +9912,7 @@ function wireStudio() {
       const [x, y] = $(a).value.split(":").map(Number);
       $(a).value = "";
       if (!x || !y) return;
-      const W = Number($(w).value), H = Number($(h).value), long = Math.max(W, H), want = long * y / x;
-      const sizes = [...$(w).options].map((o) => Number(o.value)).filter((n) => n > 0);
-      const short = sizes.reduce((best, n) => (Math.abs(n - want) < Math.abs(best - want) ? n : best), sizes[0]);
-      $(w).value = String(H > W ? short : long); $(h).value = String(H > W ? long : short);
-      for (const id of [w, h]) $(id).dispatchEvent(new Event("change", {bubbles: true}));
+      stShapeTo(w, h, x, y, Number($(h).value) > Number($(w).value));
     });
   for (const [b, w, h] of [["stSwap", "stW", "stH"], ["stH3Swap", "stH3W", "stH3H"]])
     $(b).addEventListener("click", () => {

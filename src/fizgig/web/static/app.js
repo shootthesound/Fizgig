@@ -1068,6 +1068,13 @@ function turboFollow() {
   // the later pass wins the boxes they share: normally the preview checkpoint's own values, but a checkpoint that
   // takes the Turbo LoRA (Kromoss) renders a live Turbo's steps and CFG
   const order = S.state && S.state.checkpoint_turbo ? ["follow", "turbo"] : ["turbo", "follow"];
+  // a model with the Use the Turbo LoRA tick (MOSS-Image): the tick is the switch, so a strength of 0 or an empty box
+  // under a ticked tick (a form saved when 0 meant off, before the tick) goes back to the recommended strength
+  let fixed = false;
+  const tick = rows.find((r) => r.turbo) && S.fam.form.sections.some((s) => s.rows.some((r) => r && r.key === "FAMILY_TURBO_ON"));
+  if (tick && S.state.turbo_file && S.values.FAMILY_TURBO_ON !== false && !(parseFloat(S.values.FAMILY_TURBO_STRENGTH) > 0)) {
+    S.values.FAMILY_TURBO_STRENGTH = rows.find((r) => r.turbo).default; fixed = true;
+  }
   for (const pass of order) for (const row of rows) {
     if (!row[pass]) continue;
     let live;
@@ -1089,6 +1096,7 @@ function turboFollow() {
   const flagsChanged = Object.entries(flags).some(([f, live]) => S.values[f] !== live);
   const loading = S._turboFollowFor !== S.fam;       // the first pass for this model's form
   S._turboFollowFor = S.fam;
+  if (fixed) { syncInputs(["FAMILY_TURBO_STRENGTH"]); saveStateSoon(); }
   if (!flagsChanged && !loading) return;
   if (!moved.length && !flagsChanged) return;
   for (const k of moved) S.values[k] = want[k];

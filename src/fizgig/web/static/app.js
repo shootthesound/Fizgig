@@ -7191,12 +7191,13 @@ function studioSlots() {
     const thumb = el("canvas", {width: 1, height: 1});
     const info = el("span", {class: "field-hint"});
     const show = () => {
-      const p = S.st.kf[slot], r = S.st.kfRect[slot];
+      const p = S.st.kf[slot], r = stFitRect(S.st.kfRect[slot], Number($("stH3W").value) / Number($("stH3H").value));
       input.value = p || "";
       info.textContent = p && r ? `crop ${r[2] - r[0]}×${r[3] - r[1]}` : "";
       studioSlotThumb(thumb, p, r);
     };
     shows[slot] = show;
+    S.st.kfShows = shows;                               // Width / Height changes redraw the thumbnails
     // a new photo: place its crop (Cancel keeps what was there); Re-crop moves the box of the one there
     const set = async (p) => {
       if (!p) { delete S.st.kf[slot]; delete S.st.kfRect[slot]; show(); studioH3Remember(); studioPending(); return; }
@@ -7289,6 +7290,17 @@ async function studioFrameShape(slot, path, shows) {
   };
 }
 
+function stFitRect(r, a) {
+  // a crop placed for another shape: the largest box of shape a centred inside it - what the render uses (the
+  // worker's _centre_crop), so the thumbnail and the crop window show the frame the clip gets
+  if (!r) return r;
+  const w = r[2] - r[0], h = r[3] - r[1];
+  if (!(w > 0 && h > 0 && a > 0)) return r;
+  if (w / h > a) { const cw = Math.round(h * a), x0 = r[0] + Math.floor((w - cw) / 2); return [x0, r[1], x0 + cw, r[3]]; }
+  const ch = Math.round(w / a), y0 = r[1] + Math.floor((h - ch) / 2);
+  return [r[0], y0, r[2], y0 + ch];
+}
+
 function studioSlotThumb(cv, path, rect) {
   // the slot's thumbnail: the crop itself, as the desktop shows it
   const ctx = cv.getContext("2d");
@@ -7336,6 +7348,7 @@ function studioCrop(path, initial, ok, cancel, opt) {
     let box;
     const centre = () => { const bw = dw / dh >= aspect ? dh * aspect : dw, bh = bw / aspect;
       box = {x0: (dw - bw) / 2, y0: (dh - bh) / 2, x1: (dw + bw) / 2, y1: (dh + bh) / 2}; };
+    if (initial && !o.fit) initial = stFitRect(initial, aspect);     // placed for another shape: the box the clip gets
     if (initial) box = {x0: initial[0] * scale, y0: initial[1] * scale, x1: initial[2] * scale, y1: initial[3] * scale};
     else centre();
     const src = () => [box.x0, box.y0, box.x1, box.y1].map((v, i) => Math.min(i % 2 ? sh : sw, Math.max(0, Math.round(v / scale))));
@@ -9788,6 +9801,7 @@ function wireStudio() {
       if (id === "stUpAuto" || $("stUpAuto").checked) studioPending();
     });
   for (const id of ["stH3W", "stH3H"]) $(id).addEventListener("change", studioUpSummary);
+  for (const id of ["stH3W", "stH3H"]) $(id).addEventListener("change", () => Object.values(S.st.kfShows || {}).forEach((f) => f()));
   // Upscale's own video: its row (a path, Choose, Upload, Clear), its Size, Crop, and the From / to boxes and sliders
   {
     const input = el("input", {type: "text", class: "w-path", id: "stUpVideoPath", placeholder: "a video file (optional)"});

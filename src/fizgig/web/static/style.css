@@ -1986,6 +1986,7 @@ img.see-through { background: repeating-conic-gradient(var(--pic-text) 0 25%,
 .seg .btn:first-child { border-radius: 7px 0 0 7px; }
 .seg .btn:last-child { border-radius: 0 7px 7px 0; }
 .seg .btn.active { background: var(--accent); border-color: var(--accent); color: var(--text-on-color); }
+.btn[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); }
 .gallery.gallery-as-grid { display: block; }
 .prompt-grid-wrap { display: block; overflow-x: auto; }
 .prompt-grid-top { overflow-x: auto; overflow-y: hidden; }

@@ -9975,6 +9975,32 @@ function wireStudio() {
       $(w).value = $(h).value; $(h).value = a;
       for (const id of [w, h]) $(id).dispatchEvent(new Event("change", {bubbles: true}));
     });
+  // the lock: picking a width (or height) moves the other to the size nearest the locked shape. The shape is taken
+  // when locking and again whenever both change at once (Aspect, swap, a photo, Free crop - their change events are
+  // not the user's), never from the snapped pair, so it doesn't drift
+  for (const [b, w, h] of [["stLock", "stW", "stH"], ["stH3Lock", "stH3W", "stH3H"]]) {
+    let shape = 0, busy = false;
+    const take = () => { shape = Number($(w).value) / Number($(h).value) || 0; };
+    $(b).addEventListener("click", () => {
+      const on = $(b).getAttribute("aria-pressed") !== "true";
+      $(b).setAttribute("aria-pressed", String(on)); $(b).textContent = on ? "🔒" : "🔓";
+      $(b).classList.toggle("active", on);
+      if (on) take();
+    });
+    for (const [mine, other] of [[w, h], [h, w]])
+      $(mine).addEventListener("change", (e) => {
+        if (busy || $(b).getAttribute("aria-pressed") !== "true") return;
+        if (!e.isTrusted) { take(); return; }
+        const want = mine === w ? Number($(w).value) / shape : Number($(h).value) * shape;
+        const sizes = [...$(other).options].map((o) => Number(o.value)).filter((n) => n > 0);
+        if (!shape || !sizes.length) return;
+        const pick = sizes.reduce((a, c) => (Math.abs(Math.log(c / want)) < Math.abs(Math.log(a / want)) ? c : a));
+        if (String(pick) === $(other).value) return;
+        $(other).value = String(pick);
+        busy = true;
+        try { $(other).dispatchEvent(new Event("change", {bubbles: true})); } finally { busy = false; }
+      });
+  }
   // the note beside the length follows the two seconds boxes as they are typed in (the box itself moves to the
   // nearest length when it is left)
   for (const id of ["stH3LenS", "stH3PieceS"]) $(id).addEventListener("input", () => studioLenOther());

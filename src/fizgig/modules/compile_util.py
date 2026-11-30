@@ -69,6 +69,13 @@ def init_compile(cache_size_limit: int = 8192) -> None:
     if hasattr(torch._dynamo.config, "accumulated_cache_size_limit"):
         torch._dynamo.config.accumulated_cache_size_limit = max(
             cache_size_limit, torch._dynamo.config.accumulated_cache_size_limit)
+    # A Python float that changes between calls (a LoRA's strength, 0 for masked prior preservation's forward and its
+    # own value for the training one) is otherwise passed into the compiled graph as a 0-dim float64 CPU tensor, and
+    # the arithmetic on it becomes a CPU kernel: built with the host C++ compiler, which the pod image doesn't have
+    # (gcc only) - "InvalidCxxCompiler: No working C++ compiler found" at the first step (#414). Specialised, each
+    # value gets its own graph: a handful here, and every kernel stays on the GPU.
+    if hasattr(torch._dynamo.config, "specialize_float"):
+        torch._dynamo.config.specialize_float = True
 
     if not _patched:
         _patch_sympy_mod()

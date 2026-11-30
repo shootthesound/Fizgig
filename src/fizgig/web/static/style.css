@@ -1462,7 +1462,8 @@ input[type="range"] {
 
 /* a disabled button looks it (Stop with nothing running) */
 .btn:disabled, .btn[disabled] { opacity: 0.4; cursor: default; filter: grayscale(0.6); }
-.btn.disabled { opacity: 0.4; pointer-events: none; }       /* a label-button busy uploading */
+.btn.disabled { opacity: 0.4; pointer-events: none; }
+.checkbox-label.disabled { opacity: 0.45; }       /* a label-button busy uploading */
 /* links on dark cards (licence pages, Create a token) */
 .section-card a:not(.btn), .modal-window a:not(.btn) { color: var(--accent-text); }
 .section-card a:not(.btn):hover { color: var(--accent-text-hover); }

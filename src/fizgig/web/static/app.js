@@ -7314,7 +7314,14 @@ function studioCrop(path, initial, ok, cancel, opt) {
   const freeTick = $("cropFree");
   $("cropFreeBox").style.display = o.freeShape ? "" : "none";
   freeTick.checked = false;
-  const freeOn = () => !!o.freeShape && freeTick.checked;
+  // the shape is locked (the lock beside Aspect): no Free crop, the box still resizes at the clip's shape
+  const locked = $("stH3Lock").getAttribute("aria-pressed") === "true";
+  freeTick.disabled = locked;
+  $("cropFreeBox").classList.toggle("disabled", locked);
+  const fb = $("cropFreeBox");
+  if (!fb.dataset.tip) fb.dataset.tip = fb.title;
+  fb.title = locked ? "The shape is locked (the lock beside Aspect): unlock it to crop to another shape." : fb.dataset.tip;
+  const freeOn = () => !!o.freeShape && !locked && freeTick.checked;
   const W = o.W || Number($("stH3W").value) || 640, H = o.H || Number($("stH3H").value) || 768, aspect = W / H;
   const freeSize = (r) => stShapePick("stH3W", "stH3H", r[2] - r[0], r[3] - r[1], r[3] - r[1] > r[2] - r[0]) || [W, H];
   const cv = $("cropCanvas"), ctx = cv.getContext("2d"), img = new Image();

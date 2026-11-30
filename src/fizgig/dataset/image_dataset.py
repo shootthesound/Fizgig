@@ -506,19 +506,19 @@ class BucketBatchManager:
         self.timestep_pool: Optional[list[list[float]]] = None
 
         self.quota: Optional[dict] = None   # limit(): items a bucket gives each epoch (None = all of them)
-        self.bucket_batch_indices: list[Tuple[Tuple[int, int], int]] = []
-        for reso in self.bucket_resos:
-            num_batches = math.ceil(len(self.buckets[reso]) / self.bucket_batch(reso))
-            for i in range(num_batches):
-                self.bucket_batch_indices.append((reso, i))
+        # Each step: (bucket, first item, end) in the bucket's shuffled list.
+        self.bucket_batch_indices: list[Tuple[Tuple[int, int], int, int]] = self._indices(
+            {r: len(self.buckets[r]) for r in self.bucket_resos})
 
     def limit(self, per_epoch: int) -> int:
         """At most per_epoch items an epoch (a LoRA's regularisation set, --reg_per_epoch). Each bucket gives its
         share by its size: the whole part every epoch, and the leftover places go to buckets drawn afresh each epoch
         in proportion to what's left of their share (shuffle), so a small bucket whose share is under one picture
-        still trains its fair part of the epochs (it was never picked: a fixed share of 0). The steps an epoch stay
-        the count made here (the run's totals hold), and the buckets' shuffle makes them a different handful each
-        time. Returns the items there are."""
+        still trains its fair part of the epochs (it was never picked: a fixed share of 0). The steps an epoch are
+        fixed here (the run's totals hold) at the most any epoch's draw can need: with Batch size over 1 a share that
+        ends a bucket on one more picture needs one more step. An epoch that needs fewer splits a batch into two
+        smaller ones, so it trains exactly per_epoch pictures, none twice. The buckets' shuffle makes them a
+        different handful each time. Returns the items there are."""
         total = sum(len(b) for b in self.buckets.values())
         if per_epoch <= 0 or per_epoch >= total:
             return total
@@ -527,12 +527,30 @@ class BucketBatchManager:
         for r in sorted(self.bucket_resos, key=lambda r: self._raw[r] - quota[r], reverse=True)[:per_epoch - sum(quota.values())]:
             quota[r] += 1                      # the count: largest remainders first, the shares add up to per_epoch
         self.quota = quota
-        self.bucket_batch_indices = self._indices(quota)
-        self._n_batches = len(self.bucket_batch_indices)
+        # The most steps a draw can need: each bucket's whole part, plus one step for each leftover place that lands
+        # on a bucket whose whole part fills its batches exactly (a draw gives a bucket at most one leftover place).
+        # Never more than per_epoch, so splitting batches can always reach it.
+        whole = {r: int(v) for r, v in self._raw.items()}
+        self._n_batches = sum(math.ceil(q / self.bucket_batch(r)) for r, q in whole.items()) + min(
+            per_epoch - sum(whole.values()), sum(1 for r in self.bucket_resos if whole[r] % self.bucket_batch(r) == 0))
+        self.bucket_batch_indices = self._fit(self._indices(quota))
         return total
 
     def _indices(self, quota):
-        return [(r, i) for r in self.bucket_resos for i in range(math.ceil(quota[r] / self.bucket_batch(r)))]
+        out = []
+        for r in self.bucket_resos:
+            b = self.bucket_batch(r)
+            out += [(r, s, min(s + b, quota[r])) for s in range(0, quota[r], b)]
+        return out
+
+    def _fit(self, idx):
+        """Split the largest batch in two until there are the epoch's steps: the same pictures, smaller batches."""
+        while len(idx) < self._n_batches:
+            k = max(range(len(idx)), key=lambda j: idx[j][2] - idx[j][1])
+            r, s, e = idx[k]
+            m = s + (e - s) // 2
+            idx[k:k + 1] = [(r, s, m), (r, m, e)]
+        return idx
 
     def _draw_quota(self):
         """This epoch's shares: each bucket's whole part, plus the leftover places by systematic sampling over the
@@ -552,13 +570,7 @@ class BucketBatchManager:
             for r in (got + rest)[:extra]:           # rounding can leave one short or over: the count holds
                 quota[r] += 1
         self.quota = quota
-        idx = self._indices(quota)
-        if len(idx) > self._n_batches:               # batches over 1 picture: the steps stay the count made at start
-            random.shuffle(idx)
-            idx = idx[:self._n_batches]
-        while len(idx) < self._n_batches:
-            idx.append(random.choice(idx))
-        self.bucket_batch_indices = idx
+        self.bucket_batch_indices = self._fit(self._indices(quota))
 
     def bucket_batch(self, reso):
         """Items a step from this bucket: Batch size for pictures, 1 for a clip's or a voice's bucket (a step packs
@@ -597,11 +609,8 @@ class BucketBatchManager:
         return len(self.bucket_batch_indices)
 
     def __getitem__(self, idx: int) -> dict[str, Any]:
-        bucket_reso, batch_idx = self.bucket_batch_indices[idx]
+        bucket_reso, start, end = self.bucket_batch_indices[idx]
         bucket = self.buckets[bucket_reso]
-        start = batch_idx * self.bucket_batch(bucket_reso)
-        end = min(start + self.bucket_batch(bucket_reso), len(bucket) if self.quota is None
-                  else self.quota.get(bucket_reso, len(bucket)))
 
         batch_tensor_data: dict[str, list[torch.Tensor]] = {}
 

@@ -7369,8 +7369,13 @@ function studioCrop(path, initial, ok, cancel, opt) {
         const ax = east ? box.x0 : box.x1, ay = south ? box.y0 : box.y1;
         let w = Math.abs(Math.min(Math.max(x, 0), dw) - ax), h = Math.abs(Math.min(Math.max(y, 0), dh) - ay);
         const maxW = east ? dw - ax : ax, maxH = south ? dh - ay : ay;
-        if (o.fit || freeOn()) { w = Math.min(maxW, Math.max(MIN_W, w)); h = Math.min(maxH, Math.max(MIN_W, h)); }   // any shape
-        else {
+        if (o.fit) { w = Math.min(maxW, Math.max(MIN_W, w)); h = Math.min(maxH, Math.max(MIN_W, h)); }   // any shape
+        else if (freeOn()) {
+          // any shape the size lists can make: the box snaps, as you drag, to the shape of the clip size it will set
+          w = Math.min(maxW, Math.max(MIN_W, w)); h = Math.min(maxH, Math.max(MIN_W, h));
+          const [sw2, sh2] = freeSize([0, 0, w / scale, h / scale]), a = sw2 / sh2;
+          if (w / h > a) w = h * a; else h = w / a;
+        } else {
           w = Math.max(MIN_W, w, h * aspect); h = w / aspect;
           if (w > maxW) { w = maxW; h = w / aspect; }
           if (h > maxH) { h = maxH; w = h * aspect; }

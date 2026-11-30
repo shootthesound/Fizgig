@@ -7181,10 +7181,10 @@ function studioSlots() {
     tick.checked = S.st.kfSnap !== false;
     tick.addEventListener("change", () => { S.st.kfSnap = tick.checked; studioH3Remember(); });
     host.append(el("div", {class: "field-row"}, el("label", {class: "checkbox-label", title: "Picking a photo sets " +
-      "Width and Height to its shape, so the crop takes the whole photo: the sizes in the list that make it, as close " +
-      "to the current size as they can without making it smaller. With a first and a last frame of different shapes, " +
-      "nothing changes."},
-      tick, " Clip shape from the photo")));
+      "Width and Height to its aspect, so the crop takes the whole photo: the sizes in the list that make it, as close " +
+      "to the current size as they can without making it smaller. With a first and a last frame of different " +
+      "aspects, nothing changes. For a shape of your own, tick Free crop in the crop window."},
+      tick, " Set aspect from photo")));
   }
   for (const [slot, label] of slots) {
     const input = el("input", {type: "text", class: "w-path", value: (S.st.kf[slot] || ""), placeholder: "a photo (optional)"});
@@ -7203,7 +7203,8 @@ function studioSlots() {
       const undo = !ref && S.st.kfSnap !== false && p !== S.st.kf[slot] ? await studioFrameShape(slot, p, shows) : null;
       studioCrop(p, p === S.st.kf[slot] ? S.st.kfRect[slot] : null, (rect) => {
         S.st.kf[slot] = p; S.st.kfRect[slot] = rect; show(); studioH3Remember(); studioPending();
-      }, () => { if (undo) undo(); show(); });
+      }, () => { if (undo) undo(); show(); },
+      ref ? undefined : {freeShape: true, reshaped: () => studioRecentre(slot === "first" ? "last" : "first", shows)});
     };
     input.addEventListener("change", () => set(input.value.trim()));
     const up = uploadButton({kind: "path", key: "STUDIO_" + slot}, input, set);
@@ -7222,17 +7223,38 @@ const mediaUrl = (p) => `/api/media?path=${encodeURIComponent(p)}&t=${encodeURIC
 // Width and height to the shape x:y: of the sizes on offer, the pairs closest to that shape (within 1% counts as the
 // same), then the one whose longer side is nearest the current one, not below it where one can be - keeping the
 // longer side can't always make the shape (16:9 from 768 needs 432); portrait says which side is the long one
-function stShapeTo(wId, hId, x, y, portrait) {
+function stShapePick(wId, hId, x, y, portrait) {
+  // [width, height] the rule above picks, without setting anything (null: no sizes)
   const long = Math.max(Number($(wId).value), Number($(hId).value)), r = Math.max(x, y) / Math.min(x, y);
   const sizes = [...$(wId).options].map((o) => Number(o.value)).filter((n) => n > 0);
   const pairs = [];
   for (const L of sizes) for (const s of sizes) if (s <= L) pairs.push({L, s, err: Math.abs(Math.log(L / s / r)), dist: Math.abs(L - long)});
-  if (!pairs.length) return;
+  if (!pairs.length) return null;
   const low = Math.min(...pairs.map((p) => p.err)), near = pairs.filter((p) => p.err <= low + 0.01);
   const up = near.filter((p) => p.L >= long);         // the clip doesn't get smaller when a size that big makes it
   const best = (up.length ? up : near).reduce((a, b) => (b.dist < a.dist ? b : a));
-  $(wId).value = String(portrait ? best.s : best.L); $(hId).value = String(portrait ? best.L : best.s);
+  return portrait ? [best.s, best.L] : [best.L, best.s];
+}
+
+function stShapeTo(wId, hId, x, y, portrait) {
+  const p = stShapePick(wId, hId, x, y, portrait);
+  if (!p) return;
+  $(wId).value = String(p[0]); $(hId).value = String(p[1]);
   for (const id of [wId, hId]) $(id).dispatchEvent(new Event("change", {bubbles: true}));
+}
+
+async function studioRecentre(slot, shows) {
+  // a frame's crop, made for another shape, re-centred on the clip's Width x Height (Free crop changed them)
+  const p = S.st.kf[slot];
+  if (!p) return;
+  const dims = await new Promise((ok) => {
+    const i = new Image(); i.onload = () => ok([i.naturalWidth, i.naturalHeight]); i.onerror = () => ok(null); i.src = mediaUrl(p);
+  });
+  if (!dims) return;
+  const [pw, ph] = dims, a = Number($("stH3W").value) / Number($("stH3H").value), bw = pw / ph >= a ? ph * a : pw, bh = bw / a;
+  S.st.kfRect[slot] = [(pw - bw) / 2, (ph - bh) / 2, (pw + bw) / 2, (ph + bh) / 2].map(Math.round);
+  if (shows[slot]) shows[slot]();
+  studioH3Remember();
 }
 
 async function studioFrameShape(slot, path, shows) {
@@ -7285,9 +7307,16 @@ function studioCrop(path, initial, ok, cancel, opt) {
   // the desktop's crop window: the photo fitted, a box locked to the clip's shape (W x H) - drag to move, drag a
   // corner to resize. ok([x0, y0, x1, y1] in the photo's pixels); cancel() leaves things as they were.
   // opt (Upscale's own video): {url: the picture shown, W, H: the shape, sw, sh: the size the box is measured in,
-  // fit(w, h): the size a box that large is made at - given, a corner changes the box's shape as well as its size}
+  // fit(w, h): the size a box that large is made at - given, a corner changes the box's shape as well as its size;
+  // freeShape: offers Free crop - the box any shape, and its OK sets the clip's Width and Height to the nearest sizes
+  // for it (the box trimmed to match), then calls reshaped())
   const o = opt || {};
+  const freeTick = $("cropFree");
+  $("cropFreeBox").style.display = o.freeShape ? "" : "none";
+  freeTick.checked = false;
+  const freeOn = () => !!o.freeShape && freeTick.checked;
   const W = o.W || Number($("stH3W").value) || 640, H = o.H || Number($("stH3H").value) || 768, aspect = W / H;
+  const freeSize = (r) => stShapePick("stH3W", "stH3H", r[2] - r[0], r[3] - r[1], r[3] - r[1] > r[2] - r[0]) || [W, H];
   const cv = $("cropCanvas"), ctx = cv.getContext("2d"), img = new Image();
   $("cropTitle").textContent = o.title || `Crop to the clip's shape (${W}×${H})`;
   img.onerror = () => { $("stStatus").textContent = "Couldn't open that photo."; if (cancel) cancel(); };
@@ -7313,7 +7342,7 @@ function studioCrop(path, initial, ok, cancel, opt) {
       for (const [hx, hy] of [[box.x0, box.y0], [box.x1, box.y0], [box.x0, box.y1], [box.x1, box.y1]])
         ctx.fillRect(hx - HANDLE, hy - HANDLE, HANDLE * 2, HANDLE * 2);
       const r = src();
-      const to = o.fit ? o.fit(r[2] - r[0], r[3] - r[1]) : [W, H];
+      const to = o.fit ? o.fit(r[2] - r[0], r[3] - r[1]) : freeOn() ? freeSize(r) : [W, H];
       $("cropSize").textContent = `crop ${r[2] - r[0]}×${r[3] - r[1]} of ${sw}×${sh} → ${to[0]}×${to[1]}`;
     };
     const at = (e) => { const b = cv.getBoundingClientRect(); return [(e.clientX - b.left) * dw / b.width, (e.clientY - b.top) * dh / b.height]; };
@@ -7340,7 +7369,7 @@ function studioCrop(path, initial, ok, cancel, opt) {
         const ax = east ? box.x0 : box.x1, ay = south ? box.y0 : box.y1;
         let w = Math.abs(Math.min(Math.max(x, 0), dw) - ax), h = Math.abs(Math.min(Math.max(y, 0), dh) - ay);
         const maxW = east ? dw - ax : ax, maxH = south ? dh - ay : ay;
-        if (o.fit) { w = Math.min(maxW, Math.max(MIN_W, w)); h = Math.min(maxH, Math.max(MIN_W, h)); }   // any shape
+        if (o.fit || freeOn()) { w = Math.min(maxW, Math.max(MIN_W, w)); h = Math.min(maxH, Math.max(MIN_W, h)); }   // any shape
         else {
           w = Math.max(MIN_W, w, h * aspect); h = w / aspect;
           if (w > maxW) { w = maxW; h = w / aspect; }
@@ -7351,8 +7380,29 @@ function studioCrop(path, initial, ok, cancel, opt) {
       draw();
     };
     cv.onpointerup = () => { drag = null; };
-    const close = () => { $("cropModal").classList.remove("active"); cv.onpointerdown = cv.onpointermove = cv.onpointerup = null; };
-    $("cropOk").onclick = () => { close(); ok(src()); };
+    // Free crop off again: the box back to the clip's shape, the largest that fits in it, on its centre
+    freeTick.onchange = () => {
+      if (freeTick.checked) { draw(); return; }
+      const cx = (box.x0 + box.x1) / 2, cy = (box.y0 + box.y1) / 2;
+      let bw = box.x1 - box.x0, bh = box.y1 - box.y0;
+      if (bw / bh > aspect) bw = bh * aspect; else bh = bw / aspect;
+      box = {x0: cx - bw / 2, y0: cy - bh / 2, x1: cx + bw / 2, y1: cy + bh / 2};
+      draw();
+    };
+    const close = () => { $("cropModal").classList.remove("active"); cv.onpointerdown = cv.onpointermove = cv.onpointerup = null; freeTick.onchange = null; };
+    $("cropOk").onclick = () => {
+      close();
+      if (!freeOn()) { ok(src()); return; }
+      // the clip to the nearest sizes for the box's shape, and the box trimmed on its centre to that exact shape
+      const r = src(), [nw, nh] = freeSize(r);
+      $("stH3W").value = String(nw); $("stH3H").value = String(nh);
+      for (const id of ["stH3W", "stH3H"]) $(id).dispatchEvent(new Event("change", {bubbles: true}));
+      const a = nw / nh, cx = (r[0] + r[2]) / 2, cy = (r[1] + r[3]) / 2;
+      let bw = r[2] - r[0], bh = r[3] - r[1];
+      if (bw / bh > a) bw = bh * a; else bh = bw / a;
+      ok([cx - bw / 2, cy - bh / 2, cx + bw / 2, cy + bh / 2].map(Math.round));
+      if (o.reshaped) o.reshaped();
+    };
     $("cropCancel").onclick = $("cropX").onclick = () => { close(); if (cancel) cancel(); };
     $("cropCentre").onclick = () => { centre(); draw(); };
     draw();

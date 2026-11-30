@@ -2273,7 +2273,8 @@
         <canvas id="cropCanvas"></canvas>
         <div class="field-hint" id="cropSize"></div>
       </div>
-      <div class="modal-footer"><button class="btn" id="cropCentre">Centre</button>
+      <div class="modal-footer"><label class="checkbox-label" id="cropFreeBox" style="display:none" title="Unlocks the box's shape: drag a corner to any shape you like. Use this crop then sets the clip's Width and Height to the nearest sizes in their lists for that shape, trimming the box a little to match."><input type="checkbox" id="cropFree"> Free crop</label>
+        <button class="btn" id="cropCentre">Centre</button>
         <button class="btn" id="cropCancel">Cancel</button><button class="btn btn-primary" id="cropOk">Use this crop</button></div>
     </div>
   </div>

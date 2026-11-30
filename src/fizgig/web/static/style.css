@@ -2157,6 +2157,8 @@ img.see-through { background: repeating-conic-gradient(var(--pic-text) 0 25%,
    ran under the box beside it in a 72 px column */
 .st-slot img { width: 72px; height: 72px; object-fit: cover; border-radius: 6px; background: var(--bg-deep); }
 .st-slot .field-row { margin: 0; }
+/* the same length in every slot: a full row let an empty slot's box run on past one with its crop note beside it */
+.st-slot .w-path { flex: 0 1 300px; min-width: 160px; }
 @media (max-width: 760px) { .st-slot { grid-template-columns: 1fr; } .st-slot canvas { justify-self: start; } }
 
 /* Studio: the crop window for H3's first / last frame and reference photos */

@@ -2947,17 +2947,56 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
     # now against the first steps', and ends with "Up to speed" once steps stop getting faster - or with epoch 3.
     _sizes = len({tuple(k[-2:]) for ds in getattr(group, "datasets", [])
                   for k in getattr(getattr(ds, "batch_manager", None), "bucket_resos", ())}) or 1
-    warm = {"start": time.time(), "said": 0.0, "prev": None, "dts": [], "done": False}
+    warm = {"start": time.time(), "said": 0.0, "prev": None, "dts": [], "done": False,
+            "last": [], "raw": [], "best": None, "slow": 0, "work": None}
+    med = lambda xs: sorted(xs)[len(xs) // 2]
 
-    def _warmup_tick(ep):
+    def _batch_work(b):
+        try:
+            return int(b["latents"].numel())
+        except Exception:
+            return None
+
+    def _slow_watch(dt):
+        # Steps getting slower, not faster (#422: 3.7 s at the start, 15 s by step 26 - a 16 GB Windows card spilling
+        # into system memory - while the warm-up note said "Still speeding up"). Time per latent element (pictures of
+        # mixed sizes take mixed times), its 10-step median against the fastest so far: said at 1.6x, again at 3x
+        work = warm["work"] or 1
+        last, raw = warm["last"], warm["raw"]
+        last.append(dt / work)
+        raw.append(dt)
+        if len(last) > 10:
+            del last[0], raw[0]
+        if len(last) < 10:
+            return False
+        now_s = med(last)
+        warm["best"] = now_s if warm["best"] is None else min(warm["best"], now_s)
+        ratio = now_s / max(1e-12, warm["best"])
+        level = 2 if ratio >= 3.0 else 1 if ratio >= 1.6 else 0
+        if level > warm["slow"]:
+            warm["slow"] = level
+            why = ("Usually the run no longer fits in the card's memory and Windows is spilling into system memory, "
+                   "which is many times slower" if os.name == "nt" else
+                   "Usually the card is short of memory, or held back by heat or another program")
+            logger.warning(f"[speed] Steps are getting slower: {med(raw):.2f} s/step now, about {ratio:.1f}x slower "
+                           f"than at their fastest. {why}. To fit: lower Target Megapixels, turn Weight averaging (EMA) "
+                           "off, or swap more blocks (Block swap).")
+        return ratio >= 1.6
+
+    def _warmup_tick(ep, work=None):
+        now = time.time()
+        dt = None if warm["prev"] is None else now - warm["prev"]
+        warm["prev"] = now
+        slowing = _slow_watch(dt) if dt is not None else False
+        warm["work"] = work                      # this step's size, for the next tick's time
         if warm["done"]:
             return
-        now = time.time()
-        if warm["prev"] is not None:
-            warm["dts"].append(now - warm["prev"])
-        warm["prev"] = now
+        if dt is not None:
+            warm["dts"].append(dt)
         dts = warm["dts"]
-        med = lambda xs: sorted(xs)[len(xs) // 2]
+        if slowing:                              # not a warm-up: the note above says what is happening
+            warm["done"] = True
+            return
         # steady: the last 10 steps no faster than the 10 before (within 10%), once every picture size has been
         # met (the first epoch done) where a new size could still compile
         steady = (len(dts) >= 20 and med(dts[-10:]) >= 0.9 * med(dts[-20:-10])
@@ -3204,7 +3243,7 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
                    else None)                       # the helper's images this epoch (both sides draw the same)
         warm["prev"] = None                  # an epoch's first step isn't timed against the last one's end
         for i, batch, _only in _epoch_batches(epoch):
-            _warmup_tick(epoch - start_epoch)
+            _warmup_tick(epoch - start_epoch, _batch_work(batch))
             if _only is not None:              # a catch-up: the helper's images this GPU trains after all
                 pass
             elif share_now[0] is not None:

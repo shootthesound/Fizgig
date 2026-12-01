@@ -11219,9 +11219,14 @@ function rmDrawRows() {
       r.value = Number.isFinite(v) ? Math.max(0, Math.min(1, v)) : r.value;
       num.value = r.value.toFixed(2); rng.value = r.value; rmChanged();
     });
+    // the list only offers names matching the box's text, so a click empties it to show every mod (#424);
+    // leaving it empty puts the pick back
     const mod = el("input", {type: "text", class: "w-path rm-mod", list: "rmModList", value: r.mod,
-      placeholder: "type to search the mods", onfocus: (e) => e.target.select()});
+      placeholder: "type to search the mods",
+      onfocus: (e) => { e.target.placeholder = r.mod; e.target.value = ""; },
+      onblur: (e) => { if (!e.target.value.trim()) e.target.value = r.mod; e.target.placeholder = "type to search the mods"; }});
     mod.addEventListener("change", () => {
+      if (!mod.value.trim()) return;
       r.mod = rmResolve(mod.value, r.mod); mod.value = r.mod;
       const mm = S.rm.mods[r.mod];
       info.textContent = mm ? mm.info : r.mod !== S.rm.info.none ? "(mod not in this folder)" : "";

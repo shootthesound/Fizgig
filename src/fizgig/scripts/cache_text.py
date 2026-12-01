@@ -66,13 +66,27 @@ def process_batches(args, datasets, all_files, all_paths, encode_fn, index_offse
             all_paths[i].update(os.path.normpath(item.text_encoder_output_cache_path) for item in batch)
 
             if args.skip_existing:
-                batch = [item for item in batch if os.path.normpath(item.text_encoder_output_cache_path) not in all_files[i]]
+                batch = [item for item in batch if not _still_fits(item, all_files[i])]
                 if not batch:
                     continue
 
             bs = args.batch_size if args.batch_size is not None else len(batch)
             for j in range(0, len(batch), bs):
                 encode_fn(batch[j : j + bs])
+
+
+def _still_fits(item, existing):
+    """--skip_existing keeps a text cache only when it was written from the caption the item has now (the
+    `caption1` every text cache stores): an edited caption is encoded again (#423)."""
+    path = os.path.normpath(item.text_encoder_output_cache_path)
+    if path not in existing:
+        return False
+    from safetensors import safe_open
+    try:
+        with safe_open(path, framework="pt") as f:
+            return (f.metadata() or {}).get("caption1") == item.caption
+    except Exception:
+        return False
 
 
 def _regroup(batches, size):

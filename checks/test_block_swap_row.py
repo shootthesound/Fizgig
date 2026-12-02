@@ -7,7 +7,7 @@ import sys
 from fizgig.families import form, launch
 from fizgig.families.registry import get, training_families
 
-NO_SWAP = {"sdxl", "anima", "acestep15xl"}
+NO_SWAP = {"sdxl", "anima", "anima_29b", "acestep15xl"}
 
 
 def _problems(tmp_path, key, swap):

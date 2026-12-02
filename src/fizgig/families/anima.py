@@ -255,13 +255,15 @@ ANIMA_29B = dataclasses.replace(
                "that turns the text into the DiT's context is never trained (the Anima card: it degrades easily).",
     implementation=_CARD_29,
     compile_hint=ANIMA.compile_hint.replace("Anima's 28 blocks", "Anima 2.9B's 40 blocks"),
-    # Anima's measured figures with the larger DiT: weights x 1.4 (5.84 vs 4.18 GB in bf16), activations x 40/28
-    # (STILLS.md section 4); to be measured
+    # Measured 2 Dec 2026 on an L40S (rank 16, Muon, EMA, 1024 previews, uncompiled), peak GB with the preview, which
+    # sets it: bf16 8.3, INT8 6.0, NF4 5.0 at 1 MP (training alone 7.5 / 5.3 / 4.2); 0.25 MP without checkpointing
+    # 10.8. Planned at Anima's figures plus the larger DiT's share (never tighter than the smaller model's). Batch
+    # figures: Anima's x 40/28 (STILLS.md section 4), not measured
     batch_gb=(0.36, 0.93),
     batch_gb_nogc=((0.25, 7.3), (1.0, 15.3)),
-    train_memory_nogc={"bf16": ((0.25, 12.0), (1.0, 20.5))},
-    train_memory={"bf16": (((0.5, 11.2), (1.0, 11.2)), 0.0), "int8": (((0.5, 9.0), (1.0, 9.0)), 0.0),
-                  "nf4": (((0.5, 7.9), (1.0, 7.9)), 0.0)},
+    train_memory_nogc={"bf16": ((0.25, 11.3), (1.0, 20.5))},
+    train_memory={"bf16": (((0.5, 9.4), (1.0, 9.4)), 0.0), "int8": (((0.5, 7.7), (1.0, 7.7)), 0.0),
+                  "nf4": (((0.5, 6.9), (1.0, 6.9)), 0.0)},
     speed_loras=(),                   # the Turbo LoRA is a 28-block file
     preview_speed_lora="",
     train_preview_checkpoint=False,   # no 2.9B Turbo: previews render on 2.9B itself

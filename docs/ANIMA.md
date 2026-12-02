@@ -82,6 +82,10 @@ Load the LoRA with the standard LoRA loader on ComfyUI's Anima workflow, on Base
 
 Anima's block map (which blocks carry identity, style and detail) isn't measured yet, so **Model Area to Train**, Extract's block presets and Studio's colour-coded categories aren't offered. Every block's slider works in Studio, and Extract's All Blocks and Custom work.
 
+## Anima 2.9B
+
+**Anima 2.9B** (Gazingstars123's community model) is Anima Base expanded from 28 to 40 blocks. Pick it as the Base Model on the Training tab: it trains like Anima, with the same presets, text encoder and VAE (Download models for me fetches its 5.8 GB DiT and reuses Anima's other files). LoRAs trained on it are for 2.9B and its merges, not for Anima Base, and the other way round: each model's file in the other's place is refused with its name. Anima Turbo and the Turbo LoRA are 28-block files, so 2.9B previews render on 2.9B itself, at 20 steps and CFG 4.5. LoRA training peaks at 1 MP, preview included: about 8.3 GB in bf16, 6.0 GB INT8, 5.0 GB NF4. It is under the same CircleStone Labs licence.
+
 ## Licence
 
 Anima is released under the [CircleStone Labs Non-Commercial License](https://huggingface.co/circlestone-labs/Anima/blob/main/LICENSE.md), with NVIDIA's Open Model License for the model it builds on. LoRAs are derivatives of the model and fall under it; images you generate may be used commercially. Read the licence before publishing anything made with it. The Qwen3 0.6B text encoder is Apache 2.0.

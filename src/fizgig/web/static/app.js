@@ -12847,6 +12847,46 @@ function sendFile(url, file, onProgress) {
 
 // ---- upload a training folder from this computer ------------------------------------------------------------
 // opts: name (the new folder's), say(text, bad), done(folder) - by default the Start tab's boxes and training folder
+// Pictures dropped on Image Prep or Captions join the training folder picked on Start (#392): pictures, clips, songs
+// and their caption files, never a zip; a file whose name is already there is left out (renamed, it can be added)
+function dropIntoTraining(tabId, reload) {
+  const tab = $(tabId);
+  if (!tab) return;
+  const say = el("div", {class: "field-hint drop-say"});
+  tab.querySelector(".tab-banner").append(say);
+  const files = (e) => [...((e.dataTransfer && e.dataTransfer.types) || [])].includes("Files");
+  tab.addEventListener("dragover", (e) => {
+    if (!files(e) || e.defaultPrevented) return;
+    e.preventDefault();
+    tab.classList.add("drop-over");
+    say.textContent = S.imageFolder ? `Drop to add to ${S.imageFolder}` : "Pick a training folder on Start first.";
+  });
+  tab.addEventListener("dragleave", (e) => { if (!tab.contains(e.relatedTarget)) { tab.classList.remove("drop-over"); say.textContent = ""; } });
+  tab.addEventListener("drop", async (e) => {
+    if (!files(e) || e.defaultPrevented) return;
+    e.preventDefault();
+    tab.classList.remove("drop-over");
+    if (!S.imageFolder) { say.textContent = "Pick a training folder on Start first, then drop the pictures here."; return; }
+    const picked = [];
+    for (const en of [...e.dataTransfer.items].map((it) => it.webkitGetAsEntry && it.webkitGetAsEntry()).filter(Boolean))
+      await collect(en, picked);
+    const keep = sortUpload(picked).keep.filter((f) => !/\.(zip|json)$/i.test(f.name));
+    if (!keep.length) { say.textContent = "Nothing to add: no pictures, .mp4 clips, songs or captions in what was dropped."; return; }
+    let added = 0;
+    const bad = [];
+    for (const [i, f] of keep.entries()) {
+      say.textContent = `Adding ${i + 1} of ${keep.length} to the training folder: ${f.name}`;
+      try {
+        const r = await uploadResumable({folder: "", name: tidyName(f.name), into: S.imageFolder}, f, () => {});
+        if (r.ok) added += r.skipped ? 0 : 1; else bad.push(r.data.error || f.name);
+      } catch (err) { bad.push(`${f.name}: ${err.message}`); }
+    }
+    say.textContent = `Added ${added} file${added === 1 ? "" : "s"} to ${S.imageFolder}.` +
+      (bad.length ? ` Left out ${bad.length}: ${bad.slice(0, 3).join(" ")}${bad.length > 3 ? " …" : ""}` : "");
+    if (added) reload();
+  });
+}
+
 async function uploadFiles(picked, opts = {}) {
   const {keep: files, video, other} = sortUpload(picked);
   const notes = [];
@@ -13265,6 +13305,8 @@ function wire() {
   wireStudio();
   clipLoopInit();                      // the clip panes' Repeat / Ping-pong (Studio and RefMod Toolkit)
   wirePrep();
+  dropIntoTraining("tab-prep", () => loadPrep());
+  dropIntoTraining("tab-captions", () => loadCaptions());
   $("presetSave").addEventListener("click", presetSaveOpen);
   $("btnTrainMaps").addEventListener("click", async () => {      // the same view as Runs & outputs, for the run going now
     const box = $("runTrainMaps"), id = S.run && S.run.history_id;

@@ -767,8 +767,12 @@ class ImageDirectoryDatasource:
         caption_replace=None,
         extra_reference_directory: Optional[str] = None,
         multi_caption: bool = False,
+        default_caption: Optional[str] = None,
     ):
         import re
+        # a picture without a caption file (or with an empty one) trains with this caption (a regularisation set's
+        # one caption for them all, #420); None = a picture needs its own caption file, as before
+        self.default_caption = str(default_caption or "").strip() or None
         # Several captions per picture (#300, the Training tab tick): each line of a caption file is a caption of its
         # own; get_caption hands them on joined by "\n", each stripped and fused on its own, blank lines dropped
         self.multi_caption = bool(multi_caption)
@@ -787,7 +791,7 @@ class ImageDirectoryDatasource:
 
         logger.info(f"glob images in {self.image_directory}")
         self.image_paths = glob_images(self.image_directory,
-                                       caption_extension=(None if self.captions_optional
+                                       caption_extension=(None if self.captions_optional or self.default_caption
                                                           else self.caption_extension),
                                        extra_extensions=self.extra_extensions)
         _clips = sum(1 for p in self.image_paths
@@ -934,11 +938,14 @@ class ImageDirectoryDatasource:
     def get_caption(self, idx: int) -> Tuple[str, str]:
         image_path = self.image_paths[idx]
         caption_path = os.path.splitext(image_path)[0] + self.caption_extension if self.caption_extension else ""
-        if self.captions_optional and not (caption_path and os.path.isfile(caption_path)):
-            return image_path, ""
+        if not (caption_path and os.path.isfile(caption_path)):
+            if self.default_caption:
+                return image_path, self.default_caption
+            if self.captions_optional:
+                return image_path, ""
         with open(caption_path, "rb") as f:
             raw = f.read()
-        caption = decode_caption(raw, caption_path).strip()
+        caption = decode_caption(raw, caption_path).strip() or (self.default_caption or "")
         if self.multi_caption:
             return image_path, "\n".join(caption_lines(caption, self.caption_replace))
         for pat, to in self.caption_replace:
@@ -1014,6 +1021,7 @@ class ImageDataset(torch.utils.data.Dataset):
         mask_directory: Optional[str] = None,
         item_prefix: str = "",
         multi_caption: bool = False,
+        default_caption: Optional[str] = None,
         **kwargs,
     ):
         super().__init__()
@@ -1072,7 +1080,7 @@ class ImageDataset(torch.utils.data.Dataset):
                                                    control_directory, extra_extensions=_extra,
                                                    family=self.family, caption_replace=caption_replace,
                                                    extra_reference_directory=extra_reference_directory,
-                                                   multi_caption=multi_caption)
+                                                   multi_caption=multi_caption, default_caption=default_caption)
 
         if self.cache_directory is None:
             self.cache_directory = self.image_directory

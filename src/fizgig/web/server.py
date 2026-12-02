@@ -2632,6 +2632,15 @@ def run_prompts(out_dir, name) -> list:
     return []
 
 
+def run_trigger(name) -> str:
+    """The trigger word the newest run of this LoRA name trained with (its recorded settings), "" for none."""
+    for r in history.runs():
+        if (r.get("lora") or "") == name:
+            t = str((r.get("values") or {}).get("CAPTION_TRIGGER_WORD") or "").strip().rstrip(",").strip()
+            return "" if t.lower() == "trigger_word" else t
+    return ""
+
+
 _SAMPLE_STAMP = re.compile(r"_e\d{6}_\d{2}_(\d{14})_\d+(?:_s\d{3})?\.\w+$")
 
 
@@ -4178,8 +4187,10 @@ class Handler(BaseHTTPRequestHandler):
                                                  (qs.get("dataset") or [""])[0]))
         if path == "/api/likeness":                 # the gallery's likeness scores (resumes the scorer)
             from fizgig.web import gallery_likeness
-            return self.json(gallery_likeness.state((qs.get("dir") or [""])[0], (qs.get("run") or [""])[0],
-                                                    (qs.get("dataset") or [""])[0]))
+            run = (qs.get("run") or [""])[0]
+            st = gallery_likeness.state((qs.get("dir") or [""])[0], run, (qs.get("dataset") or [""])[0])
+            # the epochs' likeness counts the previews whose prompt has the trigger, when only some do (#420)
+            return self.json({**st, "trigger": run_trigger(run) if run else ""})
         if path == "/api/thumb":
             p = (qs.get("path") or [""])[0]
             if os.path.splitext(p)[1].lower() not in _PIC or not os.path.isfile(p):

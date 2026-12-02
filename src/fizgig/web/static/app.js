@@ -3300,6 +3300,18 @@ async function styleShow(dir, items, run) {
   }
 }
 
+// the previews whose prompt has the trigger word, when some of the run's prompts have it and some don't; else null
+// (every preview counts)
+function likenessCounted(pics, trigger) {
+  const t = String(trigger || "").trim();
+  if (!t) return null;
+  const esc = t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const re = new RegExp(`(^|[^\\w])${esc}(?![\\w])`, "i");
+  const known = pics.filter((it) => typeof it.prompt === "string" && it.prompt);
+  const yes = known.filter((it) => re.test(it.prompt));
+  return yes.length && yes.length < known.length ? new Set(yes.map((it) => it.name)) : null;
+}
+
 async function likenessShow(dir, items, run, view) {
   S.lik.dir = dir;
   S.lik.run = run || "";                              // the run whose scores these are
@@ -3315,9 +3327,12 @@ async function likenessShow(dir, items, run, view) {
   $("likStatus").textContent = on ? "🎯 " + (d.status || "") : "";
   $("likResume").style.display = on && d.resumable ? "" : "none";
   const pics = items.filter((it) => LIK_PICS.test(it.name));
+  // prompts in pairs, with and without the trigger word (#420): only the previews of prompts that have it count
+  // towards an epoch's likeness - a prompt without it isn't meant to look like the person
+  const counted = likenessCounted(pics, d.trigger);
   // the trend: the shown run's epochs, each the mean of its previews' scores
   const by = {};
-  if (on) for (const it of pics) { const s = d.scores[it.name]; if (typeof s === "number" && it.epoch != null) (by[it.epoch] = by[it.epoch] || []).push(s); }
+  if (on) for (const it of pics) { const s = d.scores[it.name]; if (typeof s === "number" && it.epoch != null && (!counted || counted.has(it.name))) (by[it.epoch] = by[it.epoch] || []).push(s); }
   const epochs = Object.keys(by).map(Number).sort((a, b) => a - b);
   const avgs = epochs.map((e) => by[e].reduce((a, b) => a + b, 0) / by[e].length);
   let best = 0;
@@ -3354,7 +3369,7 @@ async function likenessShow(dir, items, run, view) {
     v >= real.median ? " - level with your photos" : v >= real.p25 ? " - within your photos' range" : "";
   $("likRun").textContent = `${run} - best so far: epoch ${bestEpoch} (${pc(avgs[best])} likeness${vs(avgs[best])})` +
     (mean == null ? "" : ` · average over ${trained.length} epoch${trained.length === 1 ? "" : "s"}: ` +
-     `${pc(mean)}`);
+     `${pc(mean)}`) + (counted ? ` · from the prompts with "${d.trigger}" only` : "");
   const cv = $("likChart");
   const w = cv.clientWidth || 900;
   if (cv.width !== w) cv.width = w;

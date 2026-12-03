@@ -2569,6 +2569,7 @@ _SONG = {".wav", ".mp3", ".flac", ".m4a"}
 
 _AUDIO = {".wav", ".mp3", ".flac", ".m4a"}
 _IMAGES = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".avif", ".gif"}
+_NOT_TRAINED = {".gif", ".webm"}      # served as media, but no model trains on them: the Captions tab leaves them out
 
 
 def _audio_seconds(path):
@@ -4462,7 +4463,7 @@ class Handler(BaseHTTPRequestHandler):
         lower = {n.lower(): n for n in names}
         for n in names:
             stem, e = os.path.splitext(n)
-            if e.lower() not in MEDIA or not keep(n) or is_mask_file(n):
+            if e.lower() not in MEDIA or e.lower() in _NOT_TRAINED or not keep(n) or is_mask_file(n):
                 continue
             cap = os.path.join(folder, stem + ext)
             try:

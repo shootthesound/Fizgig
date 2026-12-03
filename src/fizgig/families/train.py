@@ -1191,6 +1191,7 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
                  metadata_title=None, metadata_author=None, metadata_description=None, metadata_license=None,
                  metadata_tags=None, metadata_trigger_phrase=None, metadata_thumbnail=None,
                  resume_state_dir=None, adaptive_lr=False, adaptive_lr_min=1e-4, adaptive_lr_max=2e-4,
+                 native_gqa=False,
                  max_grad_norm=1.0, ema_decay=0.0, optimizer_type=None, optimizer_args="",
                  lr_scheduler="constant", lr_warmup_steps=0, lr_scheduler_num_cycles=1, lr_scheduler_power=1.0,
                  gradient_accumulation_steps=1, compile_blocks="auto", gradient_checkpointing="auto", blocks_to_swap=0, network_type="lora", lokr_factor=8,
@@ -2033,6 +2034,9 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
 
     if slider_prompts:
         render_bank()
+    if native_gqa and hasattr(driver, "enable_native_gqa"):
+        driver.enable_native_gqa(dit, True)
+        logger.info("[speedup] native GQA FlashAttention enabled (unmasked exact length, no KV repeat)")
     if do_compile:                       # decided before the load (below the Auto plan), applied last
         driver.compile_blocks(dit, "outside" if do_compile == "outside" else "inside",
                               blocks_to_swap if swapped else 0)
@@ -3560,6 +3564,8 @@ def setup_parser():
     p.add_argument("--speed_lora_strength", type=float, default=None,
                    help="the preview speed LoRA's strength (default: the family's recommended value)")
     p.add_argument("--log_per_image_loss", action="store_true", help="detect problem images (Problem Images window)")
+    p.add_argument("--native_gqa", action="store_true",
+                   help="experimental: use native enable_gqa=True without KV repeat_interleave or 256-pad")
     p.add_argument("--training_maps", action="store_true",
                    help="training maps: where a few fixed pictures are still wrong and where the LoRA acts, each epoch")
     p.add_argument("--training_maps_images", type=int, default=3, help="how many pictures the training maps follow")
@@ -3770,6 +3776,7 @@ def main():
         a.family, a.dit, a.dataset_config, a.output_dir, a.output_name, precision=a.precision,
         blocks_to_swap=a.blocks_to_swap, send_only_swap=a.send_only_swap, speed_lora_strength=a.speed_lora_strength, network_type=a.network_type, lokr_factor=a.lokr_factor,
         log_per_image_loss=a.log_per_image_loss, per_image_lr=a.per_image_lr, auto_recaption=a.auto_recaption,
+        native_gqa=a.native_gqa,
         training_maps=a.training_maps, training_maps_images=a.training_maps_images,
         warmup_look_outliers=a.warmup_look_outliers, trigger_word=a.trigger_word, trigger_position=a.trigger_position,
         recaption_triggers=a.recaption_triggers,

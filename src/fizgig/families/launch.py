@@ -1283,6 +1283,8 @@ def train_command(desc, inputs, plan):
         cmd += ["--folder_repeats", _json.dumps({lab: r for lab, _f, _n, r in repeat_rows(desc, st) if r > 1})]
     if st.get("TRAINING_MAPS") and desc.training_maps:     # training/train_maps.py: the Samples tab's Training maps
         cmd += ["--training_maps"]
+    if st.get("native_gqa"):
+        cmd += ["--native_gqa"]
     # per-image loss watch (families/loss_watch.py): at any Batch size, a batch's pictures weighed and recorded
     # one by one
     lw = (st.get("loss_watch") or {}) if desc.loss_watch else {}

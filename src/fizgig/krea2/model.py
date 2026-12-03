@@ -480,7 +480,8 @@ class SingleStreamDiT(nn.Module):
         # machinery (cu_seqlens / key-padding mask / trim) exclude it, so it is numerically inert.
         fulllen = combined.shape[1]
         # ComfyUI's Sage inference runs the real sequence, without training's shape padding.
-        padlen = 0 if self.attn_mode == "sageattn" and not torch.is_grad_enabled() else (-fulllen) % 256
+        from fizgig.krea2 import attention as _ka
+        padlen = 0 if (self.attn_mode == "sageattn" and not torch.is_grad_enabled()) or _ka.NATIVE_GQA else (-fulllen) % 256
         if padlen > 0:
             combined = F.pad(combined, (0, 0, 0, padlen))
             pos = F.pad(pos, (0, 0, 0, padlen))

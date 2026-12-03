@@ -10683,10 +10683,8 @@ function captionLines(text, extra = "") {
     const box = el("textarea", {rows: 1, class: "fit-text", spellcheck: "false", "aria-label": "Caption line"});
     box.value = t;
     const item = el("div", {class: "prompt-line"}, el("span", {class: "prompt-num"}), box);
-    // no `input` listener of our own: the document's (beside the sizing below) already catches every
-    // keystroke in a `fit-text` box and calls `fitText` with `grow` set, which is the documented
-    // behaviour - a line grows to its text, and a box dragged taller stays as dragged. Ours ran the
-    // same sizing again on every keystroke without `grow`, which took that back again
+    // a caption line follows its text both ways: deleting shrinks it at once (the document's listener only grows)
+    box.addEventListener("input", () => fitText(box));
     box.addEventListener("keydown", (e) => {
       const at = box.selectionStart, flat = at === box.selectionEnd;
       if (e.key === "Enter" && !e.isComposing && !e.ctrlKey && !e.metaKey) {   // the rest of the line: the next line

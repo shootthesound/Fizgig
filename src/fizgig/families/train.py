@@ -3575,7 +3575,8 @@ def setup_parser():
                    help="the preview speed LoRA's strength (default: the family's recommended value)")
     p.add_argument("--log_per_image_loss", action="store_true", help="detect problem images (Problem Images window)")
     p.add_argument("--native_gqa", action="store_true",
-                   help="experimental: use native enable_gqa=True without KV repeat_interleave or 256-pad")
+                   help="Krea 2: attention on each picture's own token count, unpadded, with SDPA's enable_gqa (no repeated "
+                        "key/value heads)")
     p.add_argument("--training_maps", action="store_true",
                    help="training maps: where a few fixed pictures are still wrong and where the LoRA acts, each epoch")
     p.add_argument("--training_maps_images", type=int, default=3, help="how many pictures the training maps follow")

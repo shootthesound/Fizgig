@@ -123,10 +123,12 @@ DEFAULTS = {
 BATCH_HINT = ("How many pictures train together each step. Faster when blocks are swapped, and on smaller models "
               "like SDXL and Anima. Uses more memory (Auto allows for it). Settings that need 1 grey out. Auto (where "
               "offered): the batch measured fastest for this model at your size, on a 40 GB+ card; 1 elsewhere.")
+GQA_HINT = ("The attention runs each picture's own token count, with no padding, on PyTorch's grouped-query path. "
+            "About 9% faster a step once warm. With Compile Blocks on, each new caption length compiles again the "
+            "first time it is seen, so a short run is slower.")
 BATCH_OFF = "Off while Batch size is above 1: it reads one picture a step."
 
-TRAINING_ORDER = ("model", "output", "params", "edit", "slider", "finetune", "memory", "optimizer", "other",
-                  "experimental")
+TRAINING_ORDER = ("model", "output", "params", "edit", "slider", "finetune", "memory", "optimizer", "other")
 # any other Training card (Masked training, Subjects) comes after these, under the Extras divider
 TRAINING_OPEN = ("output", "params")         # the Training tab's cards open when it opens; the rest start closed
 
@@ -705,6 +707,7 @@ def form(desc):
              [labels[p] for p in precisions], default=labels["auto"]) if len(desc.precisions) > 1 else None,
         _row("COMPILE_BLOCKS", "Compile Blocks", "choice", desc.compile_hint, ["Auto", "On", "Off"])
         if desc.compiles else None,
+        _row("NATIVE_GQA", "Attention without padding", "check", GQA_HINT) if desc.native_gqa else None,
         _row("RESUME_TRAINING", "Resume Training", "folder", "Empty for a normal run. The easy way to carry "
              "a run on is Continue on Runs & outputs: from its newest save, with its own settings (a run that trained "
              "all its epochs asks how far to go). Here, a state folder (myLora-000012-state) continues that run with "
@@ -741,11 +744,6 @@ def form(desc):
         _row("METADATA_THUMBNAIL", "Thumbnail", "path", "Blank embeds the latest preview; type off for none.",
              upload=True, start="output", accept="image/*"),
         _row("ENABLE_CACHE", "Prepare the cache before training", "check"),
-    ], collapsed=True)
-    add("experimental", "Experimental", "training", [
-        _row("NATIVE_GQA", "Native GQA FlashAttention (experimental)", "check",
-             "Uses PyTorch native enable_gqa=True without repeating KV heads 4x and drops the 256-token sequence "
-             "padding/mask when unmasked (Krea 2; saves ~0.3-0.4 s/step). Off by default."),
     ], collapsed=True)
 
     # Samples tab

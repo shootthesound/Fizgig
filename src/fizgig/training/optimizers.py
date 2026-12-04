@@ -36,10 +36,12 @@ logger = logging.getLogger(__name__)
 PRODIGY_DEFAULT_ARGS = "decouple=True weight_decay=0.01 d_coef=1.0 use_bias_correction=True safeguard_warmup=True"
 MUON_DEFAULT_ARGS = "adjust_lr_fn=match_rms_adamw weight_decay=0.01 momentum=0.95 nesterov=True ns_steps=5"
 # Prodigy + Schedule-Free (#429): the recipe its requester trained with for a year - d0 1e-5 (the package's 1e-6 is
-# slow to start), bias correction, OrthoGrad, Adam-atan2 (eps=None, which also does the job of gradient clipping:
-# the trainer leaves clipping off for it) and weight decay scaled by the rate (the package's weight_decay_by_lr
-# default). Factored second moment, Schedule-Free and stochastic rounding are the package's defaults.
-PRODIGY_PLUS_DEFAULT_ARGS = "d0=1e-5 weight_decay=0.01 use_bias_correction=True use_orthograd=True eps=None"
+# slow to start), OrthoGrad, Adam-atan2 (eps=None, which also does the job of gradient clipping: the trainer leaves
+# clipping off for it) and weight decay scaled by the rate (the package's weight_decay_by_lr default). Factored second
+# moment, Schedule-Free and stochastic rounding are the package's defaults. Left out of the recipe: bias correction.
+# It held Prodigy's rate at d0 for a whole 312-step Krea 2 run (1e-5 against Muon's 2.8e-4; the epoch-4 preview
+# barely moved from the untrained one, 4 Dec 2026); use_bias_correction=True in Optimizer Args puts it back.
+PRODIGY_PLUS_DEFAULT_ARGS = "d0=1e-5 weight_decay=0.01 use_orthograd=True eps=None"
 # the optimizers whose learning rate is a multiplier on the rate they find: the Learning Rate box is 1.0 for them
 RATE_MULTIPLIERS = ("prodigy", "prodigyplus")
 OWN_ARGS = {"prodigy": PRODIGY_DEFAULT_ARGS, "muon": MUON_DEFAULT_ARGS, "prodigyplus": PRODIGY_PLUS_DEFAULT_ARGS}

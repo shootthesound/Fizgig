@@ -864,7 +864,7 @@ function blockPicker(r, wrap) {
 const OPT_ARGS = {
   prodigy: "decouple=True weight_decay=0.01 d_coef=1.0 use_bias_correction=True safeguard_warmup=True",
   muon: "adjust_lr_fn=match_rms_adamw weight_decay=0.01 momentum=0.95 nesterov=True ns_steps=5",
-  prodigyplus: "d0=1e-5 weight_decay=0.01 use_bias_correction=True use_orthograd=True eps=None"};
+  prodigyplus: "d0=1e-5 weight_decay=0.01 use_orthograd=True eps=None"};
 const OPT_HELD = {};
 function optimizerPicked(prev, opt) {
   const touched = [];

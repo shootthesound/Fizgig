@@ -30,7 +30,8 @@ def test_built_with_its_recipe_and_owns_its_rate():
     p, opt, label = _trained()
     g = opt.param_groups[0]
     assert type(opt).__name__ == "ProdigyPlusScheduleFree" and "prodigyplus" in O.available_optimizers()
-    assert g["d0"] == 1e-5 and g["eps"] is None and g["use_bias_correction"] and g["use_orthograd"]
+    assert g["d0"] == 1e-5 and g["eps"] is None and g["use_orthograd"]
+    assert not g["use_bias_correction"]                       # held the rate at d0 on a short run (4 Dec 2026)
     assert g["use_schedulefree"] and g["factored"] and not g["use_stableadamw"]     # atan2 turns StableAdamW off
     assert O.owns_its_rate(opt) and schedule_free(opt) and "prodigyplus" in O.NEW_OPTIMIZERS
     assert O.optimizer_lr(opt) == pytest.approx(g["lr"] * g["d"])

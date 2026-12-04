@@ -416,10 +416,15 @@ class Fibo2DiT(nn.Module):
         return block(*args)
 
     def forward(self, hidden_states, timestep, encoder_hidden_states, encoder_attention_mask=None,
-                context_latents=None):
+                context_latents=None, token_keep=None):
         """hidden_states (B, 32, H, W) latents; timestep (B,) noise level in [0, 1]; encoder_hidden_states
         (B, 6, L, 7680) text bundles (the Perceiver's first); encoder_attention_mask (B, L) bool for padded prompts;
-        context_latents a list of (B, 32, h, w) clean images to edit. Returns the velocity, shaped as hidden_states."""
+        context_latents a list of (B, 32, h, w) clean images to edit. Returns the velocity, shaped as hidden_states.
+
+        token_keep (training, one picture, no context images; Background kept, families/thinning.py): a LongTensor
+        of the picture's patch-token indices (row-major over the patch grid) to run. The others are left out from the
+        start (the noise refiner too), each kept token with its own position, and the result is the kept tokens'
+        rows, (len(token_keep), 32 * patch * patch) in _patchify's layout."""
         c = self.config
         b, ch, h, w = hidden_states.shape
         p = c.patch_size
@@ -441,6 +446,11 @@ class Fibo2DiT(nn.Module):
             tokens.append(self._patchify(lat))
             ids.append(self.create_coordinate_grid((1, lat.shape[2] // p, lat.shape[3] // p), (plane + k + 1, 0, 0),
                                                    device))
+        if token_keep is not None:
+            if b != 1 or context_latents:
+                raise ValueError("token_keep is for one picture without context images")
+            keep = token_keep.to(device)
+            tokens, ids, n_img = [tokens[0][:, keep]], [ids[0].flatten(0, 2)[keep][:, None, None]], len(keep)
         x = self.x_embedder(torch.cat(tokens, dim=1))
         image_freqs = self.rope_embedder(torch.cat([g.flatten(0, 2) for g in ids])).unsqueeze(0)
 
@@ -497,4 +507,6 @@ class Fibo2DiT(nn.Module):
 
         # 7. final layer on the image tokens, then unpatchify
         x = self.final_layer(x[:, start:start + n_img], adaln_noisy)
+        if token_keep is not None:
+            return x[0]
         return x.view(b, ht, wt, ch, p, p).permute(0, 3, 1, 4, 2, 5).reshape(b, ch, h, w)

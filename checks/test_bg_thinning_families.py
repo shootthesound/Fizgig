@@ -254,3 +254,29 @@ def test_anima_kept_forward_and_loss(monkeypatch):
     assert not torch.allclose(a[0], b[0])
     assert get_family("anima").background_thinning and get_family("anima_29b").background_thinning
     _loss_parity(monkeypatch, drv, dit, torch.randn(1, 16, 32, 32), {}, _mask(32, 32))
+
+
+# ---- Fibo 2 (tokens left out before its noise refiner; the text is cross-attended, so only gist tokens stay) ---------
+def test_fibo2_kept_forward_and_loss(monkeypatch):
+    from fizgig.fibo2.model import Fibo2DiT
+    torch.manual_seed(0)
+    dit = Fibo2DiT(dim=64, n_layers=2, n_refiner_layers=1, n_heads=4, cap_feat_dim=24, injection_layer_ids=(0, 1),
+                   perceiver_num_layers=1, min_num_gist_tokens=4, max_num_gist_tokens=8, gist_step=2,
+                   gist_min_text_len=2, gist_max_text_len=12, axes_dims=(4, 6, 6), axes_lens=(64, 32, 32)).float().eval()
+    for prm in dit.parameters():                          # a final layer that starts at zero would match anything
+        if prm.dim() > 1 and float(prm.abs().sum()) == 0:
+            torch.nn.init.normal_(prm, std=0.05)
+    drv = get_family("fibo2").load_driver()
+    cond = {"tokens": torch.randn(1, 1, 3, 6, 24), "mask": torch.ones(1, 1, 6, dtype=torch.bool)}
+    x, t = torch.randn(1, 32, 16, 16), torch.tensor([0.4])
+    enc, m = cond["tokens"].squeeze(1), cond["mask"].squeeze(1)
+    with torch.no_grad():
+        full = dit(x, t, enc, m)
+        rows = dit(x, t, enc, m, token_keep=torch.arange(64))
+        want = full[0].view(32, 8, 2, 8, 2).permute(1, 3, 0, 2, 4).reshape(64, -1)
+        assert torch.allclose(want, rows, atol=1e-5)
+        x[..., 0:2, 0:2] = x[..., 14:16, 14:16]
+        a = dit(x, t, enc, m, token_keep=torch.tensor([0]))
+        b = dit(x, t, enc, m, token_keep=torch.tensor([63]))
+    assert not torch.allclose(a, b)
+    _loss_parity(monkeypatch, drv, dit, torch.randn(1, 32, 32, 32), cond, _mask(32, 32))

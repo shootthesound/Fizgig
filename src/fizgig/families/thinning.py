@@ -57,6 +57,25 @@ def thin_tokens(mw, text_len, generator, keep_frac, ring=RING, round_to=None, av
     return keep, share, int(keep.numel())
 
 
+def kept_tokens(driver, logger, mw, patch, text_len, generator, frac):
+    """A driver's first step: this step's kept token indices (row-major over the token grid, on mw's device), or None
+    when nothing would be left out (the driver runs its ordinary loss). mw: the mask's weights at latent size,
+    (1, 1, h, w); patch: latent pixels per token side (1 when a token is one latent position)."""
+    tok = F.avg_pool2d(mw[:, 0], patch) if patch > 1 else mw[:, 0]
+    keep, share, kept = thin_tokens(tok, text_len, generator, frac)
+    log_step(driver, logger, frac, kept, tok[0].numel(), text_len, share)
+    return None if keep is None else keep.to(mw.device)
+
+
+def wanted(driver, loss_mask, refs, diff_ref, batch):
+    """The share to keep (0 <= f < 1) when this step can leave background out, else None: Background kept is on for
+    the run, the picture has a mask, it is one picture, and nothing needs every token (an edit's references, a
+    slider's pair)."""
+    if loss_mask is None or refs or diff_ref is not None or batch != 1:
+        return None
+    return keep_share(getattr(driver, "background_kept", None))
+
+
 def log_step(driver, logger, keep_frac, kept, total, text_len, share):
     """The trainer's [masks] line on steps 1, 10 and every 100th: this step's kept tokens and the running mean."""
     st = driver.__dict__.setdefault("_thin_stats", {"steps": 0, "kept": 0, "tokens": 0, "share": 0.0})

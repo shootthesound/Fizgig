@@ -135,6 +135,9 @@ class FamilyDriver:
 
     # ---- block swap (optional) --------------------------------------------------------------------
     send_only_block_swap = False
+    # Background kept (masked training; train.py --background_kept, description.background_thinning): the trainer sets
+    # the share of the background to send through the model, 0-1; None = all (families/thinning.py)
+    background_kept = None
 
     def max_blocks_to_swap(self, dit=None) -> int:
         """How many blocks may stream between CPU and GPU; 0 = the family has no block swap."""

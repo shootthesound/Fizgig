@@ -62,14 +62,14 @@ class Feed:
             return self.preview[0]
         self._preview_at = now
         out = r.get("output_dir") or ""
-        files = [f for f in glob.glob(os.path.join(out, "sample", "*.png")) if not os.path.basename(f).startswith(".")] \
+        files = [f for f in glob.glob(os.path.join(glob.escape(out), "sample", "*.png")) if not os.path.basename(f).startswith(".")] \
             if out else []
         if not files:
             files = []
             try:                                  # between runs: the newest preview of the last run on record
                 last = (_srv().load_state().get("last_run") or {})
                 d = last.get("output_dir") if isinstance(last, dict) else ""
-                files = glob.glob(os.path.join(d, "sample", "*.png")) if d else []
+                files = glob.glob(os.path.join(glob.escape(d), "sample", "*.png")) if d else []
             except Exception:
                 pass
         if not files:

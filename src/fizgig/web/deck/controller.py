@@ -542,7 +542,7 @@ class DeckController:
         keys = {0: Key(("home",), lambda: R.tile(px, "home", "Home", R.MUTED), press=self._home),
                 1: self._status_key(r)}
         out = r.get("output_dir") or ""
-        files = sorted((f for f in glob.glob(os.path.join(out, "sample", "*.png"))
+        files = sorted((f for f in glob.glob(os.path.join(glob.escape(out), "sample", "*.png"))
                         if not os.path.basename(f).startswith(".")), key=os.path.getmtime, reverse=True) if out else []
         latest = {}                               # the newest preview of each prompt: <name>_e<epoch>_<NN>_...png
         for f in files:

@@ -250,6 +250,12 @@ Since November:
 - [Aymenbayoss](https://github.com/Aymenbayoss): a Studio save that never finished ([#413](https://github.com/shootthesound/Fizgig/issues/413))
 - [rsccooperinc](https://github.com/rsccooperinc) and [CoreyCorza](https://github.com/CoreyCorza): compiled Krea 2 runs that failed on pods with masked training, and the log that found it ([#414](https://github.com/shootthesound/Fizgig/issues/414))
 - [tommyjohn81](https://github.com/tommyjohn81): a LoKR run's summary showing the wrong network size ([#417](https://github.com/shootthesound/Fizgig/issues/417))
+- [xiaofange-hash](https://github.com/xiaofange-hash): Anima 2.9B ([#410](https://github.com/shootthesound/Fizgig/issues/410))
+- [NiceDragon8066](https://github.com/NiceDragon8066): a seed per sample prompt, one caption for a regularisation set, and likeness from the trigger-word previews ([#420](https://github.com/shootthesound/Fizgig/issues/420))
+- [8-lab1627](https://github.com/8-lab1627): a run that slowed on a tight 16 GB fit ([#422](https://github.com/shootthesound/Fizgig/issues/422))
+- [vitosans](https://github.com/vitosans): edited captions kept from an old text cache ([#423](https://github.com/shootthesound/Fizgig/issues/423))
+- [axymeus](https://github.com/axymeus): a missing Turbo LoRA that previews skipped quietly ([#421](https://github.com/shootthesound/Fizgig/issues/421))
+- [DanPli](https://github.com/DanPli): RefMod Toolkit's mod list ([#424](https://github.com/shootthesound/Fizgig/issues/424))
 - WiseDuck (by email): Gizmo's **Prepare a folder** and clips at any audio sample rate
 - u/Obvious-Bad7548 on r/StableDiffusion: the LCM sampler recipe for H3 Image
 

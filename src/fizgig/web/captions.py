@@ -153,7 +153,7 @@ def captioner_problem(path) -> str:
 
 
 CUSTOM_TASK = "Custom…"
-IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".gif", ".bmp", ".webp", ".tiff", ".tif", ".avif"}   # every format training reads, and more
+IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".bmp", ".webp", ".avif"}   # the picture formats training reads, and no others
 
 
 def caption_ext(ext) -> str:

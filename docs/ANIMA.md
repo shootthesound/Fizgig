@@ -8,7 +8,7 @@ Anima support is marked experimental. Note its non-commercial licence (below) be
 
 ## Getting set up
 
-1. On the **Preferences** tab, press **Download models for me** in the Anima section. It fetches the Base model, the Qwen-Image VAE and the Qwen3 0.6B text encoder (about 5.6 GB). The Turbo LoRA for fast previews is optional: the Download link on its row fetches it.
+1. On the **Preferences** tab, press **Download models for me** in the Anima section. It fetches the Base model, the Qwen-Image VAE, the Qwen3 0.6B text encoder and Anima Turbo for previews (about 9.8 GB). The Turbo LoRA for quick previews on the Base is optional: the Download link on its row fetches it.
 2. On the **Training** tab, pick **Anima** as the Base Model and load a preset.
 
 Train on Base, not Turbo or Aesthetic.
@@ -24,9 +24,10 @@ python -m fizgig.scripts.fetch_models --family anima --include-optional
 | Base DiT | `anima-base-v1.0.safetensors` | 4.2 GB |
 | VAE (Qwen-Image) | `qwen_image_vae.safetensors` | 0.25 GB |
 | Text encoder | `qwen_3_06b_base.safetensors` | 1.2 GB |
+| Anima Turbo (previews) | `anima-turbo-v1.2.safetensors` | 4.2 GB |
 | Turbo LoRA (previews, optional) | `anima-turbo-lora-v0.2.safetensors` | 0.15 GB |
 
-The first three come from [circlestone-labs/Anima](https://huggingface.co/circlestone-labs/Anima), the Turbo LoRA from [circlestone-labs/Anima-Official-LoRAs](https://huggingface.co/circlestone-labs/Anima-Official-LoRAs).
+The first four come from [circlestone-labs/Anima](https://huggingface.co/circlestone-labs/Anima), the Turbo LoRA from [circlestone-labs/Anima-Official-LoRAs](https://huggingface.co/circlestone-labs/Anima-Official-LoRAs).
 
 ## Presets
 
@@ -59,9 +60,11 @@ A **full fine-tune** trains every block's attention and feed-forward layers, wit
 
 ## Previews
 
-Previews render on Base at 20 steps, CFG 4.5, Euler with shift 3 (ComfyUI's default for Anima), with the official negative prompt. CFG around 4.5 works best: below 2 washes out, above about 7 oversaturates. The model card suggests 30-50 steps; 20 is enough for previews.
+Previews render your Base LoRA on **Anima Turbo** (v1.2, CircleStone Labs' distilled model): the model card's recommended starting point, so the previews show the LoRA where most people use it. Turbo renders at 10 steps with CFG 1, Euler with shift 3. Studio, LoRA Royale and the Profiler render on it too. On a card with too little room for Turbo beside the training model, the training model waits in system memory during the preview round. The v1.2b file works as well (Preferences, the row's other download).
 
-**Turbo LoRA previews:** with the Turbo LoRA downloaded, set **Turbo LoRA strength** to 1 on the Samples tab: previews render at 10 steps with CFG 1, much quicker. Studio and LoRA Royale follow the Samples tab's settings, and Studio has its own negative prompt box.
+Untick **Use Anima Turbo for samples** on the Samples tab to preview on the Base instead: 20 steps, CFG 4.5, with the official negative prompt. CFG around 4.5 works best there: below 2 washes out, above about 7 oversaturates. The model card suggests 30-50 steps; 20 is enough for previews.
+
+**Turbo LoRA previews:** for previews on the Base, the Turbo LoRA at strength 1 (Samples tab) renders at 10 steps with CFG 1, much quicker. Studio has its own negative prompt box.
 
 ## Slider LoRAs
 
@@ -73,11 +76,15 @@ A slider is a dial between two looks: strength +1 moves toward one, -1 toward th
 
 ## Using your LoRAs in ComfyUI
 
-Load the LoRA with the standard LoRA loader on ComfyUI's Anima workflow, on Base or the Turbo LoRA's setup. No conversion is needed.
+Load the LoRA with the standard LoRA loader on ComfyUI's Anima workflow, on Base, Turbo or Aesthetic. No conversion is needed.
 
 ## Not charted yet
 
 Anima's block map (which blocks carry identity, style and detail) isn't measured yet, so **Model Area to Train**, Extract's block presets and Studio's colour-coded categories aren't offered. Every block's slider works in Studio, and Extract's All Blocks and Custom work.
+
+## Anima 2.9B
+
+**Anima 2.9B** (Gazingstars123's community model) is Anima Base expanded from 28 to 40 blocks. Pick it as the Base Model on the Training tab: it trains like Anima, with the same presets, text encoder and VAE (Download models for me fetches its 5.8 GB DiT and reuses Anima's other files). LoRAs trained on it are for 2.9B and its merges, not for Anima Base, and the other way round: each model's file in the other's place is refused with its name. Anima Turbo and the Turbo LoRA are 28-block files, so 2.9B previews render on 2.9B itself, at 20 steps and CFG 4.5. LoRA training peaks at 1 MP, preview included: about 8.3 GB in bf16, 6.0 GB INT8, 5.0 GB NF4. It is under the same CircleStone Labs licence.
 
 ## Licence
 

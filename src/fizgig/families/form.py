@@ -109,7 +109,7 @@ DEFAULTS = {
     "FAMILY_SLIDER_ANCHOR_WEIGHT": "1", "FAMILY_SLIDER_ULTRA": False,
     "FAMILY_FT_ROTATIONS": "10", "FAMILY_FT_SAVE_EVERY": "1", "FAMILY_FT_ROTATE_EVERY": "1",
     "FAMILY_FT_FUSED": True, "FAMILY_FT_REG_DIR": "", "FAMILY_FT_REG_MULT": "0.2",
-    "FAMILY_REG_ON": False, "FAMILY_REG_DIR": "", "FAMILY_REG_MULT": "1.0", "FAMILY_REG_USE": REG_MATCH,
+    "FAMILY_REG_ON": False, "FAMILY_REG_DIR": "", "FAMILY_REG_CAPTION": "", "FAMILY_REG_MULT": "1.0", "FAMILY_REG_USE": REG_MATCH,
     "DATASET_MEGAPIXELS": "0.25", "DATASET_CAPTION_EXT": ".txt", "ENABLE_BUCKET": True, "BUCKET_NO_UPSCALE": True,
     "ENABLE_CACHE": True, "NATIVE_GQA": False, "MASKED_TRAINING": False, "MASK_FLOOR": "0.1 (recommended)", "MASK_PRIOR": "Off", "FACE_BOOST": False, "FACE_BOOST_AREA": "Face and hair",
     "METADATA_TITLE": "", "METADATA_AUTHOR": "", "METADATA_DESCRIPTION": "", "METADATA_LICENSE": "",
@@ -514,9 +514,13 @@ def form(desc):
                 "and Fizgig LoRA Isolation, so the choices above are set aside while it is on.",
                 fold="lorareg", fold_label=REG_FOLD, fold_on="FAMILY_REG_ON"),
            _row("FAMILY_REG_DIR", "Regularisation pictures", "folder",
-                "Real pictures, each with a caption file that describes it and does not use your trigger word. Not "
-                "pictures the model made: those teach it its own mistakes. Aim for at least as many as your "
-                "training pictures.", upload=True, start="data", fold="lorareg"),
+                "Real pictures, each with a caption file that describes it and does not use your trigger word, or "
+                "one caption for them all below. Not pictures the model made: those teach it its own mistakes. Aim "
+                "for at least as many as your training pictures.", upload=True, start="data", fold="lorareg"),
+           _row("FAMILY_REG_CAPTION", "Caption for pictures without one", "entry",
+                "One caption for every regularisation picture that has no caption file, naming the kind of thing "
+                "they show without your trigger word: \"a woman\", \"a man\", \"an anime character\". Pictures "
+                "with their own caption file keep it. Empty: each picture needs its own caption.", fold="lorareg"),
            _row("FAMILY_REG_MULT", "Regularisation LR ×", "combo",
                 "The regularisation pictures train at this fraction of the learning rate. 1.0 trains them as firmly "
                 "as your own pictures; lower makes them a lighter anchor.", choices=FT_REG_MULT, fold="lorareg"),
@@ -806,7 +810,8 @@ def form(desc):
              t for k, t in desc.samples_text if k == "banner") or
              "One prompt per line: Enter starts the next. Write them as your captions are, trigger word first, e.g. "
              "\"zwxem, a woman in a garden\" or \"zwxem, a harbour at dusk\". The numbers are the gallery's Prompt "
-             "1, 2, 3…",
+             "1, 2, 3…. End a line with --seed 77 to render that prompt on its own seed every round (two prompts on "
+             "one seed compare with and without the trigger word).",
              lines=True),
         _row("_overtrain_tip", "Tip - catch overtraining early: give one prompt something your dataset doesn't have, "
              "a pose, angle, setting or subject none of your pictures show. Early epochs follow it. When the LoRA starts to "
@@ -858,7 +863,8 @@ def form(desc):
         _row("SAMPLE_WIDTH", "Width", "choice", choices=sizes, default=str(desc.preview_width)) if pictures else None,
         _row("SAMPLE_HEIGHT", "Height", "choice", choices=sizes, default=str(desc.preview_height)) if pictures else None,
         _row("SAMPLE_STEPS", "Steps", default=str(desc.preview_steps)),
-        _row("SAMPLE_SEED", "Seed", hint="0 = random"),
+        _row("SAMPLE_SEED", "Seed", hint="0 = random. Each prompt counts up from it (1234, 1235...) unless its line "
+                                          "ends with its own --seed."),
         *by_section("samples"),
         # one control: how often previews run, and (ticked) another rate from an epoch on - its parts are their
         # own values (SAMPLE_LATER / SAMPLE_UNTIL_EPOCH / SAMPLE_EVERY_AFTER), greyed and hidden one by one; ticking
@@ -1005,7 +1011,7 @@ CONCEPT_ROWS = (("FAMILY_CONCEPT_DIR", "FAMILY_DOP_TRIGGER2", "FAMILY_DOP_CLASS2
 DOP_EXTRA_ROWS = {k for _d, t, c in CONCEPT_ROWS for k in (t, c)}
 
 
-REG_KEYS = ("FAMILY_REG_ON", "FAMILY_REG_DIR", "FAMILY_REG_MULT", "FAMILY_REG_USE")
+REG_KEYS = ("FAMILY_REG_ON", "FAMILY_REG_DIR", "FAMILY_REG_CAPTION", "FAMILY_REG_MULT", "FAMILY_REG_USE")
 REG_GREYED = "Greyed out: a regularisation dataset is on (at the bottom of this card). Untick it to use these."
 _SUBJECT_KEYS = {}
 
@@ -1499,7 +1505,7 @@ def state(desc, values, image_folder="", captioner="", speed_file=False, checkpo
         hidden |= {f"_subject{i}_as" for i in (2, 3, 4)}       # one subject trains: the training folder
         notes["FAMILY_REG_USE"] = _reg_budget_note(desc, values, image_folder)
     else:
-        disabled |= {"FAMILY_REG_DIR", "FAMILY_REG_MULT", "FAMILY_REG_USE"}
+        disabled |= {"FAMILY_REG_DIR", "FAMILY_REG_CAPTION", "FAMILY_REG_MULT", "FAMILY_REG_USE"}
     
     kn = _kind_notes(desc)
     if len(kinds(desc)) > 1:

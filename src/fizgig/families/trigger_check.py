@@ -20,6 +20,7 @@ _SPECS = {
     "zimage": ("auto", "Tongyi-MAI/Z-Image-Turbo", "tokenizer"),
     "zimage_base": ("auto", "Tongyi-MAI/Z-Image", "tokenizer"),
     "anima": ("auto", "circlestone-labs/Anima-Base-v1.0-Diffusers", "tokenizer"),
+    "anima_29b": ("auto", "circlestone-labs/Anima-Base-v1.0-Diffusers", "tokenizer"),
     "sdxl": ("clip", "stabilityai/stable-diffusion-xl-base-1.0", "tokenizer"),
     "moss_image": ("auto", "OpenMOSS-Team/MOSS-Image-Base", "tokenizer"),
     "fibo2": ("auto", None, None),                    # the bundled Qwen3-VL copy, as its driver encodes with

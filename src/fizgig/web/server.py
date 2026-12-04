@@ -2569,6 +2569,7 @@ _SONG = {".wav", ".mp3", ".flac", ".m4a"}
 
 _AUDIO = {".wav", ".mp3", ".flac", ".m4a"}
 _IMAGES = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".avif", ".gif"}
+_NOT_TRAINED = {".gif", ".webm"}      # served as media, but no model trains on them: the Captions tab leaves them out
 
 
 def _audio_seconds(path):
@@ -2630,6 +2631,15 @@ def run_prompts(out_dir, name) -> list:
             text = str((r.get("values") or {}).get("SAMPLE_PROMPT") or "")
             return [ln.strip() for ln in text.splitlines() if ln.strip()]
     return []
+
+
+def run_trigger(name) -> str:
+    """The trigger word the newest run of this LoRA name trained with (its recorded settings), "" for none."""
+    for r in history.runs():
+        if (r.get("lora") or "") == name:
+            t = str((r.get("values") or {}).get("CAPTION_TRIGGER_WORD") or "").strip().rstrip(",").strip()
+            return "" if t.lower() == "trigger_word" else t
+    return ""
 
 
 _SAMPLE_STAMP = re.compile(r"_e\d{6}_\d{2}_(\d{14})_\d+(?:_s\d{3})?\.\w+$")
@@ -3045,14 +3055,39 @@ def _upload_top(dest, single):
     if single:
         return dest
     root = uploads_root()
-    rel = os.path.relpath(dest, root)
+    try:
+        rel = os.path.relpath(dest, root)
+    except ValueError:                   # another drive (the training folder an upload added to)
+        return dest
     return os.path.join(root, rel.split(os.sep)[0]) if not rel.startswith("..") else dest
 
 
-def _upload_target(folder, name, single):
-    """(name, ext, the folder it goes into, its half-written .part) - every check an upload goes through."""
+def training_folder_now() -> str:
+    """The training folder the page has picked (Start), as the server keeps it ("" = none)."""
+    return str(load_last_used().get("image_folder") or load_state().get("image_folder") or "")
+
+
+def _into_training(into):
+    """An upload's own folder when it adds to the training folder (#392: pictures dropped on Image Prep or Captions):
+    only the training folder picked now, and only a folder that is there."""
+    now = training_folder_now()
+    same = lambda a, b: os.path.normcase(os.path.abspath(a)) == os.path.normcase(os.path.abspath(b))
+    if not (now and into and same(into, now) and os.path.isdir(now)):
+        raise ValueError("Pictures can only be added to the training folder picked on Start.")
+    return os.path.abspath(now)
+
+
+def _upload_target(folder, name, single, into=""):
+    """(name, ext, the folder it goes into, its half-written .part) - every check an upload goes through. `into`: the
+    training folder, added to (pictures, clips, songs and captions, never a zip; a different file of the same name is
+    refused, never replaced)."""
     name = _upload_name(name, "File name")
     ext = os.path.splitext(name)[1].lower()
+    if into:
+        if ext not in UPLOAD_EXTS - {".zip"}:
+            raise ValueError(f"{name}: only pictures, .mp4 clips, songs and caption files can be added here.")
+        dest = _into_training(into)
+        return name, ext, dest, os.path.join(dest, f".{name}.part")
     if single:
         if ext not in UPLOAD_FILE_EXTS:
             raise ValueError(f"{name}: not a LoRA (.safetensors), face model (.onnx), picture, clip or song.")
@@ -3067,24 +3102,28 @@ def _upload_target(folder, name, single):
     return name, ext, dest, os.path.join(dest, f".{name}.part")
 
 
-def upload_status(folder, name, single, size, mtime=None):
+def upload_status(folder, name, single, size, mtime=None, into=""):
     """For a resumed upload: how much of the file is already here (its .part), or done (the file itself: the same
     size and the same modified time - an edited caption of the same length is sent again), so the page sends only
     the rest - or nothing."""
-    name, ext, dest, tmp = _upload_target(folder, name, single)
+    name, ext, dest, tmp = _upload_target(folder, name, single, into)
     final = os.path.join(dest, name)
     same_time = mtime is not None and os.path.isfile(final) and abs(os.path.getmtime(final) - mtime) < 2
     if ext != ".zip" and os.path.isfile(final) and os.path.getsize(final) == size and same_time:
-        return {"have": size, "done": True, "path": final, "folder": _upload_top(dest, single)}
+        return {"have": size, "done": True, "path": final, "folder": dest if into else _upload_top(dest, single)}
+    if into and os.path.exists(final):
+        raise ValueError(f"{name}: the training folder already has a file of that name - rename it to add it.")
     have = os.path.getsize(tmp) if os.path.isfile(tmp) else 0
     return {"have": have if have <= size else 0, "done": False}
 
 
-def save_chunk(folder, name, rfile, length, offset, total, single=False, mtime=None):
+def save_chunk(folder, name, rfile, length, offset, total, single=False, mtime=None, into=""):
     """One piece of a file at `offset` (a big upload goes up in pieces, so a dropped connection costs one piece, not
     the file); the last piece finishes it exactly as a whole-file upload. A piece that doesn't follow on from what
     is here is refused with what is here, so the page carries on from there."""
-    name, ext, dest, tmp = _upload_target(folder, name, single)
+    name, ext, dest, tmp = _upload_target(folder, name, single, into)
+    if into and offset == 0 and os.path.exists(os.path.join(dest, name)):
+        raise ValueError(f"{name}: the training folder already has a file of that name - rename it to add it.")
     os.makedirs(dest, exist_ok=True)
     have = os.path.getsize(tmp) if os.path.isfile(tmp) else 0
     if offset != (0 if offset == 0 else have):
@@ -4111,7 +4150,7 @@ class Handler(BaseHTTPRequestHandler):
                 mt = (qs.get("mtime") or [""])[0]
                 return self.json(upload_status((qs.get("folder") or [""])[0], (qs.get("name") or [""])[0],
                                                bool((qs.get("single") or [""])[0]), int((qs.get("size") or ["0"])[0]),
-                                               float(mt) if mt else None))
+                                               float(mt) if mt else None, (qs.get("into") or [""])[0]))
             except ValueError as e:
                 return self.json({"error": str(e)}, 400)
         if path == "/api/upload/root":
@@ -4178,8 +4217,10 @@ class Handler(BaseHTTPRequestHandler):
                                                  (qs.get("dataset") or [""])[0]))
         if path == "/api/likeness":                 # the gallery's likeness scores (resumes the scorer)
             from fizgig.web import gallery_likeness
-            return self.json(gallery_likeness.state((qs.get("dir") or [""])[0], (qs.get("run") or [""])[0],
-                                                    (qs.get("dataset") or [""])[0]))
+            run = (qs.get("run") or [""])[0]
+            st = gallery_likeness.state((qs.get("dir") or [""])[0], run, (qs.get("dataset") or [""])[0])
+            # the epochs' likeness counts the previews whose prompt has the trigger, when only some do (#420)
+            return self.json({**st, "trigger": run_trigger(run) if run else ""})
         if path == "/api/thumb":
             p = (qs.get("path") or [""])[0]
             if os.path.splitext(p)[1].lower() not in _PIC or not os.path.isfile(p):
@@ -4422,7 +4463,7 @@ class Handler(BaseHTTPRequestHandler):
         lower = {n.lower(): n for n in names}
         for n in names:
             stem, e = os.path.splitext(n)
-            if e.lower() not in MEDIA or not keep(n) or is_mask_file(n):
+            if e.lower() not in MEDIA or e.lower() in _NOT_TRAINED or not keep(n) or is_mask_file(n):
                 continue
             cap = os.path.join(folder, stem + ext)
             try:
@@ -4430,8 +4471,14 @@ class Handler(BaseHTTPRequestHandler):
             except OSError:
                 text = None
             p = os.path.join(folder, n)
+            try:
+                mtime = os.path.getmtime(p)
+            except OSError:                                  # gone since the listdir: no time, but not a failed list
+                mtime = None
             mask = mask_for_stem(folder, stem, lower)        # masked training: the picture's mask, shown on its row
-            out.append((n, p, {"caption": text, "size": _media_size(p),
+            # its own time rides along so the address names this exact file: mediaFor appends it as &v=, which is
+            # what lets the browser keep the picture across a re-render - a Sort click, a search, a page turn
+            out.append((n, p, {"caption": text, "size": _media_size(p), "time": mtime,
                                **({"mask": os.path.basename(mask)} if mask else {})}))
         return pair_songs(out)
 
@@ -4549,7 +4596,7 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 d = save_chunk(g("folder"), g("name"), self.rfile, int(self.headers.get("Content-Length") or 0),
                                int(g("offset") or 0), int(g("total") or 0), single=bool(g("single")),
-                               mtime=float(g("mtime")) if g("mtime") else None)
+                               mtime=float(g("mtime")) if g("mtime") else None, into=g("into"))
                 if d.get("saved") and g("single"):
                     d["path"] = os.path.join(d["folder"], d["saved"][0])
                 return self.json(d)

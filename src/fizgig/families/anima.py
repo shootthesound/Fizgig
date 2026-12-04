@@ -4,6 +4,8 @@ adapter, Qwen3 0.6B text encoder, Qwen-Image VAE. Driver: anima/driver.py.
 Facts from the model card, ComfyUI's implementation and the trainers that support it (diffusion-pipe, sd-scripts,
 AI-Toolkit, OneTrainer), and community reports (Hugging Face discussions, note.com, the Japanese wikis), Oct 2026.
 """
+import dataclasses
+
 from fizgig.training.optimizers import MUON_DEFAULT_ARGS
 from fizgig.families.description import FamilyDescription, LoRAFormat, ModelFile, SamplingSettings, SpeedLoRA
 
@@ -58,9 +60,21 @@ ANIMA = FamilyDescription(
         ModelFile("anima_text_encoder", "Qwen3 0.6B text encoder", True, _REPO,
                   "split_files/text_encoders/qwen_3_06b_base.safetensors", 1.19, role="text_encoder",
                   hint="Qwen3 0.6B base - used for caching, then unloaded before training."),
+        # the official distilled checkpoint (1 Dec 2026): training samples, Studio and Royale render a Base LoRA on it
+        # by default, where the card says to start generating. Never trained
+        ModelFile("anima_turbo_dit", "Anima Turbo DiT (previews)", False, _REPO,
+                  "split_files/diffusion_models/anima-turbo-v1.2.safetensors", 4.18, role="preview_dit",
+                  fetch_optional=False,
+                  hint="Anima Turbo v1.2, the model the card says to start generating with: training samples, Studio "
+                       "and LoRA Royale render your Base LoRA on it (10 steps, no CFG). Never trained. Untick it on "
+                       "the Samples tab for samples on the Base.",
+                  download_note="~4.2 GB - CircleStone Labs (anima-turbo-v1.2.safetensors), non-commercial licence",
+                  alt_repo=_REPO, alt_path="split_files/diffusion_models/anima-turbo-v1.2b.safetensors",
+                  alt_label="v1.2b", alt_note="~4.2 GB, the alternate v1.2b"),
         ModelFile("anima_turbo_lora", "Anima Turbo LoRA (previews)", False, _LORAS,
                   "anima-turbo-lora-v0.2.safetensors", 0.15, role="speed_lora",
-                  hint="Optional: fast previews (about 10 steps, no CFG)."),
+                  hint="Optional: fast previews on the Base (about 10 steps, no CFG), for samples with the Anima "
+                       "Turbo tick off."),
     ),
     prefs_title="Model Paths (Anima)",
     text_encoder_label="Qwen3 0.6B",
@@ -159,6 +173,21 @@ ANIMA = FamilyDescription(
                       "chromatic aberration"),   # the model card's
     preview_cfg_note="About 4.5 (below 2 washes out, above about 7 oversaturates). Anima reads danbooru tags or "
                      "prose; the card's quality prefix is \"masterpiece, best quality, score_7, safe,\".",
+    # training samples on Anima Turbo (the driver's park_for_preview / load_preview_checkpoint / unpark_after_preview),
+    # on by default: the card recommends starting with Turbo, so a Base LoRA is previewed where it is used
+    train_preview_checkpoint=True,
+    preview_checkpoint_on=True,
+    preview_checkpoint_tick="Use Anima Turbo for samples (set it in Preferences)",
+    preview_checkpoint_steps_note="Base samples only - the Turbo samples use their own 10 steps, no CFG",
+    preview_checkpoint_sampling=SamplingSettings(
+        "Anima Turbo", steps=10, cfg=1.0, sampler="euler", scheduler="simple", options=_SHIFT,
+        note="Turbo's own: CFG 1, 8-12 steps (the card), shift 3.", source=_CARD),
+    workbench_checkpoint_follows_tick=True,
+    workbench_render_choice=True,     # Studio / Royale / Profiler: Turbo, or the Samples tab's Base
+    preview_labels=(("checkpoint", "Previewed on Anima Turbo."),
+                    ("base", "Previewed on the Base model. For a read closer to how people use it, preview on "
+                             "Anima Turbo."),
+                    ("turbo", "⚡ Turbo LoRA in use: quick previews, not full quality.")),
     preview_width=1024,
     preview_height=1024,
     repair_size=1024,                 # a 1 MP model (the card: 512-1536, about 1 MP best)
@@ -190,4 +219,59 @@ ANIMA = FamilyDescription(
         ("Training: rectified flow, logit-normal timesteps, unweighted MSE (diffusion-pipe, sd-scripts). "
          "noise_offset washes colours out; fp8 bases train badly.", "HF discussions #35, #100"),
     ),
+)
+
+
+# Anima 2.9B (Gazingstars123, #410): Anima Base with 12 blocks added (copies of their neighbours, output projections
+# zeroed - its expand_manifest.json), 40 blocks; the same text encoder, VAE, LoRA keys and training. The driver reads
+# the block count from the file. Anima's Turbo checkpoint and Turbo LoRA are 28-block files: previews render on 2.9B.
+_REPO_29 = "Gazingstars123/Anima-2.9B"
+_CARD_29 = f"https://huggingface.co/{_REPO_29}"
+ANIMA_29B = dataclasses.replace(
+    ANIMA,
+    key="anima_29b",
+    arch_id="anima29b",
+    display_name="Anima 2.9B",
+    gui_label="Anima 2.9B",
+    lora_name_suffix="anima29b",
+    aliases=("anima-2.9b", "anima29b", "anima_29b"),
+    model_files=(
+        ModelFile("anima_29b_dit", "Anima 2.9B DiT", True, _REPO_29, "Anima-2.9B-preview-v1.safetensors", 5.84,
+                  role="dit",
+                  hint="Anima 2.9B preview v1: Anima Base expanded from 28 to 40 blocks (community, Gazingstars123). "
+                       "LoRAs trained on it are for 2.9B and its merges, not for Anima Base.",
+                  download_note="~5.8 GB - Gazingstars123 (Anima-2.9B-preview-v1.safetensors), CircleStone Labs "
+                                "non-commercial licence"),
+        ModelFile("anima_29b_vae", "Qwen-Image VAE", True, _REPO, "split_files/vae/qwen_image_vae.safetensors", 0.25,
+                  role="vae", hint="The Qwen-Image VAE - the same file as Anima's and Krea 2's.", same_as="anima_vae"),
+        ModelFile("anima_29b_text_encoder", "Qwen3 0.6B text encoder", True, _REPO,
+                  "split_files/text_encoders/qwen_3_06b_base.safetensors", 1.19, role="text_encoder",
+                  hint="The same file as Anima's. Used for caching, then unloaded before training.",
+                  same_as="anima_text_encoder"),
+    ),
+    prefs_title="Model Paths (Anima 2.9B)",
+    n_blocks=40,
+    block_note="40 identical DiT blocks (Anima's 28 with 12 added between them: 2, 5, 8, ... 36). The LLM adapter "
+               "that turns the text into the DiT's context is never trained (the Anima card: it degrades easily).",
+    implementation=_CARD_29,
+    compile_hint=ANIMA.compile_hint.replace("Anima's 28 blocks", "Anima 2.9B's 40 blocks"),
+    # Measured 2 Dec 2026 on an L40S (rank 16, Muon, EMA, 1024 previews, uncompiled), peak GB with the preview, which
+    # sets it: bf16 8.3, INT8 6.0, NF4 5.0 at 1 MP (training alone 7.5 / 5.3 / 4.2); 0.25 MP without checkpointing
+    # 10.8. Planned at Anima's figures plus the larger DiT's share (never tighter than the smaller model's). Batch
+    # figures: Anima's x 40/28 (STILLS.md section 4), not measured
+    batch_gb=(0.36, 0.93),
+    batch_gb_nogc=((0.25, 7.3), (1.0, 15.3)),
+    train_memory_nogc={"bf16": ((0.25, 11.3), (1.0, 20.5))},
+    train_memory={"bf16": (((0.5, 9.4), (1.0, 9.4)), 0.0), "int8": (((0.5, 7.7), (1.0, 7.7)), 0.0),
+                  "nf4": (((0.5, 6.9), (1.0, 6.9)), 0.0)},
+    speed_loras=(),                   # the Turbo LoRA is a 28-block file
+    preview_speed_lora="",
+    train_preview_checkpoint=False,   # no 2.9B Turbo: previews render on 2.9B itself
+    preview_checkpoint_sampling=None,
+    workbench_checkpoint_follows_tick=False,
+    workbench_render_choice=False,
+    preview_labels=(),
+    presets=tuple((n.replace("✨ Anima ", "✨ Anima 2.9B "), v) for n, v in ANIMA.presets),
+    notes=(("Anima 2.9B: Anima Base expanded to 40 blocks by Gazingstars123 (not affiliated with CircleStone Labs); "
+            "the CircleStone Labs Non-Commercial License applies.", _CARD_29),) + ANIMA.notes[1:],
 )

@@ -297,6 +297,11 @@ def reg_folder(desc, st):
     return ft_reg_dir(desc, st) or lora_reg_dir(desc, st)
 
 
+def lora_reg_caption(desc, st):
+    """A LoRA's regularisation set's one caption for its pictures without a caption file ("" = each needs its own)."""
+    return _s(st.get("FAMILY_REG_CAPTION")) if lora_reg_on(desc, st) else ""
+
+
 def _lora_reg_mult(st):
     try:
         return max(0.0, float(str(st.get("FAMILY_REG_MULT", "") or 1.0)))
@@ -347,11 +352,11 @@ def lora_reg_problems(desc, st):
         out.append(f"{what}: the folder {reg} has no pictures in it")
         return out
     none = [n for n, t in caps.items() if t is None or not t.strip()]
-    if none:
+    if none and not lora_reg_caption(desc, st):       # one caption for them all covers these (#420)
         out.append(f"{what}: {len(none)} of the {len(caps)} regularisation pictures have no caption "
-                   f"({', '.join(none[:3])}{', ...' if len(none) > 3 else ''}). Caption them first: make that folder "
-                   f"the training folder on Start, caption on the Captions tab without a trigger word, then switch "
-                   f"back.")
+                   f"({', '.join(none[:3])}{', ...' if len(none) > 3 else ''}). Give them one caption for them all "
+                   f"(Caption for pictures without one, e.g. \"a woman\"), or caption each: make that folder the "
+                   f"training folder on Start, caption on the Captions tab without a trigger word, then switch back.")
     return out
 
 
@@ -364,6 +369,9 @@ def lora_reg_warnings(desc, st):
     pat = re.compile(r"(?<!\w)" + re.escape(trig) + r"(?!\w)", re.I)
     caps = _reg_captions(reg, _s(st.get("caption_ext")) or _s(st.get("DATASET_CAPTION_EXT")) or ".txt")
     has = [n for n, t in caps.items() if t and pat.search(t)]
+    if pat.search(lora_reg_caption(desc, st)):
+        return [f"The regularisation pictures' caption \"{lora_reg_caption(desc, st)}\" uses your trigger word "
+                f"'{trig}': a regularisation picture named with your trigger teaches the opposite of what it is for."]
     if not has:
         return []
     return [f"{len(has)} regularisation caption{'s use' if len(has) != 1 else ' uses'} your trigger word '{trig}' "
@@ -1429,6 +1437,7 @@ def _preview_flags(desc, st, plan, cmd):
                 out += ["--speed_lora", speed_path, "--speed_lora_strength", "0"]
     samples_dir = st.get("samples_dir") or os.path.join(_s(st.get("LORA_OUTPUT_DIR")), "sample")
     prompts = None
+    own_seeds = []                        # each Samples-tab prompt's own --seed, None = the Seed box's
     if edit_on(desc, st):              # edit previews: the edit instruction, not the Samples-tab prompts
         instr = edit_instructions(st)
         if instr:
@@ -1442,14 +1451,16 @@ def _preview_flags(desc, st, plan, cmd):
         plan.dirs.append(samples_dir)
         plan.files.append((prompts, (str(own or "").strip() or "a photo") + "\n"))   # the trainer reads the captions
     else:
+        from fizgig.families.sample_prompts import split_line
         lines = []
         for raw in sm.get("prompts") or []:
             ln = raw.strip()
             if not ln or ln.startswith("#"):
                 continue
-            ln = ln.split(" --")[0].strip()      # drop Klein-style inline flags
+            ln, own = split_line(ln)              # inline flags dropped; a --seed N kept for that prompt (#420)
             if ln:
                 lines.append(ln)
+                own_seeds.append(own)
         if multi_person_on(desc, st):            # the previews read the prompts fused, as training reads the captions
             from fizgig.families import multi_person as mp
             rules = [r for _f, s, _w, _x in multi_person_subjects(desc, st) if s for r in s["rules"]]
@@ -1472,6 +1483,8 @@ def _preview_flags(desc, st, plan, cmd):
         later = [str(sm.get(k) or "").strip() for k in ("until", "after")] if sm.get("later") else []
         if later and all(x.isdigit() and int(x) > 0 for x in later):   # Then preview less often (off = nothing)
             out += ["--sample_until_epoch", later[0], "--sample_every_n_epochs_after", later[1]]
+        if any(x is not None for x in own_seeds):
+            out += ["--sample_prompt_seeds", ",".join("" if x is None else str(x) for x in own_seeds)]
         out += ["--sample_prompts", prompts, "--sample_every_n_epochs", every,
                 "--vae", _model(st, desc, "vae"),
                 "--text_encoder", _model(st, desc, "text_encoder"),
@@ -1802,6 +1815,8 @@ def dataset_toml(desc, inputs, cache_suffix=""):
         if root:
             lines.append(f'cache_directory = "{(cache_dir_for(root, reg) + cache_suffix).replace(chr(92), "/")}"')
         lines.append("is_reg = true")
+        if lora_reg_caption(desc, inputs):           # its pictures without a caption file (#420)
+            lines.append(f'default_caption = "{_toml_str(lora_reg_caption(desc, inputs))}"')
     return "\n".join(lines) + "\n"
 
 

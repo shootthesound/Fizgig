@@ -36,6 +36,11 @@ logger = logging.getLogger("fizgig.preview_worker")
 PREVIEW_COMPANIONS = (".mp4", ".wav")
 
 
+def job_seed(v):
+    """A round's seed: one number (each prompt counts up from it) or one per prompt (prompts with their own --seed)."""
+    return [int(x) for x in v] if isinstance(v, (list, tuple)) else int(v)
+
+
 def _with_companions(paths):
     out = []
     for p in paths:
@@ -161,7 +166,7 @@ class Worker:
             files = _render_previews(self.driver, self.dit, self.net, self.vae, conds, job["out"], int(job["epoch"]),
                                      output_name=job["output_name"], steps=int(job["steps"]), cfg=float(job["cfg"]),
                                      neg=neg, width=int(job["width"]), height=int(job["height"]),
-                                     seed=int(job["seed"]), speed=settings, swapped=bool(self.swapped))
+                                     seed=job_seed(job["seed"]), speed=settings, swapped=bool(self.swapped))
         return {"ok": True, "files": _with_companions(files), "seconds": round(time.time() - t0, 1),
                 "precision": self.precision}
 
@@ -211,7 +216,7 @@ class Worker:
             files = _render_previews(self.driver, self.dit, self.net, self.vae, conds, job["out"], int(job["epoch"]),
                                      output_name=job["output_name"], steps=int(job["steps"]), cfg=float(job["cfg"]),
                                      neg=neg, width=int(job["width"]), height=int(job["height"]),
-                                     seed=int(job["seed"]), speed=speed, lowmem=self.lowmem,
+                                     seed=job_seed(job["seed"]), speed=speed, lowmem=self.lowmem,
                                      swapped=bool(self.swapped), strengths=tuple(job.get("strengths") or ()),
                                      look=look)
         return {"ok": True, "files": _with_companions(files), "seconds": round(time.time() - t0, 1),

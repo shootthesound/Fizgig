@@ -57,8 +57,12 @@ class Krea2Driver(FamilyDriver):
 
     def compile_blocks(self, dit, boundary="inside", blocks_to_swap=0):
         """The shared compile, then the attention stops trimming to each sequence's own length (it would recompile
-        every block for every new length; krea2/attention.py COMPILED_BLOCKS)."""
-        super().compile_blocks(dit, boundary=boundary, blocks_to_swap=blocks_to_swap)
+        every block for every new length; krea2/attention.py COMPILED_BLOCKS). Under LoRAStreamOffloader (send-only
+        swap), base weights stay in fixed GPU ring slots, so compiling with checkpoint outside is safe."""
+        from fizgig.krea2.offloading import LoRAStreamOffloader
+        stream_swap = blocks_to_swap > 0 and isinstance(getattr(dit, "offloader", None), LoRAStreamOffloader)
+        super().compile_blocks(dit, boundary=("outside" if stream_swap else boundary),
+                               blocks_to_swap=blocks_to_swap, allow_stream_swap=stream_swap)
         import torch
         from fizgig.krea2 import attention as _attn
         if any(isinstance(b, torch._dynamo.eval_frame.OptimizedModule)

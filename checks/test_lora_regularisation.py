@@ -58,8 +58,9 @@ def _cmd(desc, st):
 def test_the_fold_is_the_subjects_cards_last_part():
     for key in (STILL, "klein", "minimax_image"):
         rows = next(s for s in form.form(get_family(key))["sections"] if s["id"] == "subjects")["rows"]
-        assert [r["key"] for r in rows[-4:]] == list(form.REG_KEYS)
-        assert all(r.get("fold") == "lorareg" for r in rows[-4:]) and rows[-4]["fold_on"] == "FAMILY_REG_ON"
+        assert [r["key"] for r in rows[-len(form.REG_KEYS):]] == list(form.REG_KEYS)
+        n = len(form.REG_KEYS)
+        assert all(r.get("fold") == "lorareg" for r in rows[-n:]) and rows[-n]["fold_on"] == "FAMILY_REG_ON"
     for key in ("minimax", "acestep15xl", "vimoo"):
         desc = get_family(key)
         rows = [r["key"] for s in form.form(desc)["sections"] for r in s["rows"]]

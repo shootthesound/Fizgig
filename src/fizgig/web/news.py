@@ -5,6 +5,18 @@ _ARTICLE = "https://github.com/shootthesound/Fizgig/blob/master/docs/NEWS.md"
 
 NEWS = [
     {
+        "date": "4 Dec 2026",
+        "title": "Faster masked training, and Prodigy + Schedule-Free",
+        "body": (
+            "With masked training, a new row sends only half or a quarter of the background through the model each "
+            "step while your subject always goes through: steps up to 30% faster in our tests.\n\n"
+            "Prodigy + Schedule-Free in Optimizer Type, thanks to @DanPli; two Krea 2 speed options from @knoic; and "
+            "a Captions tab that opens fast on big folders, thanks to @spaghettified26."
+        ),
+        "links": [{"text": "Read more", "href": _ARTICLE + "#4-dec-2026-faster-masked-training-and-prodigy--schedule-free"},
+                  {"text": "Release notes", "href": "https://github.com/shootthesound/Fizgig/releases/tag/v9.9.3"}],
+    },
+    {
         "date": "2 Dec 2026",
         "title": "Anima Turbo previews and Anima 2.9B",
         "body": (

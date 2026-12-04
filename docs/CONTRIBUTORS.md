@@ -84,7 +84,7 @@ fix parks for stills too and takes the decoder off the card before the parked bl
 The PR was first offered in August with the same exact write-up, closed here on a promise that
 did not get delivered, and merged as theirs in September once they came back with the log. In October they added
 **chunked prefill for long captions** in H3's text encoder on cards older than RTX 30
-([#172](https://github.com/shootthesound/Fizgig/pull/172)).
+([#172](https://github.com/shootthesound/Fizgig/pull/172)). In v9.9.3 a Vimoo clip preview that runs out of memory **decodes in tiles** instead of failing ([#425](https://github.com/shootthesound/Fizgig/pull/425)).
 
 ## marduk191
 
@@ -130,7 +130,7 @@ stills** ([#295](https://github.com/shootthesound/Fizgig/pull/295), v9.0.3), wit
 size row for clips kept in sub-folders ([#278](https://github.com/shootthesound/Fizgig/pull/278)). Their careful memory measurements on a
 96 GB card ([#282](https://github.com/shootthesound/Fizgig/pull/282)) found that H3 clip runs with TREAD off could go without gradient
 checkpointing and run out of memory; those runs now keep it on. They also gave the mask editor **three kept brush
-settings**, recalled with 1, 2 and 3 ([#381](https://github.com/shootthesound/Fizgig/pull/381)).
+settings**, recalled with 1, 2 and 3 ([#381](https://github.com/shootthesound/Fizgig/pull/381)). In v9.9.3 the **Captions tab opens fast**: every caption box sized in one pass instead of two round trips each ([#415](https://github.com/shootthesound/Fizgig/pull/415)).
 
 Since then: **Fibo 2.0** as a trainable family, with measured planner figures ([#250](https://github.com/shootthesound/Fizgig/pull/250), v9.0.4); **Purge run history** on Runs & outputs ([#345](https://github.com/shootthesound/Fizgig/pull/345), v9.7.2); and LoRA Royale treating a run's Save now snapshots and last checkpoint as its own epochs ([#355](https://github.com/shootthesound/Fizgig/pull/355), v9.7.6). Their exact reports found the H3 Context LoRA crash at step 0 ([#298](https://github.com/shootthesound/Fizgig/issues/298)) and MOSS-Image block swap leaving weights on the CPU at a batch size above 1 ([#335](https://github.com/shootthesound/Fizgig/issues/335)). In v9.7.7, a resume at a new size caches again whatever Enable Cache says, and its record waits until training starts ([#370](https://github.com/shootthesound/Fizgig/pull/370)). In v9.8.4 the captioner takes only `.safetensors` files, so a GGUF in its slot no longer slows every page load ([#388](https://github.com/shootthesound/Fizgig/pull/388)). In v9.8.6: Pillow 13.0.0 for a PNG security fix ([#398](https://github.com/shootthesound/Fizgig/pull/398)), and the Captions tab reading a PNG's size from its headers instead of decoding it ([#399](https://github.com/shootthesound/Fizgig/pull/399)). In v9.8.7: Captions search highlighting the words it found ([#400](https://github.com/shootthesound/Fizgig/pull/400)).
 
@@ -140,9 +140,13 @@ Since then: **Fibo 2.0** as a trainable family, with measured planner figures ([
 longer hangs ([#197](https://github.com/shootthesound/Fizgig/pull/197)), and Ctrl+= / Ctrl+- / Ctrl+0 zoom works under WebKitGTK
 ([#198](https://github.com/shootthesound/Fizgig/pull/198)), both in v8.9.0. In v9.8.7 they made the Samples gallery's **likeness scorer** a well-behaved background job: it shows what it's doing, cancels cleanly, never starts counting again by itself and leaves CPU cores free ([#382](https://github.com/shootthesound/Fizgig/pull/382)).
 
+## PanosPetrou
+
+[PanosPetrou](https://github.com/PanosPetrou) got **Flux 3 training on AMD cards** ([#412](https://github.com/shootthesound/Fizgig/pull/412), v9.9.3): it stopped at the first step on ROCm, where NVIDIA's cuDNN attention was requested; tested on a Radeon Pro W5700 under Fedora.
+
 ## knoic
 
-[knoic](https://github.com/knoic) built Krea 2's **Faster block swap (send-only)** ([#403](https://github.com/shootthesound/Fizgig/pull/403), v9.8.7): for LoRA training the swapped blocks are only copied to the card, never back, through a GPU ring that costs no extra VRAM, with the same results. 1.5x on an RTX 5090.
+[knoic](https://github.com/knoic) built Krea 2's **Faster block swap (send-only)** ([#403](https://github.com/shootthesound/Fizgig/pull/403), v9.8.7): for LoRA training the swapped blocks are only copied to the card, never back, through a GPU ring that costs no extra VRAM, with the same results. 1.5x on an RTX 5090. In v9.9.3 Krea 2 **compiles with Faster block swap** ([#426](https://github.com/shootthesound/Fizgig/pull/426)), and **Attention without padding** runs each picture's own token count on PyTorch's grouped-query path, 9% faster a step ([#427](https://github.com/shootthesound/Fizgig/pull/427)).
 
 ## vishnuteja7054
 
@@ -255,7 +259,8 @@ Since November:
 - [8-lab1627](https://github.com/8-lab1627): a run that slowed on a tight 16 GB fit ([#422](https://github.com/shootthesound/Fizgig/issues/422))
 - [vitosans](https://github.com/vitosans): edited captions kept from an old text cache ([#423](https://github.com/shootthesound/Fizgig/issues/423))
 - [axymeus](https://github.com/axymeus): a missing Turbo LoRA that previews skipped quietly ([#421](https://github.com/shootthesound/Fizgig/issues/421))
-- [DanPli](https://github.com/DanPli): RefMod Toolkit's mod list ([#424](https://github.com/shootthesound/Fizgig/issues/424))
+- [DanPli](https://github.com/DanPli): RefMod Toolkit's mod list ([#424](https://github.com/shootthesound/Fizgig/issues/424)), and Prodigy + Schedule-Free with the recipe behind it ([#429](https://github.com/shootthesound/Fizgig/issues/429))
+- [Elzoz92](https://github.com/Elzoz92): updating without other models' files ([#430](https://github.com/shootthesound/Fizgig/issues/430))
 - WiseDuck (by email): Gizmo's **Prepare a folder** and clips at any audio sample rate
 - u/Obvious-Bad7548 on r/StableDiffusion: the LCM sampler recipe for H3 Image
 

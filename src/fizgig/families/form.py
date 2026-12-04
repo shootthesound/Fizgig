@@ -111,7 +111,7 @@ DEFAULTS = {
     "FAMILY_FT_FUSED": True, "FAMILY_FT_REG_DIR": "", "FAMILY_FT_REG_MULT": "0.2",
     "FAMILY_REG_ON": False, "FAMILY_REG_DIR": "", "FAMILY_REG_CAPTION": "", "FAMILY_REG_MULT": "1.0", "FAMILY_REG_USE": REG_MATCH,
     "DATASET_MEGAPIXELS": "0.25", "DATASET_CAPTION_EXT": ".txt", "ENABLE_BUCKET": True, "BUCKET_NO_UPSCALE": True,
-    "ENABLE_CACHE": True, "NATIVE_GQA": False, "MASKED_TRAINING": False, "MASK_FLOOR": "0.1 (recommended)", "MASK_PRIOR": "Off", "BACKGROUND_KEPT": "Auto (to a quarter on AMD Strix Halo, else off)", "FACE_BOOST": False, "FACE_BOOST_AREA": "Face and hair",
+    "ENABLE_CACHE": True, "NATIVE_GQA": False, "MASKED_TRAINING": False, "MASK_FLOOR": "0.1 (recommended)", "MASK_PRIOR": "Off", "BACKGROUND_KEPT": "Auto", "FACE_BOOST": False, "FACE_BOOST_AREA": "Face and hair",
     "METADATA_TITLE": "", "METADATA_AUTHOR": "", "METADATA_DESCRIPTION": "", "METADATA_LICENSE": "",
     "METADATA_TAGS": "", "METADATA_TRIGGER_PHRASE": "", "METADATA_THUMBNAIL": "",
     "SAMPLE_ENABLED": True, "SAMPLE_PROMPT": "A high quality photo", "SAMPLE_SEED": "1234",
@@ -568,7 +568,7 @@ def form(desc):
                    "Trains faster by sending only part of the background through the model each step. The subject "
                    "and a narrow ring around it always go through; of the rest, a fresh random share each step, so "
                    "the subject still sees the scene it sits in (its light and colour).\n\n"
-                   "Auto: the share measured fastest with the same look on this kind of GPU - a quarter on AMD Strix Halo; on other GPUs all of it, until measured there.\n"
+                   "Auto: the share measured fastest with the same look on your kind of GPU; off where that hasn't been measured yet.\n"
                    "Off: every step sees the whole picture, as before.\n"
                    "To half / To a quarter: fewer tokens a step, so each step is quicker. The smaller your subject in the "
                    "frame, the more it saves. One picture at a time (Batch size 1).",

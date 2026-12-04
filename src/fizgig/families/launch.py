@@ -1933,7 +1933,7 @@ MASK_FLOORS = ("0 - not at all", "0.05", "0.1 (recommended)", "0.2", "0.3", "0.5
 MASK_PRIORS = ("Off", "0.5", "1", "2")
 # Background kept (masked training, a family with background_thinning): the share of the background sent through the
 # model each step (families/thinning.py)
-BACKGROUND_KEPT = ("Auto (to a quarter on AMD Strix Halo, else off)", "Off (send all of it)", "To half", "To a quarter (fastest)")
+BACKGROUND_KEPT = ("Auto", "Off (send all of it)", "To half", "To a quarter (fastest)")
 
 
 def background_kept(desc, st):

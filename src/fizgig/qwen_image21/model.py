@@ -395,10 +395,14 @@ class QwenImage21DiT(nn.Module):
         return image_ids, target
 
     def forward(self, hidden_states, encoder_hidden_states, timestep, img_shapes, img_mask,
-                encoder_hidden_states_mask=None):
+                encoder_hidden_states_mask=None, token_keep=None):
         """hidden_states [B, N, 64] packed target latents (condition images first if any); encoder_hidden_states
         [B, L, 4096]; timestep [B] in [0, 1] (= sigma); img_shapes [[(1, h, w), ...]]; img_mask [B, L + target/4]
-        True at image slots. Returns [B, joint_len, 64]; the caller keeps the last N rows."""
+        True at image slots. Returns [B, joint_len, 64]; the caller keeps the last N rows.
+
+        token_keep (training, one picture; Background kept, families/thinning.py): a LongTensor of the target
+        picture's token indices (row-major) to run. The sequence is built whole, then the other target tokens are
+        left out of it - each kept token keeps its own position - and the last len(token_keep) rows are theirs."""
         batch = hidden_states.shape[0]
         hidden_states = self.img_in(hidden_states)
         enc = self.txt_in(encoder_hidden_states)
@@ -448,6 +452,16 @@ class QwenImage21DiT(nn.Module):
 
         prefix_len = int((~target_token_mask).sum())
         segments = prefix_segments(image_ids, prefix_len)
+        if token_keep is not None:               # the target picture is the sequence's tail: keep the prefix + these
+            if batch != 1:
+                raise ValueError("token_keep is for one picture")
+            sel = torch.cat((torch.arange(prefix_len, device=joint.device), prefix_len + token_keep.to(joint.device)))
+            joint = joint[:, sel]
+            rotary = rotary[sel]
+            if key_valid is not None:
+                key_valid = key_valid[:, sel]
+            if mod_mask is not None:
+                mod_mask = mod_mask[sel]
 
         blocks = list(self.transformer_blocks) if self.blocks_to_swap else None
         for index, block in enumerate(self.transformer_blocks):

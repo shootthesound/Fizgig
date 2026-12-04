@@ -213,6 +213,26 @@ class QwenImage21Driver(FamilyDriver):
         elif ref_mask is not None and ref_mask.any():
             raise RuntimeError("edit conditioning without its reference latents - re-cache the latents")
         tt = torch.tensor([t], device=device, dtype=torch.bfloat16)
+        from fizgig.families import thinning
+        frac = thinning.wanted(self, loss_mask, refs, diff_ref, latents.shape[0])
+        if frac is not None and not (ref_mask is not None and ref_mask.any()):
+            # Background kept: part of the background left out (a token is one position of the packed latent, S.pack)
+            keep = thinning.kept_tokens(self, logger, loss_mask.float().to(device), 1,
+                                        int(enc.shape[1]), generator, frac)
+            if keep is not None:
+                k = keep.numel()
+
+                def run():
+                    return dit(xt.to(torch.bfloat16), enc.to(torch.bfloat16), tt, [shapes], img_mask, enc_mask,
+                               token_keep=keep)[:, -k:].float()
+                tgt = (noise - x0)[:, keep]
+                mwk = S.pack(loss_mask.to(device).float()).mean(dim=-1)[:, keep]
+                base = prior_base(prior, loss_mask, run)
+                pred = run()
+                loss = weighted_loss((pred - tgt).pow(2).mean(dim=-1), None, mwk)
+                if base is not None:
+                    loss = with_prior(loss, prior, base, (pred - base).pow(2).mean(dim=-1), mwk, None)
+                return loss, {"t": t}
         base = prior_base(prior, loss_mask, lambda: dit(xt.to(torch.bfloat16), enc.to(torch.bfloat16), tt, [shapes],
                                                          img_mask, enc_mask)[:, -n:])
         pred = dit(xt.to(torch.bfloat16), enc.to(torch.bfloat16), tt, [shapes], img_mask, enc_mask)[:, -n:]

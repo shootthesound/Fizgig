@@ -45,6 +45,7 @@ QWEN_IMAGE_21 = FamilyDescription(
     trigger_attention=True,           # training maps' trigger-word map (an experiment)
     start_lr_bands=(("lora", 3e-5, 4.5e-4), ("slider", 7e-5, 6e-4)),
     masked_training=True,
+    background_thinning=True,         # Background kept: qwen_image21/driver.py training_loss (keep)
     batch_training=True,              # Batch size (Other Options): training_loss_batch, exact per picture
     batch_gb=(0.55, 1.35),          # GB each extra picture takes: fixed, per MP (batch 1 vs 3)
     rgba=True,

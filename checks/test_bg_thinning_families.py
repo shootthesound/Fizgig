@@ -162,3 +162,34 @@ def test_flux3_kept_forward_and_loss(monkeypatch):
     assert not torch.allclose(a.float(), b.float())
     _loss_parity(monkeypatch, drv, dit, torch.randn(1, 128, 16, 16), cond, _mask(16, 16), autocast=torch.bfloat16,
                  rtol=2e-2)
+
+
+# ---- Qwen Image (the model leaves target tokens out of its joint sequence; the prefix is untouched) -----------------
+def test_qwen_kept_forward_and_loss():
+    from fizgig.qwen_image21.model import QwenImage21DiT
+    torch.manual_seed(0)
+    dit = QwenImage21DiT(num_layers=2, attention_head_dim=16, num_attention_heads=2, context_in_dim=24,
+                         axes_dims_rope=(4, 6, 6)).float().eval()
+    h, w, L = 4, 4, 5
+    n = h * w
+    x, c, t = torch.randn(1, n, 64), torch.randn(1, L, 24), torch.tensor([0.4])
+    img_mask = torch.cat([torch.zeros(L, dtype=torch.bool), torch.ones(n // 4, dtype=torch.bool)])[None]
+    ok = torch.ones(1, L, dtype=torch.bool)
+    with torch.no_grad():
+        full = dit(x, c, t, [[(1, h, w)]], img_mask, ok)[:, -n:]
+        rows = dit(x, c, t, [[(1, h, w)]], img_mask, ok, token_keep=torch.arange(n))[:, -n:]
+        assert torch.allclose(full, rows, atol=1e-5)
+        x[:, 0] = x[:, n - 1]
+        a = dit(x, c, t, [[(1, h, w)]], img_mask, ok, token_keep=torch.tensor([0]))[:, -1:]
+        b = dit(x, c, t, [[(1, h, w)]], img_mask, ok, token_keep=torch.tensor([n - 1]))[:, -1:]
+    assert not torch.allclose(a, b)
+
+
+def test_qwen_loss(monkeypatch):
+    from fizgig.qwen_image21.model import QwenImage21DiT
+    torch.manual_seed(0)
+    dit = QwenImage21DiT(num_layers=2, attention_head_dim=16, num_attention_heads=2, context_in_dim=24,
+                         axes_dims_rope=(4, 6, 6)).to(torch.bfloat16).eval()        # the driver feeds it bf16
+    drv = get_family("qwen_image21").load_driver()
+    cond = {"hidden_states": torch.randn(1, 5, 24)}
+    _loss_parity(monkeypatch, drv, dit, torch.randn(1, 64, 16, 16), cond, _mask(16, 16), rtol=2e-2)

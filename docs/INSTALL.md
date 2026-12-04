@@ -151,6 +151,19 @@ NVIDIA uses `pynvml` / `nvidia-smi`; the AMD readers (`vram_monitor.read_amd_gpu
 
 Three small models download on first use: InsightFace `buffalo_l` (~300 MB, during install), Florence-2 (~500 MB–1.5 GB, first AI caption), the WD EVA02 tagger (1.3 GB, first booru tagging), JoyCaption Beta One (16 GB, first used), and Helsinki-NLP `opus-mt-en-zh` (~300 MB, first bilingual translation). If you use the furry / anime face backends, two more download on first use: the deepghs anime head model (~40 MB) and DINOv2-base (~350 MB). See [face backends](FACE_BACKENDS.md).
 
+### Updating without the files of models you don't use
+
+An update also downloads a few small files Fizgig's models use by default, about 2.1 GB in all the first time: the Krea 2 and Qwen Image 2.1 Turbo LoRAs (previews) and the Qwen Image 2.1 and MiniMax H3 training adapters. They are fetched once, whichever models you have, so a model you set up later is ready to train.
+
+To fetch them only for the models you have set up in Preferences, set `FIZGIG_UPDATE_MY_MODELS_ONLY=1` before updating. Without it nothing changes.
+
+```
+setx FIZGIG_UPDATE_MY_MODELS_ONLY 1        (Windows, once, in a Command Prompt; then open a new window or double-click update_fizgig.bat)
+FIZGIG_UPDATE_MY_MODELS_ONLY=1 ./update_fizgig.sh        (Linux / macOS)
+```
+
+The update then names each file it left out. When you set up one of those models later, its **Download models for me** button in Preferences fetches the file with the rest, and so does the next update. To go back, run `setx FIZGIG_UPDATE_MY_MODELS_ONLY ""` (Windows).
+
 ## Model downloads
 
 Fizgig doesn't bundle weights; download only the family you use. **Preferences has a ⬇ Download models for me button** under each model card that downloads, verifies, and fills in the paths. Pressing **Start** on the Training tab for a model you haven't downloaded does the same for you, then starts the run once the files are in (Klein and Flux 3 need the token first, so those go through Preferences). Klein and Flux 3 Image Klein need a free HuggingFace token for BFL's licence; Krea 2 needs no account. Every row also has a manual **Download** link. From the command line:

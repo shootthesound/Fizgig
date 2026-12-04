@@ -38,6 +38,7 @@ FLUX3 = FamilyDescription(
     trigger_attention=True,           # training maps' trigger-word map (an experiment)
     start_lr_bands=(("lora", 3e-5, 3e-4), ("finetune", 1.7e-5, 1.5e-4), ("slider", 7e-5, 6e-4)),
     masked_training=True,
+    background_thinning=True,         # Background kept: flux3/driver.py training_loss (keep)
     batch_training=True,              # Batch size (Other Options): training_loss_batch, exact per picture
     batch_gb=(0.4, 0.9),            # GB each extra picture takes: fixed, per MP (batch 1 vs 3)
     # Batch x checkpointing sweep, 6 Nov 2026 (RTX PRO 6000, 8 pictures, 2 epochs, uncompiled, previews off - so the

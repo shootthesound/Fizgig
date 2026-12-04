@@ -26,8 +26,11 @@ def _all_kept(monkeypatch):
                         lambda mw, *a, **k: (torch.arange(mw.reshape(-1).numel()), 0.5, mw.reshape(-1).numel()))
 
 
-def _loss_parity(monkeypatch, drv, dit, lat, cond, mask):
+def _loss_parity(monkeypatch, drv, dit, lat, cond, mask, autocast=None, rtol=1e-4):
     """off == on-with-every-token-kept; then a real thinned step: fewer tokens, a finite loss."""
+    if autocast is not None:                      # a family whose driver feeds bf16 (the trainer runs it in autocast)
+        with torch.autocast("cpu", dtype=autocast):
+            return _loss_parity(monkeypatch, drv, dit, lat, cond, mask, rtol=rtol)
     with torch.no_grad():
         off, _ = drv.training_loss(dit, lat, cond, torch.Generator().manual_seed(3), loss_mask=mask)
     drv.background_kept = 0.25
@@ -35,7 +38,7 @@ def _loss_parity(monkeypatch, drv, dit, lat, cond, mask):
         _all_kept(m)
         with torch.no_grad():
             on, _ = drv.training_loss(dit, lat, cond, torch.Generator().manual_seed(3), loss_mask=mask)
-    assert torch.allclose(off, on, rtol=1e-4, atol=1e-6), (float(off), float(on))
+    assert torch.allclose(off.float(), on.float(), rtol=rtol, atol=1e-6), (float(off), float(on))
     seen = []
     real = thinning.thin_tokens
     monkeypatch.setattr(thinning, "thin_tokens", lambda *a, **k: seen.append(real(*a, **{**k, "round_to": 2})) or seen[-1])
@@ -114,3 +117,48 @@ def test_krea2_kept_forward_and_loss(monkeypatch):
         b = drv._forward(dit, x, t, cond, keep=torch.tensor([23]))
     assert not torch.allclose(a, b)
     _loss_parity(monkeypatch, drv, dit, torch.randn(1, 4, 32, 32), cond, _mask(32, 32))
+
+
+# ---- Klein and Flux 3 (their drivers gather the tokens with their position ids) --------------------------------------
+def test_klein_kept_forward_and_loss(monkeypatch):
+    from fizgig.klein import driver as D
+    from fizgig.klein.model import Flux2Params, KleinDiT
+    monkeypatch.setattr(D, "DTYPE", torch.float32)
+    torch.manual_seed(0)
+    dit = KleinDiT(Flux2Params(in_channels=16, context_in_dim=24, hidden_size=64, num_heads=4, depth=1,
+                               depth_single_blocks=2, axes_dim=[4, 4, 4, 4]), attn_mode="torch").float().eval()
+    drv = get_family("klein").load_driver()
+    cond = {"ctx_vec": torch.randn(1, 5, 24)}
+    x, t = torch.randn(1, 16, 4, 6), torch.tensor([0.4])
+    with torch.no_grad():
+        full = drv._forward(dit, x, t, cond)
+        rows = drv._forward(dit, x, t, cond, keep=torch.arange(24))
+        assert torch.allclose(full.flatten(2).transpose(1, 2), rows, atol=1e-5)
+        x[..., 0, 0] = x[..., 3, 5]
+        a = drv._forward(dit, x, t, cond, keep=torch.tensor([0]))
+        b = drv._forward(dit, x, t, cond, keep=torch.tensor([23]))
+    assert not torch.allclose(a, b)
+    _loss_parity(monkeypatch, drv, dit, torch.randn(1, 16, 16, 16), cond, _mask(16, 16))
+
+
+def test_flux3_kept_forward_and_loss(monkeypatch):
+    from fizgig.flux3 import model as M
+    from fizgig.flux3 import sampling as S
+    for k, v in (("HIDDEN", 64), ("HEADS", 4), ("DEPTH", 1), ("DEPTH_SINGLE", 2), ("AXES_DIM", (4, 4, 4, 4))):
+        monkeypatch.setattr(M, k, v)
+    monkeypatch.setitem(M.IN_CHANNELS, "text", 24)
+    torch.manual_seed(0)
+    dit = M.Flux3DiT().float().eval()
+    drv = get_family("flux3").load_driver()
+    cond = {"tokens": torch.randn(1, 5, 24)}
+    x = S.to_tokens(torch.randn(1, 128, 4, 6))
+    with torch.no_grad(), torch.autocast("cpu", dtype=torch.bfloat16):
+        full = drv._forward(dit, x, 0.4, cond, 4, 6)
+        rows = drv._forward(dit, x, 0.4, cond, 4, 6, keep=torch.arange(24))
+        assert torch.allclose(full.float(), rows.float(), atol=2e-2)       # bf16 arithmetic
+        x[0] = x[23]
+        a = drv._forward(dit, x, 0.4, cond, 4, 6, keep=torch.tensor([0]))
+        b = drv._forward(dit, x, 0.4, cond, 4, 6, keep=torch.tensor([23]))
+    assert not torch.allclose(a.float(), b.float())
+    _loss_parity(monkeypatch, drv, dit, torch.randn(1, 128, 16, 16), cond, _mask(16, 16), autocast=torch.bfloat16,
+                 rtol=2e-2)

@@ -1933,7 +1933,7 @@ MASK_FLOORS = ("0 - not at all", "0.05", "0.1 (recommended)", "0.2", "0.3", "0.5
 MASK_PRIORS = ("Off", "0.5", "1", "2")
 # Background kept (masked training, a family with background_thinning): the share of the background sent through the
 # model each step (families/thinning.py)
-BACKGROUND_KEPT = ("Auto (a quarter on AMD Strix Halo, else all)", "All (off)", "Half", "A quarter (fastest)")
+BACKGROUND_KEPT = ("Auto (to a quarter on AMD Strix Halo, else off)", "Off (send all of it)", "To half", "To a quarter (fastest)")
 
 
 def background_kept(desc, st):
@@ -1943,8 +1943,8 @@ def background_kept(desc, st):
     if not (getattr(desc, "background_thinning", False) and masked_on(desc, st)):
         return "1"
     v = str(st.get("BACKGROUND_KEPT") or "").lower()
-    return ("auto" if v.startswith("auto") or not v else "0.25" if v.startswith("a quarter")
-            else "0.5" if v.startswith("half") else "1")
+    return ("auto" if v.startswith("auto") or not v else "0.25" if "quarter" in v
+            else "0.5" if "half" in v else "1")
 
 
 def no_photos(folder, include_subfolders=False):

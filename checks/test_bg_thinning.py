@@ -118,10 +118,10 @@ def test_off_by_default_and_flag_only_with_masks():
     assert desc.background_thinning and desc.masked_training
     assert form.DEFAULTS["BACKGROUND_KEPT"].startswith("Auto") and launch.BACKGROUND_KEPT[0].startswith("Auto")
     assert launch.background_kept(desc, {"MASKED_TRAINING": True, "image_folder": ""}) == "auto"
-    st = {"MASKED_TRAINING": True, "BACKGROUND_KEPT": "A quarter (fastest)", "image_folder": ""}
+    st = {"MASKED_TRAINING": True, "BACKGROUND_KEPT": "To a quarter (fastest)", "image_folder": ""}
     assert launch.background_kept(desc, st) == "0.25"
-    assert launch.background_kept(desc, {**st, "BACKGROUND_KEPT": "Half"}) == "0.5"
-    assert launch.background_kept(desc, {**st, "BACKGROUND_KEPT": "All (off)"}) == "1"
+    assert launch.background_kept(desc, {**st, "BACKGROUND_KEPT": "To half"}) == "0.5"
+    assert launch.background_kept(desc, {**st, "BACKGROUND_KEPT": "Off (send all of it)"}) == "1"
     assert launch.background_kept(desc, {**st, "MASKED_TRAINING": False}) == "1"
     assert launch.background_kept(get_family("sdxl"), st) == "1"               # a family that doesn't offer it
 

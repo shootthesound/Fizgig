@@ -16,7 +16,8 @@ import time
 import urllib.request
 
 from fizgig.web.deck import render as R
-from fizgig.web.deck.device import ELGATO_BUSY, Deck, elgato_running, find, hid_module
+from fizgig.hal import device as hal
+from fizgig.hal.device import KEY
 
 HOLD_STOP_S = 1.2            # Stop fires after this long held
 WALL_HOLD_S = 0.35           # a preview key held this long shows the picture across the deck
@@ -114,29 +115,27 @@ class DeckController:
                 self._close("Off")
                 time.sleep(1.0)
                 continue
-            if elgato_running():                 # Elgato's app has the deck: leave it be (and let go if we had it)
-                self._close(ELGATO_BUSY, reset=False)
+            busy = self._busy()                  # the maker's own app has the deck: leave it be (let go if we had it)
+            if busy:
+                self._close(busy, reset=False)
                 time.sleep(1.0)
                 continue
             if self.deck is None:
-                if hid_module() is None:
-                    self.status = "The Stream Deck support isn't installed (run the updater)"
-                    time.sleep(3.0)
-                    continue
                 if time.time() < next_look:
                     time.sleep(0.25)
                     continue
                 next_look = time.time() + 3.0
-                found = find()
-                if not found:
-                    self.status = "No Stream Deck found: plug it in by USB"
+                drv, info, why = self._find()
+                if drv is None:
+                    self.status = why
                     continue
                 try:
-                    self.deck = Deck(found[0])
+                    self.deck = drv.open(info)
                 except RuntimeError as e:
                     self.status = str(e)[0].upper() + str(e)[1:]
                     continue
-                self.status = f"Connected: {found[0]['name']} ({self.deck.count} keys)"
+                self._driver = drv
+                self.status = f"Connected: {self.deck.name} ({self.deck.grid.count} keys)"
                 self._sent.clear()
                 tab = str(_srv().load_state().get("tab") or "")       # the page's tab as it is now
                 self.page = tab if tab in DECK_PAGES else "home"
@@ -150,10 +149,32 @@ class DeckController:
                 time.sleep(1.0)
         self._close("Off")
 
+    def _find(self):
+        """(driver, info, "") for the first connected device with a grid of picture keys, else (None, None, why)."""
+        why = "No Stream Deck found: plug it in by USB"
+        for drv in hal.drivers().values():
+            na = drv.available()
+            if na:
+                why = na
+                continue
+            for info in drv.find():
+                if info.get("cols"):                  # a key deck (a screen has no grid: hal/panel.py shows those)
+                    return drv, info, ""
+        return None, None, why
+
+    def _busy(self):
+        """Why to keep off the deck now (its maker's app is running), or ""."""
+        for drv in ([self._driver] if getattr(self, "_driver", None) else
+                    [d for d in hal.drivers().values() if not d.available()]):
+            b = drv.busy()
+            if b:
+                return b
+        return ""
+
     def _close(self, status, reset=True):
         if self.deck is not None:
             try:
-                if reset and not elgato_running():   # the Elgato app's keys stay as they are
+                if reset and not self._busy():       # the maker's app's keys stay as they are
                     self.deck.reset()
             except Exception:
                 pass
@@ -176,8 +197,9 @@ class DeckController:
 
     def _tick(self):
         self._follow_page()
-        for k, down in self.deck.read_keys(40):
-            (self._on_down if down else self._on_up)(k)
+        for ev in self.deck.poll(40):
+            if ev.kind == KEY:
+                (self._on_down if ev.down else self._on_up)(ev.id)
         now = time.time()
         for k, at in list(self._rep.items()):       # a held - / +: again, every so often
             if k in self._down and now >= at:
@@ -263,15 +285,15 @@ class DeckController:
                 for k, im in imgs.items():
                     sig = ("ov", id(frames), getattr(im, "_fz_sig", None) or id(im))
                     if self._sent.get(k) != sig:
-                        d.set_key(k, d.jpeg(im))
+                        d.draw(k, im)
                         self._sent[k] = sig
                 return
         keys = self._keys()
         now = time.time()
-        for k in range(d.count):
+        for k in range(d.grid.count):
             spec = keys.get(k)
             if spec is None:
-                sig, draw = ("blank",), (lambda: R.canvas(d.px)[0].resize((d.px, d.px)))
+                sig, draw = ("blank",), (lambda: R.canvas(d.grid.px)[0].resize((d.grid.px, d.grid.px)))
             else:
                 held = self._down.get(k)
                 # a hold key's ring fills while it's held (from a moment in, so a tap doesn't flash it)
@@ -281,13 +303,13 @@ class DeckController:
                 pressed = self._flash.get(k, 0) > now
                 if ring is not None:
                     sig, draw = ("ring", spec.ring, round(min(1, ring), 2)), (
-                        lambda r=min(1.0, ring), sp=spec: R.hold_ring(d.px, r, sp.ring, sp.ring_col or R.DANGER, sp.ring_icon))
+                        lambda r=min(1.0, ring), sp=spec: R.hold_ring(d.grid.px, r, sp.ring, sp.ring_col or R.DANGER, sp.ring_icon))
                 elif msg:
                     sig, draw = ("msg", msg[0]), (lambda m=msg: self._msg_tile(m[0], m[1]))
                 else:
                     sig, draw = (spec.sig, pressed), (lambda s=spec, p=pressed: self._pressed(s.draw(), p))
             if self._sent.get(k) != sig:
-                d.set_key(k, d.jpeg(draw()))
+                d.draw(k, draw())
                 self._sent[k] = sig
 
     def _pressed(self, im, on):
@@ -297,18 +319,18 @@ class DeckController:
         return Image.blend(im, Image.new("RGB", im.size, (255, 255, 255)), 0.28)
 
     def _msg_tile(self, text, col):
-        im, dr = R.canvas(self.deck.px, top=R.mix(R.BG, col, .45))
+        im, dr = R.canvas(self.deck.grid.px, top=R.mix(R.BG, col, .45))
         words, lines = text.split(), [""]
         for w in words:                          # two short lines at most
             if len(lines[-1]) + len(w) > 10 and lines[-1]:
                 lines.append(w)
             else:
                 lines[-1] = (lines[-1] + " " + w).strip()
-        W = self.deck.px * R.S
+        W = self.deck.grid.px * R.S
         for i, ln in enumerate(lines[:3]):
-            R.label(dr, self.deck.px, ln, R.TEXT, y=int(W * (.5 + (i - (len(lines[:3]) - 1) / 2) * .22)), size=11,
+            R.label(dr, self.deck.grid.px, ln, R.TEXT, y=int(W * (.5 + (i - (len(lines[:3]) - 1) / 2) * .22)), size=11,
                     kind="bold")
-        return R.finish(im, self.deck.px)
+        return R.finish(im, self.deck.grid.px)
 
     def _message(self, k, text, col=R.ACCENT, secs=1.6):
         self._msg[k] = (text, col, time.time() + secs)
@@ -318,13 +340,13 @@ class DeckController:
         d = self.deck
         t0 = time.time()
         while time.time() - t0 < secs:
-            for k, im in R.colour_wave(d.cols, d.rows, d.px, (time.time() - t0) / secs, col).items():
-                d.set_key(k, d.jpeg(im))
+            for k, im in R.colour_wave(d.grid.cols, d.grid.rows, d.grid.px, (time.time() - t0) / secs, col).items():
+                d.draw(k, im)
         self._sent.clear()
 
     def _show_wall(self, path, secs=4.0):
         """The picture across the deck for a few seconds (a run's end)."""
-        imgs, _c = R.wall(path, self.deck.cols, self.deck.rows, self.deck.px, gap=self.deck.px // 4)   # the bezels
+        imgs, _c = R.wall(path, self.deck.grid.cols, self.deck.grid.rows, self.deck.grid.px, gap=self.deck.grid.px // 4)   # the bezels
         if imgs:
             self._overlay = (time.time() + secs, imgs)
 
@@ -332,15 +354,15 @@ class DeckController:
     # (left, right, up, down - to see what a bezel hides), top right zooms in and the key under it zooms out
     def _hold_key(self):
         """The one key that holds a picture across the deck, on every page: bottom left."""
-        return (self.deck.rows - 1) * self.deck.cols
+        return (self.deck.grid.rows - 1) * self.deck.grid.cols
 
     def _open_view(self, path, held, alt=None):
         d = self.deck
         # the bottom row's right-hand four (bottom-left is where a preview is held on Training): the held key itself
         # is never one, so holding one in that row, the other four take its place
-        bottom = [k for k in range((d.rows - 1) * d.cols, d.rows * d.cols) if k != held][-4:]
+        bottom = [k for k in range((d.grid.rows - 1) * d.grid.cols, d.grid.rows * d.grid.cols) if k != held][-4:]
         controls = dict(zip(bottom, ("left", "right", "up", "down")))
-        for k, act in ((d.cols - 1, "in"), (2 * d.cols - 1, "out")):
+        for k, act in ((d.grid.cols - 1, "in"), (2 * d.grid.cols - 1, "out")):
             if k != held and k not in controls:
                 controls[k] = act
         if alt and held != 0:                   # top left: swap to the other picture at the same zoom (A/B)
@@ -370,7 +392,7 @@ class DeckController:
 
     def _render_view(self):
         v, d = self._view, self.deck
-        imgs, (v["cx"], v["cy"]) = R.wall(v["path"], d.cols, d.rows, d.px, gap=d.px // 4, zoom=v["zoom"],
+        imgs, (v["cx"], v["cy"]) = R.wall(v["path"], d.grid.cols, d.grid.rows, d.grid.px, gap=d.grid.px // 4, zoom=v["zoom"],
                                           cx=v["cx"], cy=v["cy"])
         if not imgs:
             self._view = None
@@ -533,7 +555,7 @@ class DeckController:
                 "studio": self._page_studio}.get(self.page, self._page_home)(r)
 
     def _status_key(self, r):
-        px, st, p = self.deck.px, r.get("state") or "idle", r.get("progress") or {}
+        px, st, p = self.deck.grid.px, r.get("state") or "idle", r.get("progress") or {}
         if r.get("running") and st in ("running", "pausing", "starting"):
             frac = (p.get("percent") or 0) / 100.0
             ep = f"{p.get('epoch') or 0}/{p.get('total_epochs') or '?'}"
@@ -547,7 +569,7 @@ class DeckController:
         return Key(("status", st), lambda: R.tile(px, look[0], look[1], look[2]), press=lambda: self._go("training"))
 
     def _preview_key(self, r, text=""):
-        px, pv = self.deck.px, self._newest_preview(r)
+        px, pv = self.deck.grid.px, self._newest_preview(r)
         new = time.time() < self._preview_new_until
         if not pv:
             return Key(("pv", None), lambda: R.tile(px, "spark", "No previews", R.SPECIAL, dim=True))
@@ -555,14 +577,14 @@ class DeckController:
                    press=lambda: self._go("samples"), wall=pv)
 
     def _gpu_key(self):
-        px, g = self.deck.px, self._gpu_info()
+        px, g = self.deck.grid.px, self._gpu_info()
         temp = f"{g['temp']:.0f}°" if isinstance(g.get("temp"), (int, float)) else "–"
         used = f"{g['used'] / 2 ** 30:.0f}/{g['total'] / 2 ** 30:.0f} GB" if g.get("total") else ""
         hot = isinstance(g.get("temp"), (int, float)) and g["temp"] >= 83
         return Key(("gpu", temp, used), lambda: R.stat(px, "GPU", temp, used, R.DANGER if hot else R.TEAL))
 
     def _page_home(self, r):
-        px = self.deck.px
+        px = self.deck.grid.px
         keys = {0: self._status_key(r)}
         slots = [1, 2, 3, 4, 5, 6, 7, 8, 9, 11, 12, 13]       # bottom left is the preview
         for slot, (tab, name, ic, col) in zip(slots, TABS):
@@ -578,7 +600,7 @@ class DeckController:
         return keys
 
     def _page_training(self, r):
-        px, p = self.deck.px, r.get("progress") or {}
+        px, p = self.deck.grid.px, r.get("progress") or {}
         st, running = r.get("state"), r.get("running")
         paused = st == "paused"
         keys = {0: Key(("home",), lambda: R.tile(px, "home", "Home", R.MUTED), press=self._home),
@@ -612,7 +634,7 @@ class DeckController:
         return keys
 
     def _page_samples(self, r):
-        px = self.deck.px
+        px = self.deck.grid.px
         keys = {0: Key(("home",), lambda: R.tile(px, "home", "Home", R.MUTED), press=self._home),
                 1: self._status_key(r)}
         out = r.get("output_dir") or ""
@@ -680,7 +702,7 @@ class DeckController:
         self._st.update(mode=nxt[0], side=nxt[1], zone=0)
 
     def _page_studio(self, r):
-        px, s = self.deck.px, _srv()
+        px, s = self.deck.grid.px, _srv()
         st = s._deck_studio.get("state") or {}
         sst = s.studio.status()
         keys = {0: Key(("home",), lambda: R.tile(px, "home", "Home", R.MUTED), press=self._home)}

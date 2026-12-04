@@ -154,3 +154,52 @@ class Deck:
         changed = [(k, now[k]) for k in range(self.count) if now[k] != self._states[k]]
         self._states = now
         return changed
+
+
+# ---- the hardware layer's driver (hal/device.py) ------------------------------------------------------------------
+from fizgig.hal.device import KEY, Device, Driver, Event, Input, KeyGrid, Surface, register   # noqa: E402
+
+
+class StreamDeckDevice(Device):
+    """A Stream Deck as a hardware-layer device: a grid of picture keys."""
+
+    def __init__(self, info):
+        self._deck = Deck(info)
+        d = self._deck
+        self.name = info["name"]
+        self.grid = KeyGrid(d.cols, d.rows, d.px)
+        self.surfaces = tuple(Surface(k, d.px, d.px, KEY, k % d.cols, k // d.cols) for k in range(d.count))
+        self.inputs = tuple(Input(k, KEY, k) for k in range(d.count))
+
+    def draw(self, surface, image):
+        self._deck.set_key(surface, self._deck.jpeg(image))
+
+    def poll(self, timeout_ms=100):
+        return [Event(KEY, id=k, down=down) for k, down in self._deck.read_keys(timeout_ms)]
+
+    def brightness(self, percent):
+        self._deck.brightness(percent)
+
+    def reset(self):
+        self._deck.reset()
+
+    def close(self):
+        self._deck.close()
+
+
+@register
+class StreamDeckDriver(Driver):
+    key = "streamdeck"
+    label = "Elgato Stream Deck"
+
+    def available(self):
+        return "" if hid_module() is not None else "The Stream Deck support isn't installed (run the updater)"
+
+    def busy(self):
+        return ELGATO_BUSY if elgato_running() else ""
+
+    def find(self):
+        return [{**d, "id": d["serial"] or str(d["product_id"])} for d in find()]
+
+    def open(self, info):
+        return StreamDeckDevice(info)

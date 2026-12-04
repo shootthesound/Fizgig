@@ -525,7 +525,7 @@ def _stop(proc):
             pass
     if str(_prefs().get("stream_deck") or "") == "1":    # the server can't reset its Stream Deck when stopped like this
         try:
-            from fizgig.web.deck.device import clear
+            from fizgig.hal.drivers.streamdeck import clear
             clear()
         except Exception:
             pass

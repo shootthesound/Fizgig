@@ -3755,7 +3755,8 @@ class Handler(BaseHTTPRequestHandler):
                 st["image_folder"] = shared
             return self.json(st)
         if path == "/api/deck":                      # Preferences > Stream Deck: whether it's on, and how it is
-            from fizgig.web.deck import controller as deck, device as deck_dev
+            from fizgig.web.deck import controller as deck
+            from fizgig.hal.drivers import streamdeck as deck_dev
             p = load_prefs()
             return self.json({"enabled": str(p.get("stream_deck") or "") == "1",
                               "brightness": deck.CONTROLLER.brightness(), "status": deck.CONTROLLER.status,

@@ -193,3 +193,33 @@ def test_qwen_loss(monkeypatch):
     drv = get_family("qwen_image21").load_driver()
     cond = {"hidden_states": torch.randn(1, 5, 24)}
     _loss_parity(monkeypatch, drv, dit, torch.randn(1, 64, 16, 16), cond, _mask(16, 16), rtol=2e-2)
+
+
+# ---- Z-Image (Turbo and Base share the DiT: tokens are left out before its noise refiner) ---------------------------
+def _tiny_zimage(dtype=torch.float32):
+    from fizgig.zimage.model import ZImageTransformer2DModel
+    torch.manual_seed(0)
+    dit = ZImageTransformer2DModel(in_channels=16, dim=64, n_layers=2, n_refiner_layers=1, n_heads=4, n_kv_heads=4,
+                                   cap_feat_dim=24, axes_dims=(8, 4, 4), axes_lens=(64, 32, 32))
+    for prm in dit.parameters():                         # its pad tokens are torch.empty until a checkpoint loads
+        torch.nn.init.normal_(prm, std=0.05)
+    return dit.to(dtype).eval()
+
+
+def test_zimage_kept_forward_and_loss(monkeypatch):
+    from fizgig.zimage import driver as D
+    monkeypatch.setattr(D, "DTYPE", torch.float32)
+    dit = _tiny_zimage()
+    drv = get_family("zimage").load_driver()
+    x, cap, t = torch.randn(16, 1, 16, 16), torch.randn(5, 24), torch.tensor([0.6])
+    with torch.no_grad():
+        full = dit([x], t, [cap])[0]                              # (C, 1, H, W)
+        rows = dit([x], t, [cap], token_keep=torch.arange(64))    # 64 tokens: already a multiple of 32, no re-pad
+        assert torch.allclose(drv._rows(full.transpose(0, 1)), rows.reshape(64, 4, 16), atol=1e-5)
+        x[:, :, 0:2, 0:2] = x[:, :, 14:16, 14:16]
+        a = dit([x], t, [cap], token_keep=torch.tensor([0]))
+        b = dit([x], t, [cap], token_keep=torch.tensor([63]))
+    assert not torch.allclose(a, b)
+    for key in ("zimage", "zimage_base"):
+        assert get_family(key).background_thinning
+    _loss_parity(monkeypatch, drv, dit, torch.randn(1, 16, 32, 32), {"cap": torch.randn(1, 5, 24)}, _mask(32, 32))

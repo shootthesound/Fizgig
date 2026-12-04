@@ -372,15 +372,34 @@ class ZImageTransformer2DModel(nn.Module):
             img_out.append(torch.cat([image, image[-1:].repeat(ip, 1)]) if ip else image)
         return img_out, cap_out, img_size, img_pos, cap_pos, img_pad, cap_pad, travel
 
-    def forward(self, x, t, cap_feats, patch_size=2, f_patch_size=1, cap_weights=None):
+    def forward(self, x, t, cap_feats, patch_size=2, f_patch_size=1, cap_weights=None, token_keep=None):
         """x: list of latents (C, F, H, W); t: (B,) at 1 - sigma; cap_feats: list of (L, 2560); cap_weights: None, or
         per item None / (L,) prompt-travel token weights (see _travel_layout). -> list of (C, F, H, W), the model's
-        x0 - noise."""
+        x0 - noise.
+
+        token_keep (training, one picture; Background kept, families/thinning.py): a LongTensor of the picture's
+        patch-token indices (row-major over the patch grid) to run; the others are left out from the start (the noise
+        refiner too), each kept token with its own position. Returns those tokens' rows, (len(token_keep),
+        patch * patch * C) in patchify_and_embed's layout."""
         bsz = len(x)
         device = x[0].device
         adaln = self.t_embedder(t * self.t_scale)
         x, cap_feats, x_size, x_pos, cap_pos, x_pad, cap_pad, travel = self.patchify_and_embed(
             x, cap_feats, patch_size, f_patch_size, cap_weights)
+        if token_keep is not None:
+            if bsz != 1 or travel[0] is not None:
+                raise ValueError("token_keep is for one picture with a plain caption")
+            keep = token_keep.to(device)
+            real = int((~x_pad[0]).sum())                  # the picture's tokens, before its pad to a multiple of 32
+            img, pos = x[0][:real][keep], x_pos[0][:real][keep]
+            ip = (-len(img)) % SEQ_MULTI_OF
+            if ip:
+                img = torch.cat([img, img[-1:].repeat(ip, 1)])
+                pos = torch.cat([pos, self.create_coordinate_grid((1, 1, 1), (0, 0, 0), device).flatten(0, 2)
+                                 .repeat(ip, 1)])
+            x, x_pos = [img], [pos]
+            x_pad = [torch.cat([torch.zeros(len(keep), dtype=torch.bool, device=device),
+                                torch.ones(ip, dtype=torch.bool, device=device)])]
         travelling = any(tr is not None for tr in travel)
         x_lens = [len(a) for a in x]
         x = self.all_x_embedder[f"{patch_size}-{f_patch_size}"](torch.cat(x))
@@ -441,6 +460,8 @@ class ZImageTransformer2DModel(nn.Module):
             if self.blocks_to_swap:
                 self.offloader.submit_move_blocks_forward(layers, index)
         u = self.all_final_layer[f"{patch_size}-{f_patch_size}"](u, adaln)
+        if token_keep is not None:
+            return u[0][:len(token_keep)]
         return self.unpatchify(list(u.unbind(0)), x_size, patch_size, f_patch_size)
 
 

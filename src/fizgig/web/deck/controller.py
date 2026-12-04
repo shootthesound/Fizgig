@@ -9,14 +9,13 @@ is held; Stop is hold-to-stop (a ring fills, nothing fires on a tap); a run's en
 preview across the deck (a failed run turns the status key red); the deck dims after ten quiet minutes and the
 first press only wakes it."""
 import glob
-import json
 import os
 import threading
 import time
-import urllib.request
 
 from fizgig.web.deck import render as R
 from fizgig.hal import device as hal
+from fizgig.hal.feed import FEED
 from fizgig.hal.device import KEY
 
 HOLD_STOP_S = 1.2            # Stop fires after this long held
@@ -70,15 +69,6 @@ class DeckController:
         self._dim = False
         self._overlay = None                   # (until, {key: image}): an animation or the preview wall over a page
         self._view = None                      # the preview viewer while a preview key is held: picture, zoom, centre
-        self._losses = []
-        self._last_loss = None
-        self._run_state = None
-        self._gpu = {}
-        self._gpu_at = 0.0
-        self._nvml = None
-        self._preview = ("", 0.0)              # (path, mtime) of the newest preview
-        self._preview_at = 0.0
-        self._preview_new_until = 0.0
         self._rep = {}                         # key -> next repeat time (a held - / +)
         self._st = {"mode": "groups", "side": "p", "zone": 0, "shown": 0, "new_until": 0.0, "save_msg": "",
                     "saving": 0.0, "show": "tweaked"}
@@ -403,103 +393,31 @@ class DeckController:
 
     # ---- the run, read from the server --------------------------------------------------------------------------
     def _run(self):
-        s = _srv()
-        with s._lock:
-            r = {k: s._run.get(k) for k in ("state", "stage", "progress", "output_dir", "lora", "family", "pause")}
-            r["running"] = s._run["proc"] is not None and s._run["proc"].poll() is None
-        return r
+        return FEED.run()
 
     def _running(self):
         return self._run().get("running")
 
     def _watch_run(self, r):
-        """Losses for the sparkline; a run's end: the celebration (or the status key turning red)."""
-        p = r.get("progress") or {}
-        try:
-            lv = float(p.get("loss") or "nan")
-        except ValueError:
-            lv = float("nan")
-        if lv == lv and lv != self._last_loss:
-            self._last_loss = lv
-            self._losses = (self._losses + [lv])[-60:]
-        st = r.get("state")
-        if self._run_state in ("running", "pausing") and st == "completed":
+        """A run's end: the celebration (a failed run turns the status key red by itself)."""
+        if FEED.take_ended() == "completed":
             self._hello(R.SUCCESS, 1.3)
             pv = self._newest_preview(r, force=True)
             if pv:
                 self._show_wall(pv, secs=5.0)
-        if st == "running" and self._run_state not in ("running", "pausing"):
-            self._losses = []
-        self._run_state = st
 
     def _newest_preview(self, r, force=False):
-        now = time.time()
-        if not force and now - self._preview_at < 2.0:
-            return self._preview[0]
-        self._preview_at = now
-        out = r.get("output_dir") or ""
-        files = [f for f in glob.glob(os.path.join(out, "sample", "*.png")) if not os.path.basename(f).startswith(".")] \
-            if out else []
-        if not files:
-            files = []
-            try:                                  # between runs: the newest preview of the last run on record
-                last = (_srv().load_state().get("last_run") or {})
-                d = last.get("output_dir") if isinstance(last, dict) else ""
-                files = glob.glob(os.path.join(d, "sample", "*.png")) if d else []
-            except Exception:
-                pass
-        if not files:
-            return self._preview[0]
-        newest = max(files, key=os.path.getmtime)
-        mt = os.path.getmtime(newest)
-        if (newest, mt) != self._preview:
-            if self._preview[0]:
-                self._preview_new_until = now + 2.5        # a new one: it flashes
-            self._preview = (newest, mt)
-        return newest
+        return FEED.newest_preview(r, force)
 
     def _gpu_info(self):
-        now = time.time()
-        if now - self._gpu_at < 2.0:
-            return self._gpu
-        self._gpu_at = now
-        s = _srv()
-        st = dict(s._stats)
-        g = {"used": st.get("vram", [0, 0])[0], "total": st.get("vram", [0, 0])[1], "temp": st.get("temp"),
-             "util": st.get("util")}
-        try:
-            if self._nvml is None:
-                import pynvml
-                pynvml.nvmlInit()
-                self._nvml = pynvml
-            h = self._nvml.nvmlDeviceGetHandleByIndex(0)
-            g["temp"] = self._nvml.nvmlDeviceGetTemperature(h, 0)
-            g["util"] = self._nvml.nvmlDeviceGetUtilizationRates(h).gpu
-        except Exception:
-            pass
-        self._gpu = g
-        return g
+        return FEED.gpu()
 
     # ---- actions: Fizgig's API on this computer -----------------------------------------------------------------
     def _api(self, path, body=None):
-        s = _srv()
-        port = s._SRV[0].server_address[1]
-        req = urllib.request.Request(f"http://127.0.0.1:{port}{path}", method="POST" if body is not None else "GET",
-                                     data=json.dumps(body).encode() if body is not None else None,
-                                     headers={"Content-Type": "application/json", "X-Fizgig-Token": s.TOKEN,
-                                              "X-Fizgig-Deck": s._DECK_KEY})
-        try:
-            with urllib.request.urlopen(req, timeout=60) as f:
-                return json.load(f)
-        except urllib.error.HTTPError as e:
-            try:
-                return json.load(e)
-            except Exception:
-                return {"error": f"Fizgig said {e.code}"}
+        return FEED.api(path, body)
 
     def _show_tab(self, tab):
-        """The open Fizgig page switches to this tab (it reads it with the run's state, within a second)."""
-        _srv()._deck_tab.update(tab=tab, at=time.time())
+        FEED.show_tab(tab)
 
     def _go(self, tab):
         self._show_tab(tab)
@@ -512,35 +430,21 @@ class DeckController:
         self._sent.clear()
 
     def _start(self, k):
-        r = self._run()
-        if r.get("state") == "paused":
-            res = self._api("/api/resume", {})
-        elif r.get("running"):
-            return self._message(k, "Already training", R.ACCENT)
-        else:
-            st = _srv().load_state()
-            fam = st.get("family") or ""
-            res = self._api("/api/start", {"family": fam, "values": (st.get("values") or {}).get(fam) or {},
-                                           "image_folder": st.get("image_folder") or ""})
-        if res.get("warnings") or res.get("problems") or res.get("error"):
-            self._show_tab("training")
-            return self._message(k, "Check the screen", R.WARNING, 2.5)
-        self._message(k, "Starting", R.SUCCESS)
+        ok, say = FEED.start()
+        self._message(k, say, R.SUCCESS if ok else (R.ACCENT if say == "Already training" else R.WARNING),
+                      1.6 if ok else 2.5)
 
     def _pause(self, k):
-        res = self._api("/api/pause", {})
-        self._message(k, res.get("error", "Pauses at epoch end")[:30] if res.get("error") else "Pauses at epoch end",
-                      R.DANGER if res.get("error") else R.WARNING, 2.2)
+        ok, say = FEED.pause()
+        self._message(k, say, R.WARNING if ok else R.DANGER, 2.2)
 
     def _stop_run(self, k):
-        res = self._api("/api/stop", {})
-        self._message(k, "Stopped" if res.get("ok") else "Nothing running", R.DANGER if res.get("ok") else R.MUTED)
+        ok, say = FEED.stop()
+        self._message(k, say, R.DANGER if ok else R.MUTED)
 
     def _now(self, k, what):
-        res = self._api("/api/run/now", {"what": what})
-        self._message(k, res.get("error", "")[:30] if res.get("error") else
-                      ("Previews soon" if what == "sample" else "Saving now"), R.DANGER if res.get("error") else R.SUCCESS,
-                      2.0)
+        ok, say = FEED.now(what)
+        self._message(k, say, R.SUCCESS if ok else R.DANGER, 2.0)
 
     def _queue_next(self, k):
         res = self._api("/api/queue/start", {})
@@ -570,10 +474,10 @@ class DeckController:
 
     def _preview_key(self, r, text=""):
         px, pv = self.deck.grid.px, self._newest_preview(r)
-        new = time.time() < self._preview_new_until
+        new = time.time() < FEED.preview_new_until
         if not pv:
             return Key(("pv", None), lambda: R.tile(px, "spark", "No previews", R.SPECIAL, dim=True))
-        return Key(("pv", pv, self._preview[1], new), lambda: R.thumb(px, pv, text or "Hold: big", 0.35 if new else 0),
+        return Key(("pv", pv, FEED.preview[1], new), lambda: R.thumb(px, pv, text or "Hold: big", 0.35 if new else 0),
                    press=lambda: self._go("samples"), wall=pv)
 
     def _gpu_key(self):
@@ -606,7 +510,7 @@ class DeckController:
         keys = {0: Key(("home",), lambda: R.tile(px, "home", "Home", R.MUTED), press=self._home),
                 1: self._status_key(r)}
         loss = p.get("loss") or "–"
-        keys[2] = Key(("loss", loss, len(self._losses)), lambda: R.sparkline(px, "Loss", loss, self._losses))
+        keys[2] = Key(("loss", loss, len(FEED.losses)), lambda: R.sparkline(px, "Loss", loss, FEED.losses))
         keys[3] = Key(("eta", p.get("eta")), lambda: R.stat(px, "Time left", p.get("eta") or "–", "", R.ACCENT))
         sp = (p.get("speed") or "–").replace(" ", "")
         keys[4] = Key(("speed", sp), lambda: R.stat(px, "Speed", sp.replace("s/it", "").replace("s/step", "") or "–",

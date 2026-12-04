@@ -118,6 +118,7 @@ class Driver:
 
 
 DRIVERS = {}
+_scanned = [False]
 
 
 def register(cls):
@@ -127,7 +128,8 @@ def register(cls):
 
 def drivers():
     """Every driver, by key (importing hal/drivers/ on first use: a module there registers itself)."""
-    if not DRIVERS:
+    if not _scanned[0]:                    # once: a driver imported directly earlier doesn't hide the others
+        _scanned[0] = True
         import importlib
         import pkgutil
         from fizgig.hal import drivers as pkg

@@ -1149,6 +1149,7 @@ function renderPrefs() {
   host.append(webPortCard());
   if (!S.pod) host.append(networkCard());
   if (!S.pod) host.append(deckCard());
+  if (!S.pod) host.append(statusScreenCard());
   if (!S.onPod && !pageIsElsewhere()) host.append(fileWindowCard());
   host.append(dataFolderCard());
   host.append(outputFolderCard());
@@ -1952,6 +1953,41 @@ function deckCard() {
       el("div", {class: "field-hint", text: "Tips: hold the bottom-left key (the picture) to see it across the whole deck (while held, the " +
         "bottom row moves it and the top-right two keys zoom); Stop is hold-to-stop, so a tap never ends a run; the deck dims after ten quiet minutes and your first " +
         "press only wakes it."})));
+}
+
+// Preferences > Status screen: a monitor shows the run by itself (hal/panel.py), no page or browser on it
+function statusScreenCard() {
+  const screen = el("select"), layout = el("select");
+  const status = el("div", {class: "field-hint deck-status"});
+  const show = (d) => {
+    screen.replaceChildren(el("option", {value: "", text: "None (off)"}),
+      ...d.screens.map((s) => el("option", {value: s.id, text: s.name})));
+    screen.value = d.screens.some((s) => s.id === d.screen) ? d.screen : "";
+    layout.replaceChildren(el("option", {value: "", text: "Fizgig picks for the screen's shape"}),
+      ...d.layouts.map((l) => el("option", {value: l.key, text: l.name, title: l.for})));
+    layout.value = d.layouts.some((l) => l.key === d.layout) ? d.layout : "";
+    status.textContent = d.unavailable || (d.screen ? d.status : "Off.");
+    status.classList.toggle("deck-on", !!d.screen && /^Showing/.test(d.status || ""));
+  };
+  const load = () => api("/api/hal/screen").then(show).catch(() => {});
+  const save = async () => {
+    await api("/api/hal/screen", {screen: screen.value, layout: layout.value}).catch(() => {});
+    status.textContent = screen.value ? "Opening the screen…" : "Off.";
+    setTimeout(load, 1500); setTimeout(load, 4500);
+  };
+  screen.addEventListener("change", save); layout.addEventListener("change", save);
+  load();
+  return el("div", {class: "section-card"}, el("div", {class: "card-title"}, el("span", {text: "Status screen"})),
+    el("div", {class: "card-desc", text: "A spare monitor shows the run by itself: its progress, loss, time left, the " +
+      "GPU and the newest preview, with Start, Pause, Stop, Sample now and Save now to tap on a touchscreen (or click). " +
+      "Fizgig draws it straight onto the monitor: no browser window to keep open there."}),
+    el("div", {class: "card-content"},
+      el("div", {class: "field-row"}, el("span", {class: "field-label", text: "Screen:"}), screen),
+      el("div", {class: "field-row"}, el("span", {class: "field-label", text: "Layout:"}), layout),
+      el("div", {class: "field-hint", text: "Fizgig covers the whole of that monitor while one is chosen; pick None to " +
+        "have it back. Stop is hold-to-stop, so a tap never ends a run. Your own layouts go in user_data/hal_layouts " +
+        "(docs/HARDWARE_LAYER.md says how)."}),
+      status));
 }
 
 // the web UI's port: saved by the first launch (8081, or the next free port if 8081 was taken)

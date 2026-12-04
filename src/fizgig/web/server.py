@@ -3761,6 +3761,18 @@ class Handler(BaseHTTPRequestHandler):
             return self.json({"enabled": str(p.get("stream_deck") or "") == "1",
                               "brightness": deck.CONTROLLER.brightness(), "status": deck.CONTROLLER.status,
                               "installed": deck_dev.hid_module() is not None})
+        if path == "/api/hal/screen":                # Preferences > Status screen: the monitors, the layouts, how it is
+            from fizgig.hal import device as hal, layouts as hal_layouts
+            from fizgig.hal.panel import PANEL
+            p = load_prefs()
+            drv = hal.drivers().get("screen")
+            why = drv.available() if drv else "Screens aren't supported here"
+            lays = hal_layouts.available(user_file("hal_layouts"))
+            return self.json({"screen": str(p.get("hal_screen") or ""), "layout": str(p.get("hal_screen_layout") or ""),
+                              "status": PANEL.status, "unavailable": why,
+                              "screens": [] if why else [{"id": m["id"], "name": m["name"]} for m in drv.find()],
+                              "layouts": [{"key": k, "name": v.get("name") or k, "for": v.get("for") or ""}
+                                          for k, v in sorted(lays.items())]})
         if path == "/api/deck/studio/wait":          # the open Studio page waits here for the deck's presses
             return self.json({"cmds": deck_studio_wait()})
         if path == "/api/trigger":                   # the training folder's trigger word
@@ -5150,6 +5162,16 @@ class Handler(BaseHTTPRequestHandler):
                     deck.CONTROLLER.deck.brightness(deck.CONTROLLER.brightness())
                 deck.CONTROLLER.start()
                 return self.json({"ok": True})
+            if path == "/api/hal/screen":            # Preferences > Status screen: which monitor (none = off), which layout
+                from fizgig.hal.panel import PANEL
+                ch = {}
+                if "screen" in b:
+                    ch["hal_screen"] = str(b.get("screen") or "")
+                if "layout" in b:
+                    ch["hal_screen_layout"] = str(b.get("layout") or "")
+                update_prefs(ch)
+                PANEL.start()
+                return self.json({"ok": True})
             if path == "/api/deck/studio/state":     # what the open Studio page shows, for the deck to draw
                 _deck_studio.update(state=b if isinstance(b, dict) else {}, at=time.time())
                 return self.json({"ok": True})
@@ -6047,6 +6069,7 @@ def run_server(host, port=None, password=None, password_arg=False, open_browser=
     threading.Thread(target=_poll_stats_loop, daemon=True).start()
     if not on_pod():                                   # Preferences > Stream Deck (idle unless it's switched on)
         __import__("fizgig.web.deck.controller", fromlist=["x"]).CONTROLLER.start()
+        __import__("fizgig.hal.panel", fromlist=["x"]).PANEL.start()      # Preferences > Status screen (idle unless on)
     # the page's first ask is the schema, and its first build imports torch (block maps, the optimizer list): seconds,
     # more on a slow disk. Built now, while the window or browser opens, the page has it sooner (#249)
     def _warm():

@@ -26,6 +26,8 @@ import json
 
 import torch
 
+from fizgig.modules import int8_linear as _i8l
+
 _hadamard_cache = {}
 
 
@@ -76,6 +78,14 @@ def dequantize_int8_convrot(qweight: torch.Tensor, scale: torch.Tensor, conf: di
     group = int(conf.get("convrot_groupsize", 256)) if conf.get("convrot") else 1
     w = qweight.to(torch.float32) * scale.to(torch.float32).reshape(-1, 1)
     return rotate(w, group).to(out_dtype)
+
+
+def dequantize_comfy(qweight: torch.Tensor, scale: torch.Tensor, conf: dict, out_dtype=torch.bfloat16) -> torch.Tensor:
+    """A ComfyUI pre-quantized Linear -> the dense weight: int8 ConvRot (dequantize_int8_convrot) or fp8 with one
+    scale per tensor (`{"format": "float8_e4m3fn"}`, the pruned fp8_scaled builds: weight * weight_scale)."""
+    if str(conf.get("format", "")).startswith("float8"):
+        return (qweight.to(torch.float32) * scale.to(torch.float32)).to(out_dtype)
+    return dequantize_int8_convrot(qweight, scale, conf, out_dtype=out_dtype)
 
 
 def quantize_int8_convrot(w: torch.Tensor, rot: int = 256, stochastic: bool = False,
@@ -218,7 +228,8 @@ class _Int8RotLinearFn(torch.autograd.Function):
         # materialized at all, which is the 308 MB-per-layer transient this Function exists to
         # avoid. Structurally this is also what ComfyUI's int8 kernel does: accumulate, then
         # apply the fp32 scale.
-        y = torch.nn.functional.linear(xr, qdata.to(dt))
+        mm = torch.bfloat16 if dt == torch.float16 else dt      # fp16 (the video decoder) overflows on the code sums
+        y = torch.nn.functional.linear(xr.to(mm), qdata.to(mm))
         y = (y.float() * wscale.reshape(-1).float()).to(dt)
         return y if bias is None else y + bias.to(dt)
 
@@ -290,5 +301,9 @@ class ConvRotInt8Linear(torch.nn.Linear):
         if self.bias is not None and self.bias.requires_grad:
             raise RuntimeError("ConvRotInt8Linear holds a FROZEN base weight; its bias must not "
                                "require grad (the custom backward returns no bias gradient)")
+        # a workbench render with the INT8 linear switch on: the int8 GEMM (modules/int8_linear.py)
+        y = _i8l.linear(x, self.qdata, self.wscale, self.bias, self.rot, self.compute_dtype)
+        if y is not None:
+            return y
         return _Int8RotLinearFn.apply(x, self.qdata, self.wscale, self.bias,
                                       self.rot, self.compute_dtype)

@@ -12,7 +12,7 @@ other (accessories), so one pass gives:
 - "background": the background only, every person left out (a place or scene LoRA).
 
 With several people in a picture, "subject_only" keeps just the one whose face matches the Look Filter's three
-baselines (ArcFace, as the filter scores them): the person outline is split into figures - each pixel goes to the face
+baselines (AdaFace, as the filter scores them): the person outline is split into figures - each pixel goes to the face
 nearest it inside its own connected shape - and the figure around the best-matching face is kept.
 
 Masks are written beside their pictures as photo-masklabel.png (dataset/masks.py), never over an existing one unless
@@ -170,7 +170,10 @@ def make_folder(folder, kind, models_dir, *, overwrite=False, subject=None, dete
     seg = Segmenter(ensure_model(models_dir, log))
     counts = {"made": 0, "kept": 0, "skipped": 0, "no_person": 0}
     pics = pictures(folder)
+    from fizgig.dataset.masks import stop_here
     for i, p in enumerate(pics, 1):
+        if stop_here(i, len(pics), counts):
+            break
         name = os.path.basename(p)
         out = os.path.join(folder, os.path.splitext(name)[0] + MASK_SUFFIX + ".png")
         old = mask_for(p)

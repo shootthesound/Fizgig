@@ -1,7 +1,7 @@
 """The web UI's LoRA Royale (the desktop tab's): render every epoch of a run on one seed, crossfade between them, score
 their likeness to the subject, export the morph, promote the winner. The renders run on the GPU worker
 (fizgig.web.studio royale_render); everything here is CPU work in the server - scanning, picking the epochs, likeness
-(ArcFace), the clips (fizgig.lora_royale.export), copies."""
+(AdaFace), the clips (fizgig.lora_royale.export), copies."""
 
 import os
 import re
@@ -26,13 +26,93 @@ def scan(folder):
     if not cps:
         return {"items": [], "summary": "No .safetensors checkpoints found in this folder.", "run": ""}
     labels = [e for e, _ in cps]
-    summary = (f"{len(cps)} checkpoints found (epochs {labels[0]}–{labels[-1]})." if all(str(x).isdigit() for x in labels)
-               else f"{len(cps)} LoRAs found — compared by filename.")
+    epochs = [x for x in labels if str(x).isdigit()]          # Save now snapshots are labelled, not numbered
+    n_ep = len(epochs)
+    if n_ep == len(labels):
+        summary = f"{len(cps)} checkpoints found (epochs {labels[0]}–{labels[-1]})."
+    elif n_ep:
+        snaps = sum(1 for x in labels if str(x).startswith("step "))
+        lasts = sum(1 for x in labels if x == "last")
+        extra = []
+        if snaps:
+            extra.append(f"{snaps} Save now snapshot{'' if snaps == 1 else 's'}")
+        if lasts:
+            extra.append(f"{lasts} last checkpoint{'' if lasts == 1 else 's'}")
+        # snapshots sit between the epochs they were taken in, so the range is the epochs' own first and last
+        summary = (f"{len(cps)} checkpoints found (epochs {epochs[0]}–{epochs[-1]}, "
+                   f"plus {' and '.join(extra)}).")
+    else:
+        summary = f"{len(cps)} LoRAs found — compared by filename."
     return {"items": [[e, p] for e, p in cps], "summary": summary, "run": run_name_for_folder(folder)}
 
 
-def pick(items, max_renders):
-    """Max renders: that many, evenly spread across the run, the first and last always in (the desktop's rule)."""
+def is_starred(spec):
+    """The Epochs box or Max renders asks for the starred epochs (#401): "starred" (or "favourites")."""
+    return str(spec or "").strip().lower() in ("starred", "favourites", "favorites", "★")
+
+
+def starred_items(folder, items, sample_info):
+    """The checkpoints among items (a scan's [[label, path]]) whose epoch's preview you starred in the Samples gallery
+    (#401), in run order: the checkpoint saved with a starred preview of its run and epoch (web/stars)."""
+    from fizgig.web import stars
+    entries = []
+    for _label, p in items:
+        try:
+            entries.append({"name": os.path.basename(p), "time": os.path.getmtime(p)})
+        except OSError:
+            pass
+    names = stars.starred_checkpoints(folder, entries, sample_info)
+    return [[label, p] for label, p in items if os.path.basename(p) in names]
+
+
+def starred_or_say(folder, items, sample_info):
+    """starred_items, or a plain message when there are none."""
+    got = starred_items(folder, items, sample_info)
+    if not got:
+        from fizgig.web import stars
+        marks = sorted({(i["run"], i.get("epoch")) for i in map(sample_info, stars.read(os.path.join(folder, "sample")))
+                        if i and i.get("run")}, key=lambda m: (m[0], m[1] or 0))
+        if marks:                      # starred, but their checkpoints aren't here (not saved that epoch, or deleted)
+            names = ", ".join(f"{r} epoch {e}" for r, e in marks[:6]) + ("..." if len(marks) > 6 else "")
+            raise ValueError(f"The starred previews ({names}) have no checkpoint left in this folder: that epoch "
+                             "wasn't saved, or its file has gone. Star previews of epochs whose checkpoint is here.")
+        raise ValueError("No starred epochs in this run: star the previews you like in the Samples gallery (the ☆ "
+                         "on each picture), then come back. A star counts when that epoch's checkpoint was saved.")
+    return got
+
+
+def _epoch_box(value, which):
+    text = str(value or "").strip()
+    if not text:
+        return None
+    try:
+        return int(float(text))
+    except ValueError:
+        raise ValueError(f"Epochs: the {which} epoch must be a number (got '{text}').") from None
+
+
+def epoch_range(items, first=None, last=None):
+    """The part of a run from epoch `first` to epoch `last` (#318: render around a good epoch), either empty for that
+    end of the run; the Save now snapshots taken in those epochs come along. A folder of unrelated LoRAs has no
+    epochs, so it is all of it."""
+    lo, hi = _epoch_box(first, "first"), _epoch_box(last, "last")
+    nums = [i for i, (label, _p) in enumerate(items) if str(label).isdigit()]
+    if (lo is None and hi is None) or not nums:
+        return items
+    if lo is not None and hi is not None and lo > hi:
+        lo, hi = hi, lo
+    inside = [i for i in nums if (lo is None or int(items[i][0]) >= lo) and (hi is None or int(items[i][0]) <= hi)]
+    if not inside:
+        raise ValueError(f"Epochs: this run has no epochs from {lo if lo is not None else 'its start'} to "
+                         f"{hi if hi is not None else 'its end'} (it has {items[nums[0]][0]} to {items[nums[-1]][0]}).")
+    before = [i for i in nums if i < inside[0]]
+    return items[(before[-1] + 1 if before else 0):inside[-1] + 1]   # a snapshot sits before the epoch it was taken in
+
+
+def pick(items, max_renders, first=None, last=None):
+    """Max renders: that many, evenly spread across the run (or the part of it from epoch `first` to `last`), the first
+    and last always in (the desktop's rule)."""
+    items = epoch_range(items, first, last)
     if str(max_renders).lower() == "all":
         return items
     n = int(max_renders)
@@ -74,7 +154,7 @@ def _images(rendered):
 
 def score(gen, rendered, refs):
     """Each render's face against up to 3 photos of the subject, the mean of its similarities (Image Prep's look
-    match - with Auto, ArcFace for a person and DINOv2 for a furry / anime face - on the CPU, as the Samples gallery
+    match - with Auto, AdaFace for a person and DINOv2 for a furry / anime face - on the CPU, as the Samples gallery
     scores against its 3 baselines): {label: score or None (no face)}, and the best."""
     from fizgig.lora_royale import likeness
     if not likeness.available():
@@ -147,8 +227,12 @@ def promote(path, label, run, out_dir, name=""):
     """A copy of the chosen epoch's LoRA to drop into ComfyUI (never over a file)."""
     if not path or not os.path.isfile(path):
         raise ValueError("Render epochs first, then slide to the one you want to promote.")
-    name = (name or "").strip() or (f"{run or 'lora'}-epoch{label}-pick.safetensors" if str(label).isdigit()
-                                    else f"{label}-pick.safetensors")
+    # a run's snapshot ("step 4064") or last checkpoint keeps the run's name, as its epochs do; a label that is
+    # already a file's own name (a folder of unrelated LoRAs) is used as it is
+    in_run = str(label).startswith("step ") or str(label) == "last"
+    name = (name or "").strip() or (f"{run or 'lora'}-epoch{label}-pick.safetensors" if str(label).isdigit() else
+                                    f"{run or 'lora'}-{str(label).replace(' ', '')}-pick.safetensors" if in_run else
+                                    f"{label}-pick.safetensors")
     if not name.lower().endswith(".safetensors"):
         name += ".safetensors"
     os.makedirs(out_dir, exist_ok=True)
@@ -170,10 +254,43 @@ def pick_columns(cols, spec):
         if cols[-1] not in picked:
             picked.append(cols[-1])
         return picked or [cols[-1]]
-    wanted = [t.strip() for t in spec.replace(" ", ",").split(",") if t.strip()]
-    picked = [(lbl, p) for lbl, p in cols
-              if any(str(lbl) == w or (str(lbl).isdigit() and w.isdigit() and int(lbl) == int(w)) for w in wanted)]
-    return picked or cols
+    wanted = listed_epochs(spec)
+    return [(lbl, p) for lbl, p in cols
+            if any(str(lbl) == w or (str(lbl).isdigit() and w.isdigit() and int(lbl) == int(w)) for w in wanted)]
+
+
+def listed_epochs(spec):
+    """The Epochs box as a list ("5,11,22,38" or "5 11 22"), or [] when it's blank or an "every N"."""
+    spec = (spec or "").strip().lower()
+    if not spec or re.fullmatch(r"(?:every\s*|/)(\d+)", spec):
+        return []
+    return [t.strip() for t in spec.replace(" ", ",").split(",") if t.strip()]
+
+
+def sheet_columns(rendered, run_items, spec):
+    """The comparison sheet's columns in Every epoch mode (#401). Epochs listed in the box come from the training
+    folder's own checkpoints (run_items), so "5,11,22,38" works without rendering those epochs at the top first; an
+    epoch the run doesn't have is named, never silently replaced by every column. Blank or "every N" picks from the
+    epochs rendered at the top, else from the whole run."""
+    wanted = listed_epochs(spec)
+    if wanted:
+        base = run_items or rendered
+        if not base:
+            raise ValueError("Pick the training folder at the top of this tab: the sheet takes the epochs you list "
+                             "from its checkpoints.")
+        cols = pick_columns(base, spec)
+        found = {str(int(lbl)) if str(lbl).isdigit() else str(lbl) for lbl, _p in cols}
+        missing = [w for w in wanted if (str(int(w)) if w.isdigit() else w) not in found]
+        if missing:
+            nums = [str(lbl) for lbl, _p in base if str(lbl).isdigit()]
+            have = f" (it has epochs {nums[0]}-{nums[-1]})" if nums else ""
+            raise ValueError(f"Epochs: this run has no {', '.join(missing)}{have}.")
+        return cols
+    base = rendered or run_items
+    if not base:
+        raise ValueError('"Every epoch" needs a training run: pick the training folder at the top of this tab (or '
+                         'use "Without / with LoRA", which needs no epochs).')
+    return pick_columns(base, spec) or base
 
 
 def save_travel(frames, out_dir, run, prefix, fmt="MP4", speed="Normal", pingpong=True, brand=True, badge=True,

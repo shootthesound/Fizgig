@@ -31,6 +31,17 @@ from fizgig.dataset.image_dataset import dtype_to_str, source_stamp  # noqa: E40
 from fizgig.families.registry import get  # noqa: E402
 
 logger = logging.getLogger(__name__)
+
+
+def release_between_pictures():
+    """On AMD (ROCm) hand the allocator's cache back after each picture's encode (#389). Each picture is encoded at its
+    own bucket shape, and AMD's convolutions take large work buffers sized to the shape, so the cache keeps a new set
+    per shape and grows through a recache: measured with cuDNN off (the nearest NVIDIA stand-in), the FLUX.2 VAE at
+    0.75 MP over 22 bucket shapes reserved 11.4 GB and still growing, against 8.2 GB at most when emptied after each
+    picture. Windows then spills it to shared memory until the PC stalls. The latents are unchanged; NVIDIA keeps its
+    cache as before."""
+    if getattr(torch.version, "hip", None) and torch.cuda.is_available():
+        torch.cuda.empty_cache()
 logging.basicConfig(level=logging.INFO)
 FORMAT_VERSION = "1.0.0"
 
@@ -73,8 +84,9 @@ def save_cond(desc, item, cond, refs=""):
     md = {"architecture": desc.arch_id, "caption1": item.caption, "format_version": FORMAT_VERSION}
     if refs:
         md["reference_sizes"] = refs
-    save_file({f"cond__{k}": _clean(v, k, item.item_key) for k, v in cond.items()},
-              item.text_encoder_output_cache_path, metadata=md)
+    from fizgig.dataset import compact_text      # Krea 2: only the real tokens on disk (the padding is never read)
+    compact_text.save({f"cond__{k}": _clean(v, k, item.item_key) for k, v in cond.items()},
+                      item.text_encoder_output_cache_path, md, getattr(desc, "text_cache_trim", False))
 
 
 def save_cond_file(desc, path, caption, cond, key=""):
@@ -82,7 +94,9 @@ def save_cond_file(desc, path, caption, cond, key=""):
     item's own cache)."""
     os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
     md = {"architecture": desc.arch_id, "caption1": caption, "format_version": FORMAT_VERSION}
-    save_file({f"cond__{k}": _clean(v, k, key) for k, v in cond.items()}, path, metadata=md)
+    from fizgig.dataset import compact_text
+    compact_text.save({f"cond__{k}": _clean(v, k, key) for k, v in cond.items()}, path, md,
+                      getattr(desc, "text_cache_trim", False))
 
 
 def cond_file_matches(path, caption):
@@ -108,6 +122,22 @@ def _has_controls(path):
             return any(k.startswith("latent_control_") for k in f.keys())
     except Exception:
         return False
+
+
+def drop_stale_caption_lines(datasets, paths, keep_cache=False):
+    """Several captions per picture: remove the extra lines' text caches (`_tealt<k>`) this pass didn't write - a
+    caption that lost lines, or the tick turned off. They sit outside post_process's `*_te.safetensors` glob."""
+    import glob as _glob
+    import re as _re
+    for i, ds in enumerate(datasets):
+        d = getattr(ds, "cache_directory", None)
+        if not d or not os.path.isdir(d):
+            continue
+        line = _re.compile(rf".+_{_re.escape(ds.architecture)}_tealt\d+\.safetensors")   # never a latent named *_tealt*
+        for f in _glob.glob(os.path.join(_glob.escape(d), f"*_{ds.architecture}_tealt*.safetensors")):
+            if line.fullmatch(os.path.basename(f)) and os.path.normpath(f) not in paths[i] and not keep_cache:
+                os.remove(f)
+                logger.info(f"Removed a caption line's stale text cache: {f}")
 
 
 def _encode_text_with_references(args, datasets, driver, te, desc):
@@ -190,6 +220,7 @@ def main():
                 logger.info(f"latent cache: {it.item_key} -> {tuple(z.shape)}"
                             + (f" + {len(ctrl)} before-image(s)" if ctrl else ""))
                 save_latents(desc, it, z, ctrl)
+            release_between_pictures()
         encode_datasets(datasets, encode, args)
     else:
         from fizgig.scripts.cache_text import post_process, prepare_cache_files_and_paths, process_batches
@@ -209,6 +240,7 @@ def main():
         process_batches(args, datasets, files, paths, encode)
         driver.unload_text_encoder(te)
         post_process(datasets, files, paths, args.keep_cache)
+        drop_stale_caption_lines(datasets, paths, args.keep_cache)
 
 
 if __name__ == "__main__":

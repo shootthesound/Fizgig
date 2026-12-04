@@ -8,10 +8,6 @@ source venv/bin/activate
 
 export MIOPEN_FIND_MODE=2
 export FLASH_ATTENTION_TRITON_AMD_ENABLE=TRUE
-# Allocator: upstream GUI honours FIZGIG_NO_EXPANDABLE=1 (A/B opt-out, fizgig.py).
-export FIZGIG_NO_EXPANDABLE=1
-export PYTORCH_ALLOC_CONF=max_split_size_mb:512,garbage_collection_threshold:0.8
-export PYTORCH_CUDA_ALLOC_CONF=max_split_size_mb:512,garbage_collection_threshold:0.8
 export FIZGIG_GPU_BACKEND=rocm
 # Cache fast-exit: src/fizgig/rocm/cache_exit.py (Linux ROCm only). Opt out: FIZGIG_ROCM_NO_FAST_EXIT=1
 
@@ -64,6 +60,23 @@ IS_LEGACY_GPU=0
 case "${GPU_ARCH}" in
     gfx101*|gfx103*) IS_LEGACY_GPU=1 ;;
 esac
+[[ -n "$GPU_ARCH" ]] && export FIZGIG_AMD_GFX="$GPU_ARCH"     # Fizgig decides the same (src/fizgig/utils/rocm_alloc.py)
+
+# Allocator: expandable segments (under ROCm's own name too: it doesn't read PYTORCH_CUDA_ALLOC_CONF) on AMD's
+# datacenter cards only. A 16 GB-capped MI350X's Krea 2 LoKR run at 0.5 MP ran out with 1.8 GB held in unusable pieces
+# without them (#341). On consumer Radeon cards (RDNA2/3/4) they corrupt memory silently on current ROCm: zeroed
+# tensors, NaN weights, garbage pictures (#363). An unknown card gets none. FIZGIG_NO_EXPANDABLE=1 opts out everywhere.
+if [[ "${FIZGIG_NO_EXPANDABLE:-}" != "1" ]]; then
+    case "${GPU_ARCH}" in
+        gfx908|gfx90a|gfx94*|gfx95*)
+            export PYTORCH_ALLOC_CONF=expandable_segments:True
+            export PYTORCH_HIP_ALLOC_CONF=expandable_segments:True
+            export PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True
+            echo "[AMD-ROCm] Expandable memory segments: on (datacenter card)" ;;
+        *)
+            echo "[AMD-ROCm] Expandable memory segments: off (consumer or unknown card)" ;;
+    esac
+fi
 
 if [[ "$IS_LEGACY_GPU" -eq 1 ]]; then
     echo "[AMD-ROCm] Legacy GPU ${GPU_ARCH} - RDNA1/2 SDP overrides (no aotriton experimental)"
@@ -84,12 +97,17 @@ else
     export TORCH_ROCM_AOTRITON_ENABLE_EXPERIMENTAL=1
 fi
 
-# MIOpen / rocBLAS tensile DBs under _rocm_sdk_devel; skip on gfx1100
+# Locate the packaged MIOpen and rocBLAS databases. Skip gfx1100
 # where those trees are often missing.
 if [[ "${GPU_ARCH}" != "gfx1100" ]]; then
+    for _db in venv/lib/python*/site-packages/_rocm_sdk_{libraries,devel}/share/miopen/db; do
+        if [[ -d "$_db" ]]; then
+            export MIOPEN_SYSTEM_DB_PATH="$(cd "$_db" && pwd)"
+            break
+        fi
+    done
     for _devel in venv/lib/python*/site-packages/_rocm_sdk_devel/bin; do
         if [[ -d "$_devel" ]]; then
-            export MIOPEN_SYSTEM_DB_PATH="$(cd "$_devel" && pwd)"
             if [[ -d "$_devel/rocblas" ]]; then
                 export ROCBLAS_TENSILE_DB_PATH="$(cd "$_devel/rocblas" && pwd)"
             fi

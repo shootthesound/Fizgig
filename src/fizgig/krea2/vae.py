@@ -908,7 +908,9 @@ class AutoencoderKLQwenImage(nn.Module):  # ModelMixin, ConfigMixin, FromOrigina
         for i in range(iter_):
             self._enc_conv_idx = [0]
             if i == 0:
-                out = self.encoder(x[:, :, :1, :, :], feat_cache=self._enc_feat_map, feat_idx=self._enc_conv_idx)
+                # A still image has no next frame to reuse these full-resolution features (ComfyUI does the same).
+                out = self.encoder(x[:, :, :1, :, :], feat_cache=self._enc_feat_map if num_frame > 1 else None,
+                                   feat_idx=self._enc_conv_idx)
             else:
                 out_ = self.encoder(
                     x[:, :, 1 + 4 * (i - 1) : 1 + 4 * i, :, :],
@@ -960,7 +962,8 @@ class AutoencoderKLQwenImage(nn.Module):  # ModelMixin, ConfigMixin, FromOrigina
         for i in range(num_frame):
             self._conv_idx = [0]
             if i == 0:
-                out = self.decoder(x[:, :, i : i + 1, :, :], feat_cache=self._feat_map, feat_idx=self._conv_idx)
+                out = self.decoder(x[:, :, i : i + 1, :, :], feat_cache=self._feat_map if num_frame > 1 else None,
+                                   feat_idx=self._conv_idx)
             else:
                 out_ = self.decoder(x[:, :, i : i + 1, :, :], feat_cache=self._feat_map, feat_idx=self._conv_idx)
                 out = torch.cat([out, out_], 2)
@@ -1004,8 +1007,31 @@ class AutoencoderKLQwenImage(nn.Module):  # ModelMixin, ConfigMixin, FromOrigina
         latents_mean = torch.tensor(self.latents_mean).view(1, self.z_dim, 1, 1, 1).to(latents.device, latents.dtype)
         latents_std = 1.0 / torch.tensor(self.latents_std).view(1, self.z_dim, 1, 1, 1).to(latents.device, latents.dtype)
         latents = latents / latents_std + latents_mean
-        image = self.decode(latents, return_dict=False)[0][:, :, 0]  # -1 to 1
+        from fizgig.modules.wide_attention import ROCM
+        if ROCM and not self.use_tiling:
+            image = self._rocm_tiled_decode(latents)
+        else:
+            image = self.decode(latents, return_dict=False)[0]
+        image = image[:, :, 0]  # -1 to 1
         return (image * 0.5 + 0.5).clamp(0.0, 1.0)  # Convert to [0, 1] range
+
+    ROCM_TILE = (512, 384)  # sample tile and stride for decoding on AMD (#404)
+
+    def _rocm_tiled_decode(self, latents):
+        """On AMD the decoder's convolutions run with a large workspace: a whole 1024x1536 decode reserved 29.8 GB on a
+        16 GB card, which Windows spills to shared memory until the PC stalls (#404; cuDNN off on NVIDIA, its nearest
+        stand-in, measures 24.4 GB, and 4.9 GB with cuDNN). 512 px tiles blended over 128 px keep it near 4 GB, and the
+        picture differs from a whole decode by 0.3 of 255 on average with no seams. NVIDIA decodes whole, as before."""
+        saved = (self.tile_sample_min_height, self.tile_sample_min_width,
+                 self.tile_sample_stride_height, self.tile_sample_stride_width)
+        tile, stride = self.ROCM_TILE
+        self.enable_tiling(tile, tile, stride, stride)
+        try:
+            return self.decode(latents, return_dict=False)[0]
+        finally:
+            self.disable_tiling()
+            (self.tile_sample_min_height, self.tile_sample_min_width,
+             self.tile_sample_stride_height, self.tile_sample_stride_width) = saved
 
     def encode_pixels_to_latents(self, pixels: torch.Tensor) -> torch.Tensor:
         """
@@ -1093,7 +1119,8 @@ class AutoencoderKLQwenImage(nn.Module):  # ModelMixin, ConfigMixin, FromOrigina
                             i : i + self.tile_sample_min_height,
                             j : j + self.tile_sample_min_width,
                         ]
-                    tile = self.encoder(tile, feat_cache=self._enc_feat_map, feat_idx=self._enc_conv_idx)
+                    tile = self.encoder(tile, feat_cache=self._enc_feat_map if num_frames > 1 else None,
+                                        feat_idx=self._enc_conv_idx)
                     tile = self.quant_conv(tile)
                     time.append(tile)
                 row.append(torch.cat(time, dim=2))
@@ -1154,7 +1181,8 @@ class AutoencoderKLQwenImage(nn.Module):  # ModelMixin, ConfigMixin, FromOrigina
                     self._conv_idx = [0]
                     tile = z[:, :, k : k + 1, i : i + tile_latent_min_height, j : j + tile_latent_min_width]
                     tile = self.post_quant_conv(tile)
-                    decoded = self.decoder(tile, feat_cache=self._feat_map, feat_idx=self._conv_idx)
+                    decoded = self.decoder(tile, feat_cache=self._feat_map if num_frames > 1 else None,
+                                           feat_idx=self._conv_idx)
                     time.append(decoded)
                 row.append(torch.cat(time, dim=2))
             rows.append(row)

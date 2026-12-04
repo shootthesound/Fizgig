@@ -1,14 +1,14 @@
 """The web UI's Captions tab: the desktop Captions tab's tools, run on the machine training.
 
-AI captions use the desktop's own worker (fizgig.scripts.batch_caption --serve): one process that keeps its model
+AI captions use the captioners in fizgig/captioners/ (each a description + a small class, in Fizgig's language), run
+by the worker (fizgig.scripts.batch_caption --serve): one process that keeps its model
 loaded between batches, so a single re-caption is quick, until Unload, a model change, or a run needs the GPU (it
 quits before any run starts, on either side). Static captions, song captions and Find & Replace are file operations
 here. Bilingual translation runs fizgig.scripts.translate_captions. One job at a time; status() is what the page
 polls.
 
-Model names, Florence pins and the Qwen3-VL task menu match the desktop app (lora_trainer_gui.py FLORENCE_*,
-fizgig.krea2.caption_text.CAPTION_TASKS); the edited Qwen instructions are the same Preferences entry
-(caption_qwen_instructions), so an edit in either app is used by both.
+The instruction task menu is fizgig.krea2.caption_text.CAPTION_TASKS, for any captioner that follows an instruction;
+edits are kept in Preferences (caption_qwen_instructions), which auto-recaption reads too.
 """
 import glob
 import json
@@ -38,16 +38,9 @@ def read_text(path) -> str:
         return raw.decode("cp1252", errors="replace")
 
 
-FLORENCE_DEFAULT_MODEL = "MiaoshouAI/Florence-2-base-PromptGen"
-FLORENCE_MODELS = [FLORENCE_DEFAULT_MODEL, "microsoft/Florence-2-base", "microsoft/Florence-2-large"]
-FLORENCE_REVISIONS = {
-    "MiaoshouAI/Florence-2-base-PromptGen": "da7ac9f3deac56a928e2fd4d94d8bb985d231299",
-    "microsoft/Florence-2-base": "5ca5edf5bd017b9919c05d08aebef5e4c7ac3bac",
-    "microsoft/Florence-2-large": "21a599d414c4d928c9032694c424fb94458e3594",
-}
-FLORENCE_CODE_REVISIONS = {"MiaoshouAI/Florence-2-base-PromptGen": "f6c1a25888ffc1d945ee8a1a77ac833c7303d46e"}
-FLORENCE_TASKS = ["<CAPTION>", "<DETAILED_CAPTION>", "<MORE_DETAILED_CAPTION>"]
-QWEN_MODEL = "Qwen3-VL (Krea 2 text encoder, or the secondary captioning model)"
+from fizgig import captioners as _captioners  # noqa: E402  (descriptions only: no torch, no model code)
+
+QWEN_KEY = "qwen3vl"          # the captioner whose file is Preferences' "captioner" (captioner_for)
 # the secondary captioning model (#270): Preferences' optional row. Set, it captions everything (the Captions tab and
 # auto-recaption); empty, the Krea 2 text encoder (Qwen3-VL-4B) does. Comfy-Org's Qwen3-VL-8B builds the loader reads
 SECONDARY_PREF = "captioner_secondary"
@@ -55,10 +48,94 @@ SECONDARY_LINKS = (("fp8 (10.6 GB, about 10.5 GB of VRAM)", "Comfy-Org/Qwen3-VL"
                    ("bf16 (17.5 GB, about 17 GB of VRAM)", "Comfy-Org/Qwen3-VL", "text_encoders/qwen3vl_8b_bf16.safetensors"))
 
 
+# ---- Preferences' Other captioning models: each one's download, from the registry ---------------------------
+_dl = {}                      # key -> {"state": "downloading" / "failed", "error"}
+_dl_lock = threading.Lock()
+
+
+def _repo_dir(repo):
+    from huggingface_hub.constants import HF_HUB_CACHE
+    return os.path.join(HF_HUB_CACHE, "models--" + repo.replace("/", "--"))
+
+
+def _downloaded(desc) -> bool:
+    """Its pinned snapshot is in the Hugging Face cache with its weights (a first use's download counts too)."""
+    try:
+        from huggingface_hub import snapshot_download
+        snap = snapshot_download(desc.files.repo, revision=desc.files.revision, local_files_only=True)
+    except Exception:
+        return False
+    return any(n.endswith((".safetensors", ".bin")) for n in os.listdir(snap)) if os.path.isdir(snap) else False
+
+
+def _cached_gb(repo) -> float:
+    """What of the repo is on disk so far (finished and partial files), for a download's progress."""
+    total = 0
+    for root, _dirs, names in os.walk(os.path.join(_repo_dir(repo), "blobs")):
+        for n in names:
+            try:
+                total += os.path.getsize(os.path.join(root, n))
+            except OSError:
+                pass
+    return total / 2 ** 30
+
+
+def other_captioners():
+    """[{key, label, blurb, size_gb, downloaded, state, done_gb, error}] for every captioner that downloads itself."""
+    out = []
+    for d in _captioners.CAPTIONERS:
+        if not isinstance(d.files, _captioners.HFRepo):
+            continue
+        with _dl_lock:
+            job = dict(_dl.get(d.key) or {})
+        busy = job.get("state") == "downloading"
+        out.append({"key": d.key, "label": d.label, "blurb": d.blurb, "size_gb": d.size_gb,
+                    "downloaded": False if busy else _downloaded(d), "state": job.get("state", ""),
+                    "done_gb": round(_cached_gb(d.files.repo), 2) if busy else 0.0, "error": job.get("error", "")})
+    return out
+
+
+def download_captioner(key, prefs=None):
+    """Fetch one captioner now (its first use would otherwise), in the background: the worker's --fetch, which runs
+    the captioner's own fetch() - its pinned files, and whatever else its first use caches - in its own process."""
+    d = _captioners.get(key)
+    if d is None or not isinstance(d.files, _captioners.HFRepo):
+        raise ValueError("Unknown captioning model.")
+    with _dl_lock:
+        if (_dl.get(key) or {}).get("state") == "downloading":
+            return {"ok": True}
+        _dl[key] = {"state": "downloading"}
+
+    def run():
+        try:
+            proc = _popen([sys.executable, "-m", "fizgig.scripts.batch_caption", "--fetch", d.key], prefs or {})
+            last = ""
+            for line in proc.stdout:
+                if line.strip():
+                    last = line.strip()
+            proc.wait()
+            if proc.returncode or last != "DONE":
+                raise RuntimeError(last[len("FAIL: "):] if last.startswith("FAIL: ") else last or "it stopped")
+            with _dl_lock:
+                _dl.pop(key, None)
+            _log(f"Downloaded {d.label}")
+        except Exception as e:
+            with _dl_lock:
+                _dl[key] = {"state": "failed", "error": str(e)[:300]}
+    threading.Thread(target=run, daemon=True).start()
+    return {"ok": True}
+
+
 def captioner_problem(path) -> str:
     """Why a file can't be the captioner, from its safetensors header alone ("" = it can): a Qwen3-VL 4B or 8B in a
-    build the loader reads (bf16 or fp8 scaled). ComfyUI's int8 ConvRot / w4a8 builds (int8 / uint8 weights) don't load."""
+    build the loader reads (bf16 or fp8 scaled). ComfyUI's int8 ConvRot / w4a8 builds (int8 / uint8 weights) don't load.
+    Only a .safetensors file is opened at all: a Q4_K_M GGUF quant set as the secondary captioner made /api/prefs take
+    15 s at every page load, because its first eight bytes are its magic and version and read as a header length of
+    14,064,895,815 - the read then slurped 14.06 GB of weights (6.76 s) before the parse died on them (6.61 s more),
+    on a 19.8 GB file. Naming is the rule: a .safetensors file that isn't one is met by the header check below."""
     import struct
+    if not str(path).lower().endswith(".safetensors"):
+        return "it isn't a safetensors file"
     try:
         with open(path, "rb") as f:
             n = struct.unpack("<Q", f.read(8))[0]
@@ -76,7 +153,7 @@ def captioner_problem(path) -> str:
 
 
 CUSTOM_TASK = "Custom…"
-IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".gif", ".bmp", ".webp", ".tiff", ".tif"}
+IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".bmp", ".webp", ".avif"}   # the picture formats training reads, and no others
 
 
 def caption_ext(ext) -> str:
@@ -101,6 +178,7 @@ def _log(line):
 def status():
     with _lock:
         out = {k: _st[k] for k in ("state", "job", "done", "total", "ok", "fail", "model")}
+        out["phase"] = _st.get("phase") or "loading"      # while state is "loading": "downloading" or "loading"
         out["log"] = _st["log"][-200:]
         out["loaded"] = _st["proc"] is not None and _st["proc"].poll() is None
     return out
@@ -126,10 +204,16 @@ def _overrides(prefs):
     return out
 
 
+def _offered(captioner):
+    """The registry's captioners the Captions tab can use now: one whose file Preferences holds needs it set."""
+    return [d for d in _captioners.CAPTIONERS
+            if not (isinstance(d.files, _captioners.PrefFile) and d.files.pref == "captioner" and not captioner)]
+
+
 def options(prefs, captioner, secondary=""):
-    """Models (Qwen3-VL first when its file is set), each model's tasks, and each Qwen task's instruction (the edited
-    one if there is one), its shipped text and its suggested length. secondary: the secondary captioning model's file
-    when it is the one captioning."""
+    """The captioners (label, kind, tasks, whether each follows an instruction), the default (Qwen3-VL when its file is
+    set), and each instruction task's text (the edited one if there is one), its shipped text and its suggested
+    length. secondary: the secondary captioning model's file when it is the one captioning."""
     tasks, default = _tasks()
     ovr = _overrides(prefs)
     qwen = []
@@ -139,10 +223,19 @@ def options(prefs, captioner, secondary=""):
     custom_builtin = tasks[default][1]
     qwen.append({"key": "custom", "label": CUSTOM_TASK, "tokens": tasks[default][2], "builtin": custom_builtin,
                  "instruction": str(ovr.get("custom") or "").strip() or custom_builtin, "edited": bool(ovr.get("custom"))})
-    models = FLORENCE_MODELS + ([QWEN_MODEL] if captioner else [])          # the desktop's order
-    return {"models": models, "default_model": QWEN_MODEL if captioner else models[0], "qwen_model": QWEN_MODEL,
-            "qwen_tasks": qwen,
-            "default_qwen_task": tasks[default][0], "florence_tasks": FLORENCE_TASKS,
+    offered = _offered(captioner)
+    qwen_label = _captioners.get(QWEN_KEY).label
+    return {"models": [d.label for d in offered],
+            "captioners": [{"label": d.label, "key": d.key, "kind": d.kind, "instruction": d.instruction,
+                            "frames": d.frames,
+                            "tasks": list(d.tasks), "default_task": d.default_task, "hint": d.hint,
+                            "size_gb": d.size_gb, "licence": d.licence,
+                            "prompt_types": [list(t) for t in d.prompt_types], "prompt_lengths": list(d.prompt_lengths),
+                            "default_length": d.default_length,
+                            "prompt_extras": [{"label": l, "text": t, "on": on} for l, t, on in d.prompt_extras]}
+                           for d in offered],
+            "default_model": qwen_label if captioner else offered[0].label,
+            "instruction_tasks": qwen, "default_instruction_task": tasks[default][0],
             "qwen_available": bool(captioner), "secondary": os.path.basename(secondary) if secondary else ""}
 
 
@@ -259,10 +352,11 @@ def find_replace(folder, find, replace, apply, ext=".txt"):
     return {"changes": changes, "applied": bool(apply)}
 
 
-def add_text(folder, start, end, trigger, apply, ext=".txt"):
+def add_text(folder, start, end, trigger, apply, ext=".txt", each_line=False):
     """Text added to the start and/or end of every .txt caption (not songs' lyrics): the changes, and (apply)
     written. The start goes after the trigger word when a caption opens with it, so captions stay trigger-first; a
-    caption that already has the text is left as it is."""
+    caption that already has the text is left as it is. each_line: a file of several captions (one a line) has each
+    line done on its own."""
     start, end, trigger = (str(x or "").strip().strip(",").strip() for x in (start, end, trigger))
     if not (start or end):
         raise ValueError("Type what to add to the start or the end first.")
@@ -275,14 +369,18 @@ def add_text(folder, start, end, trigger, apply, ext=".txt"):
             old = read_text(fp)
         except OSError:
             continue
-        new = old.strip()
-        if start and not has(new, start):
-            m = re.match(r"\s*" + re.escape(trigger) + r"(?!\w)\s*,?\s*", new, re.IGNORECASE) if trigger else None
-            new = (new[:m.end()].rstrip(" ,") + ", " + start + (", " + new[m.end():] if new[m.end():] else "")
-                   if m else start + (", " + new if new else ""))
-        if end and not has(new, end):
-            new = (new.rstrip(" .,") + ", " if new else "") + end
-        if new == old.strip():
+        def one(new):
+            if start and not has(new, start):
+                m = re.match(r"\s*" + re.escape(trigger) + r"(?!\w)\s*,?\s*", new, re.IGNORECASE) if trigger else None
+                new = (new[:m.end()].rstrip(" ,") + ", " + start + (", " + new[m.end():] if new[m.end():] else "")
+                       if m else start + (", " + new if new else ""))
+            if end and not has(new, end):
+                new = (new.rstrip(" .,") + ", " if new else "") + end
+            return new
+        lines = [ln.strip() for ln in old.splitlines() if ln.strip()]
+        multi = each_line and len(lines) > 1
+        new = "\n".join(one(ln) for ln in lines) if multi else one(old.strip())
+        if new == ("\n".join(lines) if multi else old.strip()):
             continue
         changes.append({"name": _caption_name(folder, fp), "old": old[:300], "new": new[:300]})
         if apply:
@@ -296,17 +394,19 @@ def add_text(folder, start, end, trigger, apply, ext=".txt"):
 
 
 # ---- the AI worker -------------------------------------------------------------------------------------------
-def _worker_config(model, captioner, clips):
-    cfg = {"backend": "qwen" if model == QWEN_MODEL else "florence", "include_video": bool(clips)}
-    if cfg["backend"] == "qwen":
-        cfg["text_encoder"] = captioner
-    else:
-        cfg["florence_model"] = model
-        if FLORENCE_REVISIONS.get(model):
-            cfg["florence_revision"] = FLORENCE_REVISIONS[model]
-        if FLORENCE_CODE_REVISIONS.get(model):
-            cfg["florence_code_revision"] = FLORENCE_CODE_REVISIONS[model]
-    return cfg
+def need_gb(model) -> float:
+    """What a captioner needs on the card (its description), for the check beside a running run."""
+    d = _captioners.get(model)
+    return d.vram_gb if d else 8.0
+
+
+def _files(desc, captioner):
+    """The worker's files for a captioner whose file Preferences holds; one that downloads itself needs none here."""
+    return {"path": captioner} if isinstance(desc.files, _captioners.PrefFile) else {}
+
+
+def _worker_config(desc, captioner, clips):
+    return {"captioner": desc.key, "files": _files(desc, captioner), "include_video": bool(clips)}
 
 
 def _crop_images(images, overwrite, ext):
@@ -339,6 +439,23 @@ def _mirror_crops(roots, ext):
     return n
 
 
+_on_end = [None]          # a queued caption job's callback: fn("finished" | "stopped" | "failed"), called once
+
+
+def when_done(fn):
+    """Call fn once with how the caption job just started ends (the queue moves on after it)."""
+    _on_end[0] = fn
+
+
+def _ended(result):
+    fn, _on_end[0] = _on_end[0], None
+    if fn is not None:
+        try:
+            fn(result)
+        except Exception:
+            pass
+
+
 def _reader(proc):
     for line in proc.stdout:
         line = line.rstrip()
@@ -350,6 +467,10 @@ def _reader(proc):
                 if _st["state"] == "loading":
                     _st["state"] = "running" if _st["job"] else "loaded"     # a queued job goes straight on
                 continue
+            if line.startswith("INFO: Downloading "):     # loading in two steps the first time (#366)
+                _st["phase"] = "downloading"
+            elif line.startswith("INFO: Loading "):
+                _st["phase"] = "loading"
             m = re.match(r"PROGRESS: (\d+) (\d+)", line)
             if m:
                 _st["done"], _st["total"] = int(m.group(1)), int(m.group(2))
@@ -367,11 +488,16 @@ def _reader(proc):
         _log(line)
         if roots:                                 # detail crops: the new captions over their other sizes
             _mirror_crops(roots, ext)
+        if line in ("DONE", "STOPPED"):
+            _ended("finished" if line == "DONE" else "stopped")
     with _lock:
+        died = _st["proc"] is proc and bool(_st["job"])
         if _st["proc"] is proc:
             _st.update(proc=None, key=None, state="idle", job="", model="")
             if _st["ready"] is not None:
                 _st["ready"].set()                # a worker that died loading wakes its waiter
+    if died:                                      # the worker died part way through a job
+        _ended("failed")
 
 
 def _env(prefs):
@@ -390,27 +516,35 @@ def _popen(cmd, prefs, stdin=False):
 
 
 def ai_captions(prefs, captioner, folder, model, task_label, instruction, max_tokens, trigger, overwrite, clips,
-                only=None, photos=True, ext=".txt"):
-    """Caption the folder's pictures (and clips) with Florence-2 or Qwen3-VL, or just `only` (a re-caption). The
-    worker loads once and stays loaded for the next batch."""
+                only=None, photos=True, ext=".txt", threshold=0.35, leave_out="", underscores=False, add_line=False,
+                first_line=False, clip_frames=1):
+    """Caption the folder's pictures (and clips) with a captioner from the registry (`model` is its label or key), or
+    just `only` (a re-caption). The worker loads once and stays loaded for the next batch. A tagger keeps the tags
+    scoring `threshold` or more, minus `leave_out` (comma-separated), underscores as spaces unless `underscores`.
+    add_line: every file, each keeping its caption and getting the new one on a line of its own (Several captions per
+    picture, #300). first_line: a re-caption of a file with several lines writes its first line and keeps the rest."""
     if _busy():
         raise ValueError("A captioning job is already running. Stop it first.")
-    if model == QWEN_MODEL and not captioner:
+    desc = _captioners.get(model)
+    if desc is None:
+        raise ValueError(f"Unknown caption model: {model}")
+    if isinstance(desc.files, _captioners.PrefFile) and not captioner:
         raise ValueError("Qwen3-VL needs the Krea 2 text encoder set in Preferences.")
+    model = desc.label
     images = [p for p in (only or [p for f in with_crops(folder) for p in media_files(f, clips, photos)])
               if os.path.isfile(p)]
     if not images and not only:
         raise ValueError("Nothing here for the AI to caption: this model trains on recordings. Use Static Caption All "
                          "or Caption every song." if not photos and not clips else
                          "No pictures or clips in the training folder.")
-    if not only and not overwrite:
+    if not only and not overwrite and not add_line:
         images = [p for p in images if not os.path.exists(os.path.splitext(p)[0] + ext)]
-    images, roots = _crop_images(images, overwrite or bool(only), ext)    # detail crops: at their largest size
+    images, roots = _crop_images(images, overwrite or add_line or bool(only), ext)    # detail crops: at their largest size
     if not images:
         raise ValueError("Every file already has a caption. Tick Overwrite to caption them again."
                          if not only else "That file isn't there any more.")
     os.makedirs(JOB_DIR, exist_ok=True)
-    key = (model, captioner if model == QWEN_MODEL else "", bool(clips))
+    key = (desc.key, json.dumps(_files(desc, captioner)), bool(clips))
     with _lock:
         alive = _st["proc"] is not None and _st["proc"].poll() is None
         same = alive and _st["key"] == key
@@ -421,11 +555,11 @@ def ai_captions(prefs, captioner, folder, model, task_label, instruction, max_to
     if not alive:
         cfg_path = os.path.join(JOB_DIR, "worker_config.json")
         with open(cfg_path, "w", encoding="utf-8") as f:
-            json.dump(_worker_config(model, captioner, clips), f)
+            json.dump(_worker_config(desc, captioner, clips), f)
         proc = _popen([sys.executable, "-m", "fizgig.scripts.batch_caption", "--serve", "--config", cfg_path], prefs,
                       stdin=True)
         with _lock:
-            _st.update(proc=proc, key=key, state="loading", model=model, ready=threading.Event())
+            _st.update(proc=proc, key=key, state="loading", model=model, ready=threading.Event(), phase="loading")
         _log(f"Loading {model}…")
         threading.Thread(target=_reader, args=(proc,), daemon=True).start()
     list_file, stop_file = os.path.join(JOB_DIR, "images.txt"), os.path.join(JOB_DIR, "stop")
@@ -436,14 +570,20 @@ def ai_captions(prefs, captioner, folder, model, task_label, instruction, max_to
     except OSError:
         pass
     job = {"list_file": list_file, "max_new_tokens": int(max_tokens or 120), "trigger": trigger.strip(),
-           "stop_file": stop_file, "caption_ext": ext}
-    if model == QWEN_MODEL:
+           "stop_file": stop_file, "caption_ext": ext, **({"add_line": True} if add_line else {}),
+           **({"first_line": True} if first_line and not add_line else {})}
+    if clips and desc.frames > 1 and int(clip_frames or 1) > 1:     # #351: a clip seen as several frames
+        job["clip_frames"] = min(int(clip_frames), desc.frames)
+    if desc.instruction:
         instr = os.path.join(JOB_DIR, "instruction.txt")
         with open(instr, "w", encoding="utf-8") as f:
             f.write(instruction.strip())
         job["instruction_file"] = instr
-    else:
-        job["florence_task"] = task_label if task_label in FLORENCE_TASKS else "<DETAILED_CAPTION>"
+    if desc.tasks:
+        job["task"] = task_label if task_label in desc.tasks else desc.default_task
+    if desc.kind == "tags":
+        job.update(threshold=min(max(float(threshold or 0.35), 0.01), 0.99), underscores=bool(underscores),
+                   leave_out=[t.strip() for t in str(leave_out or "").split(",") if t.strip()])
     job_path = os.path.join(JOB_DIR, "job.json")
     with open(job_path, "w", encoding="utf-8") as f:
         json.dump(job, f)
@@ -512,7 +652,13 @@ def translate(prefs, folder, skip_existing, ext=".txt"):
 
 
 def stop():
-    """Stop the running job after the file it is on (the model stays loaded)."""
+    """Stop the running job after the file it is on (the model stays loaded). While the model is still downloading
+    or loading there is no file yet: Stop cancels the load and frees its memory (#366: it couldn't be stopped)."""
+    with _lock:
+        loading = _st["state"] == "loading"
+    if loading:
+        unload()
+        return True
     os.makedirs(JOB_DIR, exist_ok=True)
     open(os.path.join(JOB_DIR, "stop"), "w").close()
     _log("Stopping after the current file…")
@@ -522,10 +668,12 @@ def stop():
 def unload():
     """Quit the worker: its GPU memory is freed. Called before any training run starts."""
     with _lock:
-        proc = _st["proc"]
+        proc, loading = _st["proc"], _st["state"] == "loading"
     if proc is None or proc.poll() is not None:
         return False
     try:
+        if loading:              # downloading or loading: it reads no command until READY, so it's ended
+            raise RuntimeError("still loading")
         proc.stdin.write("QUIT\n")
         proc.stdin.flush()
         proc.wait(timeout=20)

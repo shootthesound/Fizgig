@@ -457,13 +457,10 @@ def adapter_param_count(dit_path: str, include_patterns, network_type: str = "lo
     respects include_patterns and the Blocks to Train restriction, and works the same on the
     pruned and full builds.
     """
-    import json
     import re as _re
-    import struct
+    from fizgig.utils.st_meta import read_header
     try:
-        with open(dit_path, "rb") as f:
-            n = struct.unpack("<Q", f.read(8))[0]
-            hdr = json.loads(f.read(n))
+        hdr = read_header(dit_path)
     except Exception:
         return 0
 
@@ -531,21 +528,17 @@ def frozen_lora_vram_gb(path: str, bytes_per_elem: int = 2) -> float:
     trainable adapter's weights. Any AdaLN rows the file carries are injected from the same
     tensors and are counted here too.
 
-    Not a rounding error: the training adapter is on by default in every H3 preset. Fizgig's
-    default is Circlestone's (rank 64, 0.62 GB resident); Ostris's v1 is rank 16, 0.155 GB, and
-    his v2 at rank 32 is 0.310 GB if a user points the path at it. This reads whichever file
-    is configured rather than assuming either.
+    Not a rounding error: the training adapter is on by default in every H3 preset: Ostris's
+    v3 (rank 32, 0.310 GB resident); his v1 is rank 16, 0.155 GB. This reads whichever file is
+    configured rather than assuming one.
     """
     if not path:
         return 0.0
     try:
         if not os.path.isfile(path):
             return 0.0
-        import json
-        import struct
-        with open(path, "rb") as f:
-            n = struct.unpack("<Q", f.read(8))[0]
-            hdr = json.loads(f.read(n))
+        from fizgig.utils.st_meta import read_header
+        hdr = read_header(path)
         elems = 0
         for key, ent in hdr.items():
             if key == "__metadata__" or not isinstance(ent, dict):
@@ -593,7 +586,7 @@ def plan_adapter_gb(params: int, optimizer_type: str = "adamw8bit", *,
     return total + frozen + ema, frozen, ema
 
 
-def plan_base_quant(free_gb: float, pruned: bool, mp: float = 0.25, adapter_gb: float = 0.0):
+def plan_base_quant(free_gb: float, pruned: bool, mp: float = 0.25, adapter_gb: float = 0.0, int8: bool = True):
     """Pick the base quantisation AND the swap plan together -> (mode, blocks_to_swap, ckpt, why).
 
     Choosing a swap count from VRAM alone, with the quantisation already fixed, produces the
@@ -617,12 +610,14 @@ def plan_base_quant(free_gb: float, pruned: bool, mp: float = 0.25, adapter_gb: 
                            genuinely cannot fit, and for the bf16 checkpoint (no int8 weights
                            to stream — H2D is ConvRot-specific).
 
-    Only applies to a pruned int8 checkpoint — the bf16 file has no int8 weights to keep, so
-    there is nothing to choose between.
+    Only applies to a pruned int8 checkpoint — a bf16 file has no int8 weights to keep, so
+    there is nothing to choose between. int8: whether int8 can load the file at all (int8_loadable:
+    its own codes, or a pruned file converted at load, #357).
     """
-    if not pruned:
-        n, c = plan_vram(free_gb, mp=mp, resident_gb=_RESIDENT_GB, adapter_gb=adapter_gb)
-        return "nf4", n, c, "bf16 checkpoint — NF4 is the only option"
+    if not pruned or not int8:
+        n, c = plan_vram(free_gb, mp=mp, resident_gb=_RESIDENT_PRUNED_GB if pruned else _RESIDENT_GB,
+                         adapter_gb=adapter_gb)
+        return "nf4", n, c, "the full unpruned checkpoint (int8 can't hold it) — 4-bit"
 
     i_swap, i_ckpt = plan_vram(free_gb, mp=mp, resident_gb=_RESIDENT_INT8_GB,
                                transient_gb=_INT8_TRANSIENT_GB, adapter_gb=adapter_gb)
@@ -854,14 +849,49 @@ def is_pruned_checkpoint(path: str) -> bool:
 
     Needed before the base loads, because the pruned build's NF4 residency is ~6 GB smaller and
     the swap planner would otherwise park blocks nobody needs parked."""
-    import json
-    import struct
+    from fizgig.utils.st_meta import read_header
     try:
-        with open(path, "rb") as f:
-            n = struct.unpack("<Q", f.read(8))[0]
-            return "adaln_t_table" in json.loads(f.read(n))
+        return "adaln_t_table" in read_header(path)
     except Exception:
         return False
+
+
+def has_int8_codes(path: str) -> bool:
+    """Does this DiT carry int8 ConvRot weights (the pruned int8 files: a `<module>.comfy_quant` marker on an int8
+    weight)? Reads only the safetensors header(s). The fp8_scaled builds mark their fp8 weights the same way, so the
+    weight's dtype decides, not the marker."""
+    from fizgig.utils.st_meta import read_header
+    files = ([os.path.join(path, n) for n in sorted(os.listdir(path)) if n.endswith(".safetensors")]
+             if os.path.isdir(path) else [path])
+    for p in files:
+        try:
+            head = read_header(p)
+        except Exception:
+            continue
+        for k in head:
+            if k.endswith(".comfy_quant"):
+                w = head.get(k[: -len(".comfy_quant")] + ".weight")
+                if isinstance(w, dict) and w.get("dtype") == "I8":
+                    return True
+    return False
+
+
+def int8_loadable(path: str) -> bool:
+    """Can base precision int8 load this DiT? Its own int8 ConvRot codes, or a pruned file without them (the pruned
+    bf16 / fp8 builds, a fine-tune or merge saved that way), converted to the same storage at load (#357). Not the full
+    unpruned checkpoint: int8 would leave its AdaLN projections dense, ~26 GB."""
+    return has_int8_codes(path) or is_pruned_checkpoint(path)
+
+
+def int8_problem(path: str, desc) -> str:
+    """Why int8 can't load this DiT ("" = it can, or the file isn't there - the model checks say so): the full
+    unpruned checkpoint (int8_loadable). desc: the family, whose DiT download is named."""
+    if not path or not os.path.exists(path) or int8_loadable(path):
+        return ""
+    int8_file = next((f.path.rsplit("/", 1)[-1] for f in desc.model_files if f.role == "dit"), "the pruned int8 file")
+    return (f"Base precision int8 needs a pruned MiniMax H3 file, and {os.path.basename(path)} is the full unpruned "
+            f"one: int8 would keep its timestep layers at full size (~26 GB). Pick 4-bit or 4-bit HQQ as the Base "
+            f"precision, or set the DiT on the Preferences tab to a pruned file such as {int8_file}.")
 
 
 def cap_preview_res_small_card(w, h):
@@ -871,7 +901,7 @@ def cap_preview_res_small_card(w, h):
     sample override every time it's read — the override box must not be a way around the
     cap. Returns (w, h[, changed])-style: the clamped pair. H3-only by construction."""
     try:
-        if torch.cuda.get_device_properties(0).total_memory / 1e9 >= 20.0:
+        if torch.cuda.get_device_properties(torch.cuda.current_device()).total_memory / 1e9 >= 20.0:
             return w, h
     except Exception:
         return w, h
@@ -1081,7 +1111,11 @@ def write_preview_mp4(path, frames, wav_path, fps=24):
            "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{w}x{h}", "-r", str(fps), "-i", "-",
            *(["-i", wav_path] if wav_path else []),
            "-c:v", "libx264", "-crf", "18", "-preset", "veryfast", "-pix_fmt", "yuv420p",
-           *(["-c:a", "aac", "-b:a", "192k", "-shortest"] if wav_path else []), "-movflags", "+faststart", path]
+           # the sound padded / trimmed to exactly the clip's length: -shortest cut the last frame (a 56-frame clip
+           # came out 55) when the wav ran a hair short of the frames
+           *(["-c:a", "aac", "-b:a", "192k", "-af",
+              f"apad=whole_dur={f / float(fps):.4f},atrim=end={f / float(fps):.4f}"]
+             if wav_path else []), "-movflags", "+faststart", path]
     p = subprocess.run(cmd, input=raw, capture_output=True,
                        creationflags=0x08000000 if os.name == "nt" else 0)
     if p.returncode != 0 or not os.path.isfile(path):

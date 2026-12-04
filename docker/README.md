@@ -176,6 +176,27 @@ Prefer a terminal? `runpodctl` is preinstalled — `runpodctl send <path>` on th
 `runpodctl receive <code>` on your machine. `scp` and `rsync` over SSH work too, and rsync is the
 better bet for a large dataset since it resumes.
 
+**A very big dataset (tens of GB or more) is quicker to download onto the pod than to upload from home.** On a pod, the Start tab has a **Download a training folder to this pod** card:
+
+1. Paste a link into **Link**:
+   - a Hugging Face dataset (`https://huggingface.co/datasets/<user>/<dataset>`), or one of its folders (`…/tree/main/<folder>`). A private dataset needs the pod's `HF_TOKEN`;
+   - a Google Drive share link to a **zip** (Drive won't hand over a folder as one download, so zip the folder first);
+   - a direct link to a zip or tar.
+2. **Folder name** is optional: empty, the name comes from the link. The folder goes in `/workspace/datasets/`.
+3. Press **Download**. Fizgig checks the pod's free disk first (an archive needs room for itself and its unpacked copy) and says so plainly when it won't fit. While it downloads, the card shows how much has arrived, the speed and the time left.
+4. An archive is unpacked and then deleted. If **Stop** is pressed or the connection drops, **Download** again with the same link and folder name carries on where it stopped.
+5. When it's done, **Train on this folder** makes it the training folder.
+
+**A dataset with sub-folders** keeps them: the archive unpacks as it is (only a single wrapper folder, `portrait-set/portrait-set/…`, is taken away). To train one sub-folder, press **Choose…** on the Training folder card after **Train on this folder**: it opens at the downloaded folder, so click into the sub-folder you want. To train them all, keep the top folder and tick **Also train on its sub-folders** on the Training tab ([Sub-folders](../docs/TRAINING.md#sub-folders)). **Folder name** only names the download's own folder; it doesn't pick a folder inside the archive.
+
+Prefer a terminal? Turn on RunPod's **SSH Terminal Access** for the pod, connect, and fetch it into `/workspace/datasets`:
+
+- **Hugging Face:** `hf download <user>/<dataset> --repo-type dataset --local-dir /workspace/datasets/<name>`
+- **Google Drive:** `pip install gdown`, then `gdown --fuzzy <share link> -O /workspace/datasets/<name>.zip`
+- **Any direct link:** `curl -L -o /workspace/datasets/<name>.zip "<link>"`
+
+Unpack a zip with `python3 -m zipfile -e /workspace/datasets/<name>.zip /workspace/datasets/<name>`, then choose the folder on the Start tab.
+
 ## Your home GPU helping the pod
 
 Fizgig on your own computer can render a pod run's previews, so the pod's time goes on training, or train a share of each epoch's images, and bring the run's checkpoints home to try your own prompts on them: **Helpers** > **Help another Fizgig with this GPU** on your computer. A training share pays on big datasets only, as your home upload sets the transfer time: see [Helpers](../docs/TRAINING_SHARE.md#is-it-worth-it).
@@ -219,7 +240,7 @@ Environment variables, set on the deploy screen under **Edit Template**:
 |---|---|---|
 | `FIZGIG_PASSWORD` | your choice (not a very common one) | Fizgig *and* the file manager. Generated on the first start if unset, then kept. (`VNC_PASSWORD`, the classic template's name, works too.) |
 | `HF_TOKEN` | `hf_…` | Only needed for Klein and Flux 3 Image Klein, which are gated. Krea 2 needs nothing. |
-| `FETCH_MODELS` | `krea2`, `klein`, `flux3`, `minimax`, `tools` — comma-separated | Download at boot instead of clicking the button in Preferences. `minimax` includes the Circlestone and both Ostris training adapters. `tools` is the Florence-2 captioner, the EN→ZH translator for bilingual captions, and the face model the Look Filter uses. |
+| `FETCH_MODELS` | `krea2`, `klein`, `flux3`, `minimax`, `tools` — comma-separated | Download at boot instead of clicking the button in Preferences. `minimax` includes both training adapters (fl2va and ref2va). `tools` is the Florence-2 captioner, the EN→ZH translator for bilingual captions, and the face model the Look Filter uses. |
 | `FIZGIG_REF` | branch or tag | Which Fizgig to run. Defaults to `master`: the newest at every start, or your computer's version once your Fizgig has opened the pod. A release's tag (`v8.9.92`) keeps the pod on that version whatever opens it ([Which Fizgig a pod runs](#which-fizgig-a-pod-runs)). |
 
 Nothing is compulsory — the defaults are the intended setup, and everything here can be done from

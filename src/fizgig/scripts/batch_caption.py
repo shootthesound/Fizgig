@@ -1,8 +1,8 @@
-"""Batch AI-caption images/clips in an isolated process (Florence-2 or Qwen3-VL).
+"""Batch AI-caption images/clips in an isolated process, with any captioner in fizgig/captioners/.
 
-The Captions tab runs this so GPU memory stays out of the GUI process.  In --serve
-mode the model stays loaded between jobs until the worker receives QUIT (e.g. when
-training starts).
+The Captions tab runs this so GPU memory stays out of the GUI process - and out of every training run: a captioner
+loads nowhere else (the memory rule in fizgig/captioners/__init__.py). In --serve mode the model stays loaded between
+jobs until the worker receives QUIT (e.g. when training starts).
 
 Stdout protocol (flushed):
   READY
@@ -27,7 +27,7 @@ import torch
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", ".."))
 
-IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".gif", ".bmp", ".webp", ".tiff", ".tif"}
+IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".bmp", ".webp", ".avif"}   # as the Captions tab (web/captions.py): what training reads
 VIDEO_EXTENSIONS = {".mp4"}
 
 
@@ -75,6 +75,46 @@ def _open_training_frame(path: str):
         return Image.fromarray(frames[len(frames) // 2])
 
 
+def picture(path: str):
+    """What every captioner is handed: the file upright (a clip: its middle frame), see-through laid on white, RGB."""
+    from fizgig.utils.image import flatten
+    return flatten(_open_training_frame(path))
+
+
+# a clip seen as several frames (#351): said before the Captions tab's instruction, so the caption covers what happens
+CLIP_FRAMES_RULE = ("These {n} pictures are frames from one video clip, in order from its start to its end. Write one "
+                    "caption for the whole clip: describe what is in it and how it looks, and what happens over it - "
+                    "the movement, the actions and what changes. Don't describe the frames one by one.")
+
+
+def clip_frames(path: str, n: int):
+    """n frames spread evenly through a clip (the middle of each nth of it), upright and RGB; fewer when the clip has
+    fewer frames."""
+    from PIL import Image
+    from fizgig.utils.image import flatten
+    frames = []
+    try:
+        import cv2
+        cap = cv2.VideoCapture(path)
+        try:
+            total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
+            for i in sorted({min(total - 1, int((k + 0.5) * total / n)) for k in range(n)}) if total > 0 else []:
+                cap.set(cv2.CAP_PROP_POS_FRAMES, i)
+                ok, frame = cap.read()
+                if ok and frame is not None:
+                    frames.append(Image.fromarray(frame[:, :, ::-1]))
+        finally:
+            cap.release()
+    except Exception:
+        frames = []
+    if not frames:
+        from fizgig.minimax.clip import read_frames
+        allf = read_frames(path)
+        frames = [Image.fromarray(allf[i]) for i in sorted({min(len(allf) - 1, int((k + 0.5) * len(allf) / n))
+                                                             for k in range(n)})]
+    return [flatten(f) for f in frames]
+
+
 def _load_image_list(list_file: str) -> list[str]:
     out: list[str] = []
     with open(list_file, encoding="utf-8") as f:
@@ -85,117 +125,110 @@ def _load_image_list(list_file: str) -> list[str]:
     return out
 
 
-def _write_caption(path: str, caption: str, trigger: str, ext: str = ".txt") -> None:
-    cap_path = os.path.splitext(path)[0] + (ext or ".txt")
-    text = f"{trigger}, {caption}" if trigger else caption
-    with open(cap_path, "w", encoding="utf-8") as f:
-        f.write(text)
-
-
-def _load_florence(model_name: str, revision: str | None, code_revision: str | None, device: str):
-    from transformers import AutoModelForCausalLM, AutoProcessor
-
-    from fizgig.utils.hf_cache import from_pretrained_cache_first
-
-    kwargs = {"trust_remote_code": True}
-    if revision:
-        kwargs["revision"] = revision
-    if code_revision:
-        kwargs["code_revision"] = code_revision
-    processor = from_pretrained_cache_first(AutoProcessor, model_name, **kwargs)
-    dtype = torch.float16 if device == "cuda" else torch.float32
-    # torch_dtype, not dtype: the pinned transformers reads torch_dtype; an unknown kwarg
-    # falls through silently and Florence loads fp32 (double VRAM), which nothing reports.
-    model = from_pretrained_cache_first(
-        AutoModelForCausalLM,
-        model_name,
-        torch_dtype=dtype,
-        attn_implementation="eager",
-        **kwargs,
-    ).to(device)
-    return model.eval(), processor
-
-
-def _caption_florence(model, processor, device, path: str, task: str, max_new_tokens: int) -> str:
-    from fizgig.utils.image import flatten
-    image = flatten(_open_training_frame(path))
-    inputs = processor(text=task, images=image, return_tensors="pt").to(device)
-    inputs["pixel_values"] = inputs["pixel_values"].to(model.dtype)
-    generated_ids = model.generate(
-        input_ids=inputs["input_ids"],
-        pixel_values=inputs["pixel_values"],
-        max_new_tokens=max_new_tokens,
-        do_sample=False,
-        num_beams=3,
-        use_cache=False,
-    )
-    caption = processor.batch_decode(generated_ids, skip_special_tokens=False)[0]
-    parsed = processor.post_process_generation(caption, task=task, image_size=(image.width, image.height))
-    return parsed.get(task, caption)
-
-
-def _caption_qwen(encoder, path: str, instruction: str, max_new_tokens: int) -> str:
-    from fizgig.krea2.embedder import generate_caption
-
-    frame = _open_training_frame(path)
-    return generate_caption(
-        encoder,
-        frame,
-        max_new_tokens=max_new_tokens,
-        instruction=instruction,
-    )
+def _write_caption(path: str, caption: str, ext: str = ".txt", add_line: bool = False,
+                   first_line: bool = False) -> None:
+    """Write a picture's caption file; add_line (Several captions per picture): keep what it says and add the caption
+    on a line of its own (not when that line is already there); first_line: replace its first line, keep the rest."""
+    p = os.path.splitext(path)[0] + (ext or ".txt")
+    lines = []
+    if (first_line or add_line) and os.path.exists(p):
+        # read as training reads it (a UTF-16 or Windows-1252 file too), so the lines kept are written back intact
+        from fizgig.dataset.image_dataset import decode_caption
+        with open(p, "rb") as f:
+            lines = [ln.strip() for ln in decode_caption(f.read(), p).splitlines() if ln.strip()]
+    if first_line and not add_line and os.path.exists(p):
+        caption = "\n".join([caption] + lines[1:])
+    elif add_line and os.path.exists(p):
+        if caption.strip() in lines:
+            return
+        caption = "\n".join(lines + [caption])
+    with open(p, "w", encoding="utf-8") as f:
+        f.write(caption)
 
 
 class CaptionState:
-    backend: str
-    device: str
-    model: object
-    include_video: bool
+    def __init__(self, desc, captioner, include_video: bool):
+        self.desc, self.captioner, self.include_video = desc, captioner, include_video
 
-    def __init__(self, backend: str, device: str, model: object, include_video: bool):
-        self.backend = backend
-        self.device = device
-        self.model = model
-        self.include_video = include_video
+
+def _download_first(desc, files) -> None:
+    """A captioner not on this machine yet is downloaded before it loads, saying so (#366): the page shows
+    "Downloading ..." and then "Loading ... into memory", not one message for both."""
+    from fizgig import captioners
+    try:
+        from huggingface_hub import snapshot_download
+        snapshot_download(files["repo"], revision=files["revision"], local_files_only=True)
+    except Exception:
+        print(f"INFO: Downloading {desc.label} (the first time only)...", flush=True)
+        captioners.captioner_class(desc).fetch(desc, files)
 
 
 def _load_state_from_config(config: dict, device: str) -> CaptionState:
-    backend = config["backend"]
-    include_video = bool(config.get("include_video"))
+    """config: {"captioner": a registry key, "files": {"path"} for one whose file Preferences holds, "include_video"}."""
+    from fizgig import captioners
+    desc = captioners.get(config.get("captioner") or "")
+    if desc is None:
+        raise ValueError(f"unknown captioner {config.get('captioner')!r}")
+    if isinstance(desc.files, captioners.HFRepo):
+        files = {"repo": desc.files.repo, "revision": desc.files.revision, "code_revision": desc.files.code_revision}
+    else:
+        files = {"path": (config.get("files") or {}).get("path") or ""}
+        if not files["path"]:
+            raise ValueError(f"{desc.label} needs its model file")
+    if isinstance(desc.files, captioners.HFRepo):
+        _download_first(desc, files)
+    free = None
+    if device == "cuda" and desc.precisions:
+        free = torch.cuda.mem_get_info()[0] / 2 ** 30
+    precision = captioners.pick_precision(desc, free)
+    print(f"INFO: Loading {desc.label}" + (f" ({precision}, {free:.0f} GB free)" if precision and free is not None
+                                            else f" ({precision})" if precision else "") + "...", flush=True)
+    cap = captioners.make(desc, device, files, precision)
+    cap.load()
+    print("INFO: Model ready.", flush=True)
+    return CaptionState(desc, cap, bool(config.get("include_video")))
 
-    if backend == "florence":
-        model_name = config.get("florence_model") or ""
-        if not model_name:
-            raise ValueError("florence_model required")
-        rev = config.get("florence_revision") or None
-        code_rev = config.get("florence_code_revision") or None
-        print(f"INFO: Loading {model_name}...", flush=True)
-        model, processor = _load_florence(model_name, rev, code_rev, device)
-        print("INFO: Model ready.", flush=True)
-        return CaptionState(backend, device, (model, processor), include_video)
 
-    text_encoder = config.get("text_encoder") or ""
-    if not text_encoder:
-        raise ValueError("text_encoder required")
-    from fizgig.krea2.utils import load_krea2_text_encoder
+def request_for(desc, job: dict):
+    """The job's CaptionRequest, or (None, why) when the job doesn't give the captioner what it needs."""
+    from fizgig.captioners import CaptionRequest
+    instruction = ""
+    if desc.instruction:
+        instruction = str(job.get("instruction") or "").strip()
+        if not instruction and job.get("instruction_file"):
+            with open(job["instruction_file"], encoding="utf-8") as f:
+                instruction = f.read().strip()
+        if not instruction:
+            return None, "no instruction"
+    return CaptionRequest(task=job.get("task") or desc.default_task, instruction=instruction,
+                          max_new_tokens=int(job.get("max_new_tokens") or 120)), ""
 
-    te_name = os.path.basename(text_encoder)
-    print(f"INFO: Loading Qwen3-VL from {te_name}...", flush=True)
-    model = load_krea2_text_encoder(text_encoder, dtype=torch.bfloat16, device=device)
-    print("INFO: Qwen3-VL ready.", flush=True)
-    return CaptionState(backend, device, model, include_video)
+
+def caption_file(state: CaptionState, path: str, request, job: dict) -> str:
+    """One file's caption as Fizgig writes it (the captioner's result finished, the trigger word first), or "".
+    A clip, with job["clip_frames"] above 1 and a captioner that takes several frames: that many frames from through
+    it, with the instruction told they are one clip (#351)."""
+    from fizgig import captioners
+    n = min(int(job.get("clip_frames") or 1), int(getattr(state.desc, "frames", 1) or 1))
+    seen = picture(path)
+    if n > 1 and os.path.splitext(path)[1].lower() in VIDEO_EXTENSIONS:
+        frames = clip_frames(path, n)
+        if len(frames) > 1:
+            from dataclasses import replace
+            seen = frames
+            request = replace(request, instruction=CLIP_FRAMES_RULE.format(n=len(frames)) + "\n\n" +
+                              (request.instruction or ""))
+    text = captioners.finish(state.captioner.caption(seen, request),
+                             threshold=float(job.get("threshold") or 0.35), leave_out=job.get("leave_out") or (),
+                             underscores=bool(job.get("underscores")))
+    return captioners.with_trigger(text, job.get("trigger") or "")
 
 
 def _run_job(state: CaptionState, job: dict) -> bool:
     """Caption images listed in job. Returns True if stopped early."""
-    list_file = job["list_file"]
-    trigger = (job.get("trigger") or "").strip()
-    max_new_tokens = int(job.get("max_new_tokens") or 120)
     stop_file = (job.get("stop_file") or "").strip()
-    include_video = state.include_video
-
-    images = _load_image_list(list_file)
-    allowed = IMAGE_EXTENSIONS | (VIDEO_EXTENSIONS if include_video else set())
+    images = _load_image_list(job["list_file"])
+    allowed = IMAGE_EXTENSIONS | (VIDEO_EXTENSIONS if state.include_video else set())
     from fizgig.dataset.masks import is_mask_file
     images = [p for p in images if os.path.isfile(p) and os.path.splitext(p)[1].lower() in allowed
               and not is_mask_file(p)]
@@ -203,27 +236,10 @@ def _run_job(state: CaptionState, job: dict) -> bool:
     if not total:
         print("FAIL: no images in list", flush=True)
         return False
-
-    if state.backend == "florence":
-        model, processor = state.model
-        task = job.get("florence_task") or "<DETAILED_CAPTION>"
-
-        def caption_one(path: str) -> str:
-            return _caption_florence(model, processor, state.device, path, task, max_new_tokens)
-    else:
-        instruction_file = job.get("instruction_file") or ""
-        if not instruction_file:
-            print("FAIL: instruction_file required", flush=True)
-            return False
-        with open(instruction_file, encoding="utf-8") as f:
-            instruction = f.read().strip()
-        if not instruction:
-            print("FAIL: empty instruction", flush=True)
-            return False
-        encoder = state.model
-
-        def caption_one(path: str) -> str:
-            return _caption_qwen(encoder, path, instruction, max_new_tokens)
+    request, why = request_for(state.desc, job)
+    if request is None:
+        print(f"FAIL: {why}", flush=True)
+        return False
 
     stopped = False
     for i, path in enumerate(images, 1):
@@ -233,20 +249,26 @@ def _run_job(state: CaptionState, job: dict) -> bool:
         print(f"PROGRESS: {i} {total}", flush=True)
         base = os.path.basename(path)
         try:
-            caption = caption_one(path)
+            caption = caption_file(state, path, request, job)
             if not caption:
                 print(f"FAIL: {base} (empty caption)", flush=True)
                 continue
-            _write_caption(path, caption, trigger, job.get("caption_ext") or ".txt")
+            _write_caption(path, caption, job.get("caption_ext") or ".txt", bool(job.get("add_line")),
+                           bool(job.get("first_line")))
             print(f"OK: {base}", flush=True)
         except Exception as exc:
             print(f"FAIL: {base} ({exc})", flush=True)
 
-    if stopped:
-        print("STOPPED", flush=True)
-    else:
-        print("DONE", flush=True)
+    print("STOPPED" if stopped else "DONE", flush=True)
     return stopped
+
+
+def free(state: CaptionState) -> None:
+    state.captioner.unload()
+    state.captioner = None
+    if torch.cuda.is_available():
+        torch.cuda.synchronize()
+        torch.cuda.empty_cache()
 
 
 def _serve(config_path: str) -> int:
@@ -281,10 +303,7 @@ def _serve(config_path: str) -> int:
             continue
         print(f"FAIL: unknown command {line!r}", flush=True)
 
-    del state.model
-    if torch.cuda.is_available():
-        torch.cuda.synchronize()
-        torch.cuda.empty_cache()
+    free(state)
     return 0
 
 
@@ -292,24 +311,38 @@ def setup_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(description="Batch AI-caption (isolated process)")
     p.add_argument("--serve", action="store_true", help="Keep model loaded; read RUN/QUIT on stdin")
     p.add_argument("--config", default="", help="Worker config JSON (--serve)")
-    p.add_argument("--backend", choices=("florence", "qwen"))
+    p.add_argument("--captioner", default="", help="A captioner's key (fizgig/captioners/registry.py), e.g. qwen3vl")
+    p.add_argument("--model_file", default="", help="Its model file, for one that doesn't download itself (qwen3vl)")
     p.add_argument("--list_file")
     p.add_argument("--trigger", default="")
     p.add_argument("--max_new_tokens", type=int, default=120)
     p.add_argument("--stop_file", default="")
     p.add_argument("--include_video", action="store_true")
     p.add_argument("--device", default=None)
-    p.add_argument("--florence_model", default="")
-    p.add_argument("--florence_task", default="<DETAILED_CAPTION>")
-    p.add_argument("--florence_revision", default="")
-    p.add_argument("--florence_code_revision", default="")
-    p.add_argument("--text_encoder", default="")
-    p.add_argument("--instruction_file", default="")
+    p.add_argument("--task", default="", help="One of the captioner's tasks (Florence: <DETAILED_CAPTION>...)")
+    p.add_argument("--instruction_file", default="", help="The instruction, for a captioner that follows one")
+    p.add_argument("--caption_ext", default=".txt")
+    p.add_argument("--fetch", default="", help="Download a captioner's files now (its key), so it works offline")
     return p
 
 
 def main() -> int:
     args = setup_parser().parse_args()
+
+    if args.fetch:                               # Preferences' Download: the captioner's own fetch(), in this process
+        from fizgig import captioners
+        desc = captioners.get(args.fetch)
+        if desc is None or not isinstance(desc.files, captioners.HFRepo):
+            print(f"FAIL: {args.fetch} doesn't download itself", flush=True)
+            return 1
+        try:
+            captioners.captioner_class(desc).fetch(desc, {"repo": desc.files.repo, "revision": desc.files.revision,
+                                                          "code_revision": desc.files.code_revision})
+        except Exception as exc:
+            print(f"FAIL: {type(exc).__name__}: {exc}", flush=True)
+            return 1
+        print("DONE", flush=True)
+        return 0
 
     if args.serve:
         if not args.config:
@@ -317,42 +350,22 @@ def main() -> int:
             return 1
         return _serve(args.config)
 
-    if not args.backend or not args.list_file:
-        print("FAIL: --backend and --list_file required", flush=True)
+    if not args.captioner or not args.list_file:
+        print("FAIL: --captioner and --list_file required", flush=True)
         return 1
 
     _quiet_worker_logs()
     device = args.device or ("cuda" if torch.cuda.is_available() else "cpu")
-    config = {
-        "backend": args.backend,
-        "include_video": args.include_video,
-        "device": device,
-        "florence_model": args.florence_model,
-        "florence_task": args.florence_task,
-        "florence_revision": args.florence_revision,
-        "florence_code_revision": args.florence_code_revision,
-        "text_encoder": args.text_encoder,
-    }
     try:
-        state = _load_state_from_config(config, device)
+        state = _load_state_from_config({"captioner": args.captioner, "include_video": args.include_video,
+                                         "files": {"path": args.model_file}}, device)
     except Exception as exc:
         print(f"FAIL: {exc}", flush=True)
         return 1
-
-    job = {
-        "list_file": args.list_file,
-        "trigger": args.trigger,
-        "max_new_tokens": args.max_new_tokens,
-        "stop_file": args.stop_file,
-        "florence_task": args.florence_task,
-        "instruction_file": args.instruction_file,
-    }
-    _run_job(state, job)
-
-    del state.model
-    if torch.cuda.is_available():
-        torch.cuda.synchronize()
-        torch.cuda.empty_cache()
+    _run_job(state, {"list_file": args.list_file, "trigger": args.trigger, "max_new_tokens": args.max_new_tokens,
+                     "stop_file": args.stop_file, "task": args.task, "instruction_file": args.instruction_file,
+                     "caption_ext": args.caption_ext})
+    free(state)
     return 0
 
 

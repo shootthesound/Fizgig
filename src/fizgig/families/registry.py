@@ -7,9 +7,10 @@ from fizgig.families.description import FamilyDescription
 from fizgig.families.klein import KLEIN
 from fizgig.families.krea2 import KREA2
 from fizgig.families.minimax import MINIMAX
+from fizgig.families.minimax_image import MINIMAX_IMAGE
 from fizgig.families.qwen_image import QWEN_IMAGE_21
 from fizgig.families.sdxl import SDXL
-from fizgig.families.anima import ANIMA
+from fizgig.families.anima import ANIMA, ANIMA_29B
 from fizgig.families.zimage import ZIMAGE, ZIMAGE_BASE
 from fizgig.families.acestep import ACESTEP15
 from fizgig.families.flux3 import FLUX3
@@ -17,7 +18,7 @@ from fizgig.families.moss_image import MOSS_IMAGE
 from fizgig.families.fibo2 import FIBO2
 from fizgig.families.vimoo import VIMOO
 
-FAMILIES = {d.key: d for d in (KLEIN, MINIMAX, KREA2, QWEN_IMAGE_21, SDXL, ANIMA, ZIMAGE, ZIMAGE_BASE, ACESTEP15, FLUX3, MOSS_IMAGE, FIBO2, VIMOO)}
+FAMILIES = {d.key: d for d in (KLEIN, MINIMAX, MINIMAX_IMAGE, KREA2, QWEN_IMAGE_21, SDXL, ANIMA, ANIMA_29B, ZIMAGE, ZIMAGE_BASE, ACESTEP15, FLUX3, MOSS_IMAGE, FIBO2, VIMOO)}
 
 def _ft_presets_on_adafactor(d):
     """A built-in Fine-tune preset trains with Adafactor (#312): the family's LoRA presets are on Muon, a LoRA
@@ -75,8 +76,14 @@ def family_of_lora(path: str) -> Optional[FamilyDescription]:
         from safetensors import safe_open
         with safe_open(path, "pt") as f:
             keys = list(f.keys())
+            meta = f.metadata() or {}
     except Exception:
         return None
+    # Fizgig's own LoRAs name their model (ss_architecture = the family's arch_id): that settles it, as two families
+    # can share a block map exactly (MiniMax H3 and MiniMax H3 Image), where the key share below is a tie
+    named = by_arch_id(str(meta.get("ss_architecture") or ""))
+    if named is not None and named in training_families():
+        return named
     import re
     from fizgig.families.lorafile import loha_modules, lokr_modules, lora_pairs
     stem_of = re.compile(r"(.+)\.(?:lora_A|lora_down|lora\.down)\.weight$|(.+)\.(?:lokr_w1(?:_a)?|hada_w1_a)$")

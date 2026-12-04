@@ -154,7 +154,7 @@ def move(dit, device):
         move_nf4_to_device(dit, device)
 
 
-def load_base(driver, path, device, precision="bf16", blocks_to_swap=0, supports_backward=True):
+def load_base(driver, path, device, precision="bf16", blocks_to_swap=0, supports_backward=True, send_only=False):
     """The family's DiT at `precision`, optionally block-swapped. NF4 cannot swap (its weights are not .weight), so
     swap is dropped for it; a family whose driver has no block swap ignores the request. Returns (dit, swapped)."""
     swap = int(blocks_to_swap or 0)
@@ -182,8 +182,17 @@ def load_base(driver, path, device, precision="bf16", blocks_to_swap=0, supports
         dit = driver.load_dit(path, "cpu" if (swap or precision != "bf16") else device)
         quantize(dit, driver, precision, device, store_device="cpu" if swap else None)
     if swap:
-        driver.enable_block_swap(dit, swap, device, supports_backward)
-        logger.info(f"[block swap] {swap} blocks stream between CPU and GPU")
+        if send_only and getattr(driver, "send_only_block_swap", False):
+            driver.enable_block_swap(dit, swap, device, supports_backward, send_only=True)
+            off = getattr(dit, "offloader", None)
+            if hasattr(off, "copier"):
+                logger.info(f"[block swap] {swap} blocks' worth swapped, send-only: {off.S} blocks stream host -> "
+                            f"device through a {off.B}-slot GPU ring (same VRAM), nothing copied back")
+            else:
+                logger.info(f"[block swap] {swap} blocks stream between CPU and GPU (classic: send-only declined)")
+        else:
+            driver.enable_block_swap(dit, swap, device, supports_backward)
+            logger.info(f"[block swap] {swap} blocks stream between CPU and GPU")
     elif precision != "bf16":
         move(dit, device)
     return dit, swap
@@ -205,7 +214,107 @@ def _peak(entry, megapixels):
     return y0 + (y1 - y0) * (megapixels - x0) / (x1 - x0)
 
 
+def swap_saved_gb(desc, per_block, blocks_to_swap):
+    """Card GB `blocks_to_swap` swapped blocks free, at `per_block` GB each - past an H2D ring's card slots
+    (desc.swap_ring_slots), which hold streamed blocks and so free nothing: a ring of 2 frees nothing at 1 or 2."""
+    return max(0, int(blocks_to_swap) - int(getattr(desc, "swap_ring_slots", 0) or 0)) * float(per_block)
+
+
+def swap_blocks_for(desc, per_block, short_gb):
+    """The fewest swapped blocks that free `short_gb` (0 when nothing is short): a ring's slots first, then the rest."""
+    if short_gb <= 0:
+        return 0
+    return int(getattr(desc, "swap_ring_slots", 0) or 0) + math.ceil(short_gb / per_block)
+
+
+def pin_swap_ok(pinned_gb, available_gb=None):
+    """Whether the swapped blocks may live in pinned (page-locked) RAM - opt-in, and then only with the pinned size plus
+    4 GB free. It isn't a win everywhere (Krea 2, INT8, the existing swap): 1.5x on a 5090 with
+    128 GB (16 swapped, 1 MP: 3.06 -> 2.01 s/it), 4% on a 32 GB 4090 laptop, where 7.0 GB pinned took free RAM from a
+    2.6 GB low to 0.2 GB, and 5.5% slower on a 4070 Ti with 64 GB (22 swapped, 0.25 MP: 4.90 -> 5.17, @Murf-Code on
+    #403), with ~8 GB more RAM and 13.7 GiB of Windows shared GPU memory. Pinning with RAM nearly full has failed
+    before (#175). Off by default: Preferences > Speed-ups for your graphics card > "Keep swapped blocks in pinned
+    RAM" (pin_block_swap) turns it on, and FIZGIG_PIN_SWAP=0/1 wins over it."""
+    env = os.environ.get("FIZGIG_PIN_SWAP", "")
+    if env not in ("0", "1"):
+        from fizgig.user_data import pref
+        env = "1" if pref("pin_block_swap", "0") == "1" else "0"
+    if env != "1":
+        return False
+    if available_gb is None:
+        import psutil
+        available_gb = psutil.virtual_memory().available / 1e9
+    return available_gb >= float(pinned_gb) + 4.0
+
+
 TIGHT_MARGIN_GB = 0.5      # nf4 with no swap beats a swapped int8 base down to this much headroom
+
+# Optimizer state per trainable parameter, in bytes (fp32 adapter weights): 8-bit moments are a byte each, fp32 ones
+# four; AdEMAMix keeps three moments, Lion and Muon one; Prodigy four fp32 buffers. Unlisted: fp32 Adam's 8.
+_STATE_BYTES = {"adamw8bit": 2, "pagedadamw8bit": 2, "ademamix8bit": 3, "pagedademamix8bit": 3, "lion8bit": 1,
+                "adamw": 8, "adafactor": 1, "muon": 4, "prodigy": 16, "automagic3": 4, "automagic4": 4}
+# What the description's train_memory figures already carry: a rank-16 LoRA on adamw8bit with EMA on (the form's
+# default), so a run that size or smaller adds nothing
+_FIGURE_RANK, _FIGURE_STATE, _FIGURE_EMA = 16, 2, True
+
+
+def _adapter_bytes(state_bytes, ema):
+    """Bytes per trainable parameter for the whole run: fp32 weight + fp32 gradient + optimizer state + fp32 EMA."""
+    return 4 + 4 + state_bytes + (4 if ema else 0)
+
+
+def _target_shapes(driver, dit_path):
+    """(out, in) of every Linear the driver's LoRA wraps, read from the model file's header (no weights loaded), or []
+    when the file can't be read or its names don't line up with the block map's."""
+    from fizgig.utils.st_meta import read_header
+    try:
+        names = [m for g in driver.block_map(None) for b in g.blocks for m in b.modules]
+        hdr = read_header(dit_path)
+    except Exception:
+        return []
+    keys = [k for k in hdr if k.endswith(".weight") and len(hdr[k].get("shape") or []) == 2]
+    prefix = next((k[:-len(n) - 7] for n in names[:1] for k in keys if k.endswith("." + n + ".weight") or
+                   k == n + ".weight"), None)
+    if prefix is None:
+        return []
+    return [tuple(int(d) for d in hdr[prefix + n + ".weight"]["shape"]) for n in names
+            if prefix + n + ".weight" in hdr and len(hdr[prefix + n + ".weight"].get("shape") or []) == 2]
+
+
+def adapter_ema(run: dict) -> bool:
+    """Whether the run keeps an EMA copy of the adapter (ema_decay above 0)."""
+    try:
+        return float(run.get("ema_decay") or 0) > 0
+    except (TypeError, ValueError):
+        return bool(run.get("ema_decay"))
+
+
+def adapter_extra_gb(driver, run: dict) -> float:
+    """GB this run's trainable adapter holds beyond what the description's train_memory figures already include
+    (a rank-16 LoRA on adamw8bit with EMA): weights, gradients, optimizer state and the EMA copy, all fp32. Not a
+    rounding error: LoKR factor 8 on Krea 2 is 200M parameters, ~3 GB with AdEMAMix and EMA against a rank-16 LoRA's
+    ~0.5 GB, and planning without it put a 16 GB card's nf4 run past its memory (#337). run: dit_path, network_type,
+    network_dim, lokr_factor, optimizer_type, ema_decay (as train.py hands driver.plan_run). 0 when the file can't
+    be read."""
+    shapes = _target_shapes(driver, run.get("dit_path") or "")
+    if not shapes:
+        return 0.0
+    from fizgig.networks.lora import factorization
+    lokr = str(run.get("network_type") or "").lower() == "lokr"
+    f = int(run.get("lokr_factor") or 8)
+
+    def params(out_f, in_f):
+        if lokr:
+            a, c = factorization(out_f, f)
+            b, d = factorization(in_f, f)
+            return a * b + c * d
+        return int(run.get("network_dim") or 16) * (in_f + out_f)
+
+    n = sum(params(o, i) for o, i in shapes)
+    base = sum(_FIGURE_RANK * (i + o) for o, i in shapes)
+    ema = adapter_ema(run)
+    state = _STATE_BYTES.get(str(run.get("optimizer_type") or "adamw8bit").lower(), 8)
+    return max(0.0, (n * _adapter_bytes(state, ema) - base * _adapter_bytes(_FIGURE_STATE, _FIGURE_EMA)) / 1e9)
 
 
 def small_card_figures(desc) -> bool:
@@ -217,19 +326,23 @@ def small_card_figures(desc) -> bool:
     return _small_card_previews()
 
 
-def plan(desc, driver, precision="auto", blocks_to_swap=-1, free_gb=None, margin_gb=1.5, megapixels=1.0, pictures=1):
+def plan(desc, driver, precision="auto", blocks_to_swap=-1, free_gb=None, margin_gb=1.5, megapixels=1.0, pictures=1,
+         adapter_gb=0.0, dit_path=None):
     """Resolve 'auto' precision and/or block swap (-1) from free VRAM and the description's measured training
     memory (desc.train_memory: {precision: (peak GB at no swap, GB saved per swapped block)}).
 
     Auto precision takes the most precise base that fits without swap (bf16, then int8, then nf4), since swap costs
     far more speed than quantisation. If none fits with the full margin, nf4 still goes first when it fits with a
     small one: swapping int8 instead cost 4.4x the step time and 4x the CPU on a 16 GB card (#216; measured July
-    2026). Only if nothing fits does it swap (int8, the smaller swappable base). An explicit precision with auto swap
+    2026). Only if nothing fits does it swap (int8, the smaller swappable base; failing that, a 4-bit base that
+    streams - desc.streams_blocks). An explicit precision with auto swap
     gets the fewest blocks that fit. pictures: a batched step's (Batch size), each past the first adding
-    desc.batch_gb's figure at megapixels. Returns (precision, blocks_to_swap, reason)."""
+    desc.batch_gb's figure at megapixels. adapter_gb: what the run's trainable adapter holds beyond the figures'
+    (adapter_extra_gb). dit_path: Auto leaves out a precision that file can't load at (driver.precision_problem:
+    MiniMax H3's int8 of its full unpruned file, #357). Returns (precision, blocks_to_swap, reason)."""
     if free_gb is None:
         free_gb = free_vram_gb()
-    extra = batch_extra(desc, megapixels, pictures)
+    extra = batch_extra(desc, megapixels, pictures) + max(0.0, float(adapter_gb or 0))
     small = small_card_figures(desc)
     table = desc.train_memory_small if small else desc.train_memory
     mem = {p: (_peak(v, megapixels) + extra, v[1]) for p, v in (table or {}).items()}
@@ -237,16 +350,20 @@ def plan(desc, driver, precision="auto", blocks_to_swap=-1, free_gb=None, margin
     order = (getattr(desc, "auto_precisions_small", ()) if small else ()) or getattr(desc, "auto_precisions", ())
     if precision == "auto" and order:
         offered = [p for p in order if p in desc.precisions]
+    if precision == "auto" and dit_path:
+        offered = [p for p in offered if not driver.precision_problem(p, dit_path)] or offered
     cap = driver.max_blocks_to_swap()
     budget = free_gb - margin_gb
 
+    streams = getattr(desc, "streams_blocks", None) or (lambda p: p != "nf4")
+
     def swap_for(p):
-        if p not in mem or p == "nf4":
+        if p not in mem or not streams(p):
             return 0
         need, per_block = mem[p]
         if need <= budget or per_block <= 0 or cap <= 0:
             return 0
-        return min(cap, math.ceil((need - budget) / per_block))
+        return min(cap, swap_blocks_for(desc, per_block, need - budget))
 
     if precision == "auto":
         if not mem:
@@ -261,10 +378,17 @@ def plan(desc, driver, precision="auto", blocks_to_swap=-1, free_gb=None, margin
         if swappable and cap > 0:
             p = swappable[0]
             n = swap_for(p)
-            if mem[p][0] - n * mem[p][1] <= budget:
+            if mem[p][0] - swap_saved_gb(desc, mem[p][1], n) <= budget:
                 return p, n if blocks_to_swap < 0 else blocks_to_swap, f"{p} + {n} swapped blocks fit {free_gb:.1f} GB"
         p = "nf4" if "nf4" in offered else offered[-1]
-        return p, 0, f"nothing fits {free_gb:.1f} GB comfortably: {p}, the smallest base"
+        # a 4-bit base that streams (MiniMax H3 Image's NF4 ring) takes the blocks it needs: with none, a 12 GB card
+        # planned 12.8 GB, spilled into system memory on Windows and trained at 40 s/step; 16 swapped ran 4.1 (#354)
+        n = swap_for(p)
+        if n and mem[p][0] - swap_saved_gb(desc, mem[p][1], n) <= budget:
+            return p, n if blocks_to_swap < 0 else blocks_to_swap, f"{p} + {n} swapped blocks fit {free_gb:.1f} GB"
+        return (p, n if blocks_to_swap < 0 else (blocks_to_swap if n else 0),
+                f"nothing fits {free_gb:.1f} GB comfortably: {p}, the smallest base"
+                + (f", {n} blocks swapped (the most)" if n else ""))
     if precision not in offered:
         raise ValueError(f"{desc.display_name} offers {offered}, not {precision!r}")
     if blocks_to_swap < 0:
@@ -287,7 +411,7 @@ def fits(desc, precision, blocks_to_swap, free_gb, megapixels=1.0, pictures=1, m
         return True
     v = desc.train_memory[precision]
     extra = batch_extra(desc, megapixels, pictures)
-    return _peak(v, megapixels) + extra - max(0, blocks_to_swap) * v[1] <= free_gb - margin_gb
+    return _peak(v, megapixels) + extra - swap_saved_gb(desc, v[1], max(0, blocks_to_swap)) <= free_gb - margin_gb
 
 
 def share_shortfall(desc, driver, precision, blocks_to_swap, megapixels, free_gb=None, margin_gb=0.5):
@@ -298,7 +422,7 @@ def share_shortfall(desc, driver, precision, blocks_to_swap, megapixels, free_gb
     need, per_block = _peak(desc.train_memory[precision], megapixels), desc.train_memory[precision][1]
     if free_gb is None:
         free_gb = free_vram_gb()
-    left = need - max(0, blocks_to_swap) * per_block
+    left = need - swap_saved_gb(desc, per_block, max(0, blocks_to_swap))
     if left <= free_gb - margin_gb:
         return ""
     return (f"needs ~{left:.1f} GB with {max(0, blocks_to_swap)} blocks swapped at {megapixels:.2f} MP, "
@@ -317,7 +441,7 @@ def card_gb():
         return float(sim)
     if not torch.cuda.is_available():
         return 0.0
-    return torch.cuda.get_device_properties(0).total_memory / 1024 ** 3
+    return torch.cuda.get_device_properties(torch.cuda.current_device()).total_memory / 1024 ** 3
 
 
 def auto_batch(desc, megapixels):
@@ -404,7 +528,7 @@ def apply_vram_cap():
     sim = os.environ.get("FIZGIG_SIM_VRAM_GB", "").strip()
     if not sim or not torch.cuda.is_available():
         return
-    total = torch.cuda.get_device_properties(0).total_memory / 1024 ** 3
+    total = torch.cuda.get_device_properties(torch.cuda.current_device()).total_memory / 1024 ** 3
     torch.cuda.set_per_process_memory_fraction(min(1.0, (float(sim) - _SIM_OTHERS_GB) / total))
     logger.info(f"[sim] behaving like a {float(sim):g} GB card ({float(sim) - _SIM_OTHERS_GB:.1f} GB for Fizgig)")
 

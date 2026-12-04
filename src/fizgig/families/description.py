@@ -73,6 +73,11 @@ class ModelFile:
     # another model's (Klein's FLUX.2 VAE and Z-Image's FLUX.1 VAE, both once saved as models/ae.safetensors) is
     # moved to the right one when Fizgig starts and before a download (fetch_models.repair_links)
     signature: tuple = ()
+    # the repo's commit to download from ("" = main), for a file taken from a repo Fizgig doesn't follow
+    revision: str = ""
+    # "module:function" turning the downloaded file into the one saved as local_name, called (source path, dest
+    # path); the source is removed afterwards. For a file only published in another form (Vimoo's Glyph-ByT5: a .pt)
+    convert: str = ""
 
     @property
     def fetch_is_optional(self) -> bool:
@@ -211,6 +216,12 @@ class VideoWorkbench:
     # Studio's Speed Boost tick (on by default): the first half of a clip's steps at half size, then full size. The
     # family's sampler honours speed_boost=True (H3: minimax/sampling.py with minimax/speed_boost.py)
     speed_boost: bool = False
+    # Studio's In pieces tick: a clip longer than `pieces` frames built piece by piece, each shown the end of the one
+    # before, so memory stays at one piece's worth (H3: minimax/continuation.py). 0 = the family has none
+    pieces: int = 0
+    # Studio's Upscale fold: the clip in the Tweaked pane made again at a larger size, a section at a time, at a low
+    # denoise (H3: minimax/upscale.py, the engine's upscale_clip)
+    upscale: bool = False
 
     def checkpoint(self, label, refmod=False) -> VideoCheckpoint:
         """The checkpoint a picker label names (the first when it names none)."""
@@ -236,6 +247,7 @@ class FamilyOption:
     #                                   check: tokens sent when ticked
     default: str = ""                 # entry text / "1" for a ticked check; a choice defaults to its first label
     hint: str = ""                    # the grey line under the control
+    explain: str = ""                 # web: a longer help behind an ⓘ beside the label (a blank line = a new paragraph)
     warn: str = ""                    # an amber line under the hint (web), with `warn_link` (an href) after it
     warn_link: str = ""
     featured: bool = False            # the row stands out (web): a soft accent panel, for a control worth noticing
@@ -266,6 +278,8 @@ class FamilyOption:
     batch_off: bool = False           # a check that reads one picture a step: off and greyed while Batch size is above 1
     requires: str = ""                # shown (and sent) only while this check is ticked ("KEY") or this choice is
     #                                   picked ("KEY=LABEL", matched as pick() matches)
+    advanced: bool = False            # web: drawn inside the row it `requires`, behind that row's Advanced toggle
+    #                                   (closed by default) - a tuned default whose numbers most people leave alone
     suggestions: tuple = ()           # entry: ready-made values offered in an editable dropdown ("6-49 · why")
     mode: str = ""                    # "finetune": shown and sent for a fine-tune only; "lora": for a LoRA only
     # a queued run's one-line summary shows this while the option is away from its default ("{}" = its value;
@@ -281,7 +295,15 @@ class FamilyOption:
     # with the tick ":N", after it the higher value with every Nth epoch at the lower; `slide_hint` replaces the hint
     slide: tuple = ()
     slide_hint: str = ""
+    # (note, value): a bracketed line above the Slide hint naming other known-good numbers, with "click here to try
+    # them", which puts `value` into the boxes. () = none
+    slide_alt: tuple = ()
     single: str = ""                  # Single's value to start with when the default is a Split or Slide value
+    # (old label, new label): a choice renamed, so a saved run, preset or queued run keeps its pick
+    choice_renamed: tuple = ()
+    # a Samples-tab choice also offered in Studio (and the Royale / Profiler renders), picked there on its own and kept
+    # in prefs (studio_opt_<KEY>); its tokens reach the driver as render options (WorkbenchEngine.render_options)
+    studio: bool = False
 
     def choice_labels(self):
         return [c[0] for c in self.choices]
@@ -290,6 +312,7 @@ class FamilyOption:
         """The choice label for a stored value: itself, else the label that contains it (an old setting's value -
         "ref2va" -> "Reference (ref2va)") or that it starts with, else the first (the default)."""
         v = str(value or "").strip()
+        v = dict(self.choice_renamed).get(v, v)
         labels = self.choice_labels()
         if v in labels:
             return v
@@ -356,6 +379,14 @@ class FamilyDescription:
     # chain - each frame also edits the previous frame's clean latent (LoRA Royale's sequential reference); the
     # original Klein engine's _build_ref_tokens. Shows the Strength boxes and the Sequential reference ticks
     reference_strength: bool = False
+    # with reference_strength: the Strength box sets how clean the model is told its reference is (MiniMax H3 Image:
+    # the noise its reference rows carry and the timestep they sit at) instead of scaling the reference's latents -
+    # the workbench passes it to generate as the option ref_strength (1 = as the model takes a reference, 0 = left out)
+    reference_strength_noise: bool = False
+    # an edit family's workbench reference keeps its own shape at Studio's (and Royale's) Reference MP, each side a
+    # multiple of this many pixels: every edit model packs a reference as tokens of its own size (Klein, Flux 3,
+    # Qwen Image, Fibo 2, MiniMax H3 Image). 32 suits them all (16x VAEs with 2 x 2 patches need it)
+    reference_grid: int = 32
     # the Extract tab's presets: (name, ((block id, multiplier), ...)) - the blocks kept and the scale each is
     # extracted at; an empty block list = every block. The tab adds Custom (a block pick). () = all blocks only
     extract_presets: tuple = ()
@@ -370,6 +401,9 @@ class FamilyDescription:
     prefs_note: str = ""
     fetch_note: str = ""
     fetch_optional_label: str = ""
+    # (label, url): one small link under the family's Download button in Preferences, opening the model's licence in a
+    # new tab. A link only - the licence's text and terms live in the family's guide (docs/drivers/CHECKLIST.md)
+    licence_link: tuple = ()
     # the "new model files" popup's opening line (the files themselves: ModelFile.announce)
     announce_intro: str = ""
 
@@ -434,6 +468,10 @@ class FamilyDescription:
     # breaks rather than degrade quietly.
     compile_payback_steps: dict = field(default_factory=dict)
     compile_boundary: str = "inside"
+    # "inside" only from this PyTorch (e.g. "2.15"): older ones keep the checkpoint outside - MOSS-Image's inside
+    # placement keeps 7-10 full-width activations a block on torch 2.10 against 2 on 2.15 (#324: an install pulled
+    # without updating PyTorch spilled into system RAM). "" = any version.
+    compile_inside_min_torch: str = ""
     compile_fullgraph: bool = True
     # measured peak GB when compiled: {precision: {"inside" | "outside": ((megapixels, GB), ...)}}. With it the compile
     # plan checks free VRAM: the family's boundary if it fits, else the checkpoint outside the graph, else uncompiled.
@@ -457,6 +495,10 @@ class FamilyDescription:
     # Clean-end share differs for a fine-tune and a LoRA
     kind_values: tuple = ()
     ft_regularisation: bool = True    # the fine-tune card offers a regularisation set (photos of the broad class)
+    # the Subjects card's Regularisation dataset (Standard LoRA and LoKR): a folder of ordinary pictures of the same
+    # kind of thing, trained alongside at its own LR multiplier, in place of DOP / Fizgig LoRA Isolation (#332). Off for
+    # the families whose items are clips or songs
+    lora_regularisation: bool = True
     # the Training tab's large-dataset hint: (rate, steps per epoch) - a standard LoRA whose learning rate (or
     # adaptive Min LR) is at least `rate`, on more than `steps` steps an epoch, gets a tip suggesting a cooler rate,
     # so the best point doesn't fall between two saved epochs. None turns the hint off for the family
@@ -514,6 +556,10 @@ class FamilyDescription:
     # {} = Auto just takes the first precision
     train_memory: dict = field(default_factory=dict)
     own_plan: bool = False            # no train_memory: the driver plans precision + swap itself (plan_run, plan_pictures)
+    # Block swap through an H2D ring (MiniMax H3 Image): the ring's card slots, each holding a streamed block, so the
+    # first this-many swapped blocks free no card memory; train_memory's GB per swapped block is then per block past
+    # them (quant.swap_saved_gb). 0: every swapped block frees its share (the exchange offloaders)
+    swap_ring_slots: int = 0
     # the same figures for a card under 20 GB, where the trainer parks the model for each preview's decode and caps the
     # preview at 768 px (train._small_card_previews) - so train_memory's big-card preview peak doesn't apply there.
     # Measured on a small card, or training's own peak without the preview. {} = train_memory everywhere.
@@ -557,6 +603,9 @@ class FamilyDescription:
     adaptive_lr_clip_signal: bool = False
     adaptive_lr: bool = True          # the Adaptive LR control (off: hidden, never sent - MiniMax H3)
     loss_watch: bool = True           # the per-image loss watch toggles (off: hidden, never sent - MiniMax H3)
+    # Several captions per picture (#300): each line of a caption file its own text cache, one picked each step - the
+    # shared text cache (families/cache.py) does it; off for a family that caches text its own way (H3, ACE-Step)
+    multi_caption: bool = True
     # Training maps (training/train_maps.py): where a few fixed pictures are still wrong and where the LoRA acts, each
     # epoch - through the driver's noise_latents / predict / map_target, stills (4-D latents) only
     training_maps: bool = True
@@ -572,6 +621,10 @@ class FamilyDescription:
     # masked training (fizgig/dataset/masks.py): the driver's training_loss takes loss_mask; opt in, so a family added
     # later never gets a tick its driver can't honour
     masked_training: bool = False
+    # Element boost (an experiment, the loss weight of one part of each still early in a run; masks.face_box /
+    # element_map): tuned on MOSS-Image only, so only a family that opts in shows it (Peter, 10 Nov 2026). Needs
+    # masked_training too (the driver's training_loss takes loss_mask)
+    element_boost: bool = False
     # see-through pictures (an RGBA VAE: Qwen Image 2.1): the latent cache keeps a picture's alpha when some of it is
     # transparent, and the driver's decode returns RGBA when the render is; off: the alpha is dropped, as for RGB VAEs
     rgba: bool = False
@@ -621,6 +674,11 @@ class FamilyDescription:
     #                                   training_loss(diff_ref=, diff_weight=) and noise_latents / predict
     slider_guidance: float = 2.0      # a prompt slider's default push strength (the Training tab box when empty)
     slider_sources: tuple = ("pairs", "prompts")   # where a slider's two ends come from (one = no chooser shown)
+    # the Samples tab's First frame / Last frame pictures: every clip preview starts / ends on them (("first", "last");
+    # the driver takes preview_keyframes={...} and conditions its clip on them). () = no rows. MiniMax H3 (#376)
+    preview_keyframes: tuple = ()
+    slider_min_side: int = 0          # a prompt slider's practice pictures are at least this square side, whatever
+    #                                   Target Megapixels says (0 = no floor)
     # the Kind of training row in the family's own words: ((kind, radio label, hint), ...) for "standard" / "edit" /
     # "slider" / "finetune"; "" keeps the shared text (which speaks of photos and looks). () = all shared
     kind_notes: tuple = ()
@@ -651,6 +709,8 @@ class FamilyDescription:
     # the text cache's padding is dropped before every step (only the tokens its <name>__attention_mask marks are
     # used, in order), so a training share can send it trimmed to those and pad it back on the helper (Krea 2: 512
     # tokens kept, ~80 used - 31.5 MB a caption trimmed to ~5 MB)
+    # - and its text cache is written that way on disk too, padded back as it loads
+    # (dataset/compact_text.py)
     text_cache_trim: bool = False
     workbench_follows_samples: bool = False   # Repair Studio / Royale previews take the Samples tab's steps,
     #                                   CFG, negative prompt and turbo strength (else the family's fixed preview recipe)
@@ -668,7 +728,12 @@ class FamilyDescription:
     # long side to this many px (quicker, but a 1 MP model looks worse below its size: MOSS-Image). 0 = no tick
     preview_small_card_option: int = 0
     preview_height: int = 1024
+    # sizes beyond the Samples tab's usual list (form.SIZES, up to 2048) for a model made for bigger pictures: H3 Image
+    # works at 4-20 MP (#348). The default stays preview_width / preview_height
+    preview_more_sizes: tuple = ()
     repair_size: int = 768            # Repair Studio's starting preview size (its Res dropdown) for the family
+    # Studio's Width / Height go past the shared list to these (a model made for very large pictures); () = the list
+    studio_more_sizes: tuple = ()
     block_activity: bool = False      # Repair Studio lights each block's slider as the song plays (BlockMeter)
     repair_default_strength: float = 1.0   # Repair Studio's primary / donor "at strength" on a family switch (ACE-Step 0.5)
     preview_speed_lora: str = ""      # name of the SpeedLoRA previews use when its file is set in Preferences
@@ -690,6 +755,12 @@ class FamilyDescription:
     # generic video engine, families/video_workbench.py). H3 brings its own for keyframes, references and RefMod on
     # top of the shared clip contract. Built as Class(description).
     workbench_engine: str = ""
+    # Frankenstein mode in Studio (families/frankenstein.py): base DiTs this one's blocks blend with, each (pref key of
+    # the other DiT, its name, pref key of a LoRA baked into its side or "", that LoRA's strength). () = no such mode
+    frankenstein_with: tuple = ()
+    # Frankenstein mode's built-in presets: (name, ((block id, blend weight 0..1), ...)) - every other block at 0 (the
+    # loaded model's own). Shown in Studio's preset menu in the mode, in place of repair_presets
+    frankenstein_presets: tuple = ()
     # a video family's clip render regimes in the workbench: ((name, steps, speed LoRA strength), ...) - H3's "dial"
     # (the fast loop) and "confirm" (the render that matches training previews). () = one regime, the speed LoRA's
     # own steps and strength (or the default sampling without one)
@@ -749,6 +820,10 @@ class FamilyDescription:
     def load_driver(self):
         """Instantiate the family's FamilyDriver (imported lazily: the description stays importable without torch)."""
         import importlib
+        from fizgig.utils.gpu_backend import fix_rocm_sdpa_masks
+        fix_rocm_sdpa_masks()          # AMD: before any model attends (#341, #343); no-op on NVIDIA
+        from fizgig.modules import rocm_conv
+        rocm_conv.install()            # AMD: VAE-sized convolutions in bands of rows (#404); no-op on NVIDIA
         mod, _, cls = self.driver.partition(":")
         drv = getattr(importlib.import_module(mod), cls)()
         drv.description = self
@@ -759,6 +834,18 @@ class FamilyDescription:
         or above it; 1 past the last, or for a family with none. Torch-free: the Training tab's note reads it."""
         at = [p for p in (self.batch_auto or ()) if p[0] + 0.01 >= float(megapixels)]
         return int(min(at)[1]) if at else 1
+
+    def streams_blocks(self, precision):
+        """Whether a `precision` base can stream blocks (block swap). Any base but a 4-bit one; NF4 / HQQ only where
+        train_memory has a measured GB saved per swapped block for it (MiniMax H3 Image's rings) - everywhere else
+        the 4-bit weights aren't .weight and quant.load_base drops the swap. Torch-free (web/oom reads it)."""
+        if precision not in ("nf4", "hqq"):
+            return True
+        fig = (self.train_memory or {}).get(precision)
+        try:
+            return float(fig[1]) > 0
+        except (TypeError, ValueError, IndexError, KeyError):
+            return False
 
     def workbench_engine_class(self):
         """The class make_workbench_engine builds - read for its capabilities (supports_keyframes, ...) before any

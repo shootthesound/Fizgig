@@ -13,7 +13,7 @@ Two things matter for a LoRA and pull against the "more optimizers is better" in
   produce a fried LoRA and a bug report, so `create_optimizer` warns loudly on the record when
   the LR looks wrong for the family. Prodigy estimates the rate itself (`d`) and takes `lr=1.0` as a
   multiplier; Muon with `adjust_lr_fn=match_rms_adamw` matches AdamW's step size, so AdamW's rates
-  apply. (CAME stays out; see the note above _CATALOG.)
+  apply. CAME runs at the rate it is given, like Adafactor.
 
 Free-form `module.path.ClassName` is accepted too, so a user who pip-installs something exotic
 does not need a Fizgig release to use it.
@@ -23,7 +23,9 @@ from __future__ import annotations
 
 import ast
 import importlib
+import importlib.util
 import logging
+import math
 
 import torch
 
@@ -34,6 +36,7 @@ logger = logging.getLogger(__name__)
 PRODIGY_DEFAULT_ARGS = "decouple=True weight_decay=0.01 d_coef=1.0 use_bias_correction=True safeguard_warmup=True"
 MUON_DEFAULT_ARGS = "adjust_lr_fn=match_rms_adamw weight_decay=0.01 momentum=0.95 nesterov=True ns_steps=5"
 NEW_OPTIMIZERS = ("prodigy", "muon", "automagic4")    # added with #292; they never fall back to AdamW
+AUTOMAGIC4_MAX_LR = 2.5e-4    # Automagic v4's rate never climbs past this unless Optimizer Args sets max_lr
 
 
 # name -> (import to test, one-line description shown in the GUI/CLI help)
@@ -45,7 +48,7 @@ NEW_OPTIMIZERS = ("prodigy", "muon", "automagic4")    # added with #292; they ne
 # via the full module.path.ClassName form.
 # Prodigy came back with #292 (@Murf-Code): vendored (fizgig/training/prodigy.py, no package),
 # Adaptive LR and the scheduler stand down for it (owns_its_rate), and it never falls back to
-# AdamW. CAME stays out; Adafactor came back at a fixed rate (#312, see its entry).
+# AdamW. Adafactor came back at a fixed rate (#312, see its entry), and CAME the same way (#416).
 _CATALOG = {
     "adamw8bit":          ("bitsandbytes", "AdamW, 8-bit state (default — the validated recipe)"),
     "adamw":              (None,           "AdamW, fp32 state, CUDA-fused where available"),
@@ -53,6 +56,12 @@ _CATALOG = {
     # and the scheduler drive it like any other: the old bugs came from relative_step's lr=None. Every full
     # fine-tune trains on it by default.
     "adafactor":          ("transformers",  "Adafactor - factored state, far smaller than AdamW's; the fine-tune default"),
+    # Back 28 Nov 2026 (#416), vendored (fizgig/training/came.py, MIT): an Adafactor variant that divides each step
+    # by how unsteady the update has been. It has no rate of its own, so the Learning Rate box, Adaptive LR and the
+    # scheduler drive it like AdamW - but at the same rate its steps are larger than AdamW's where the update holds
+    # steady (4-30x on a LoRA-shaped toy, 28 Nov 2026).
+    "came":               (None,           "CAME - Adafactor's small state; steps grow where the update holds "
+                                            "steady, so they run larger than AdamW's at the same learning rate"),
     "pagedadamw8bit":     ("bitsandbytes", "AdamW8bit that pages state to CPU under pressure"),
     "ademamix8bit":       ("bitsandbytes", "AdEMAMix — second slow EMA, aimed at long runs"),
     "pagedademamix8bit":  ("bitsandbytes", "AdEMAMix8bit with CPU paging"),
@@ -71,7 +80,8 @@ _CATALOG = {
     # sensitive weights and a rate controller that settles instead of annealing to zero.
     "automagic4":         (None,           "Automagic v4 (Ostris) — like v3, sets its own learning rate, and evens "
                                             "out how hard each weight is pushed; the LR box is its start, 1e-6 "
-                                            "recommended"),
+                                            "recommended; it never climbs past 2.5e-4 (max_lr= in "
+                                            "Optimizer Args changes that)"),
 }
 
 DEFAULT_OPTIMIZER = "adamw8bit"
@@ -91,15 +101,23 @@ def ft_optimizer(name) -> str:
     return n if n in FT_OPTIMIZERS else FT_DEFAULT_OPTIMIZER
 
 
-def available_optimizers() -> list[str]:
-    """Catalog entries whose backing package is actually importable on this machine."""
+def available_optimizers(*, probe: bool = True) -> list[str]:
+    """Catalog entries with their backing package available.
+
+    UI discovery uses probe=False: check installation without loading optional
+    native libraries (notably bitsandbytes' ROCm runtime) merely to draw a combo.
+    Actual optimizer construction still imports and validates its implementation.
+    """
     out = []
     for name, (module, _desc) in _CATALOG.items():
         if module is None:
             out.append(name)
             continue
         try:
-            importlib.import_module(module)
+            if probe:
+                importlib.import_module(module)
+            elif importlib.util.find_spec(module) is None:
+                continue
             out.append(name)
         except Exception:
             pass
@@ -177,8 +195,102 @@ def group_rates(optimizer) -> str:
         rates = fn()
     except Exception:
         return ""
+    brakes = automagic4_brakes(optimizer)          # Automagic v4: each group's working rate (rate x mean brake)
+    if brakes:
+        rates = [r * b for r, (b, _s) in zip(rates, brakes)]
     return "  ".join(f"{g.get('family', i)} {r:.2e}"
                      for i, (g, r) in enumerate(zip(optimizer.param_groups, rates)))
+
+
+@torch.no_grad()
+def automagic4_brakes(optimizer):
+    """Automagic v4's brake per param group, read from its state after the last step: [(mean balance, share of
+    weights braked), ...], or None for another optimizer. v4 sits at its rate (usually its cap) and multiplies each
+    weight's step by balance = min(1, reference / sensitivity), sensitivity = sqrt(bias-corrected second moment)
+    (automagic4.py _update_param, recomputed here from the same state so the vendored file stays upstream's). The
+    weights' real movement is the rate times the balance, so the rate alone reads as a flat line at the cap (#349,
+    #353). Element-weighted; a param with no reference yet (the measuring first step) counts as unbraked. One GPU sync
+    per call: the caller reads it now and then, not every step."""
+    if optimizer is None or optimizer.__class__.__name__ != "Automagic4":
+        return None
+    out = []
+    for group in optimizer.param_groups:
+        sums, counts = [], []          # per param: (sum of balance, number braked) as GPU scalars, read once below
+        unbraked = n = 0
+        for p in group["params"]:
+            st = optimizer.state.get(p)
+            if not st or "step" not in st:
+                continue
+            n += p.numel()
+            ref = st.get("sens_ref")
+            if ref is None:
+                unbraked += p.numel()
+                continue
+            bias = 1.0 - group["beta2"] ** int(st["step"])
+            if p.dim() >= 2:
+                inv = optimizer._approx_sq_grad(st["exp_avg_sq_row"].float(), st["exp_avg_sq_col"].float())
+            else:
+                inv = (st["exp_avg_sq"].float() + group["eps"]).rsqrt()
+            bal = inv.mul_(ref.float() * math.sqrt(bias)).clamp_(max=1.0)
+            sums.append(bal.sum().double() if not sums else bal.sum().double().to(sums[0].device))
+            counts.append((bal < 1.0).sum().double().to(sums[0].device))
+            del bal, inv
+        if not n:
+            out.append((1.0, 0.0))
+            continue
+        bsum = float(torch.stack(sums).sum()) if sums else 0.0
+        braked = float(torch.stack(counts).sum()) if counts else 0.0
+        out.append(((bsum + unbraked) / n, braked / n))
+    optimizer._fizgig_brakes = out             # the last reading, for the bar and the step log without another sync
+    return out
+
+
+def automagic4_braked(optimizer):
+    """The share of weights Automagic v4 braked at the last reading (automagic4_brakes), averaged over its groups;
+    None for another optimizer or before the first reading. No GPU work."""
+    out = getattr(optimizer, "_fizgig_brakes", None) if optimizer is not None else None
+    return sum(s for _b, s in out) / len(out) if out else None
+
+
+def automagic4_refs(optimizer):
+    """Each param group's sensitivity reference (Automagic v4's _group_ref, measured on its first steps: a weight more
+    sensitive than this is braked), as floats; None for another optimizer."""
+    refs = getattr(optimizer, "_group_ref", None) if optimizer is not None else None
+    if optimizer is None or optimizer.__class__.__name__ != "Automagic4" or refs is None:
+        return None
+    return [float(r.float().mean()) if r is not None else None for r in refs]
+
+
+def shown_lr(optimizer) -> float:
+    """The rate to show (the run card, the loss chart's rate line, the epoch log): optimizer_lr, except Automagic v4,
+    whose working rate is each group's rate times its mean brake (automagic4_brakes), averaged over the groups."""
+    brakes = automagic4_brakes(optimizer)
+    if not brakes:
+        return optimizer_lr(optimizer)
+    try:
+        rates = optimizer.get_learning_rates()
+    except Exception:
+        return optimizer_lr(optimizer)
+    return sum(r * b for r, (b, _s) in zip(rates, brakes)) / max(1, len(rates))
+
+
+def automagic4_detail(optimizer) -> str:
+    """For the epoch log: "rate 2.50e-04 x mean brake 0.41, 63% of weights braked", or "" for another optimizer."""
+    brakes = automagic4_brakes(optimizer)
+    if not brakes:
+        return ""
+    try:
+        rates = optimizer.get_learning_rates()
+    except Exception:
+        return ""
+    k = max(1, len(rates))
+    refs = automagic4_refs(optimizer) or []
+    names = [g.get("family", str(i)) for i, g in enumerate(optimizer.param_groups)]
+    ref = "  ".join((f"{n} {r:.2e}" if len(refs) > 1 else f"{r:.2e}")     # one group: no "0" label
+                    for n, r in zip(names, refs) if r is not None)
+    return (f"rate {sum(rates) / k:.2e} x mean brake {sum(b for b, _s in brakes) / k:.2f}, "
+            f"{100 * sum(s for _b, s in brakes) / k:.0f}% of weights braked"
+            + (f"; sensitivity references {ref}" if ref else ""))
 
 
 def owns_its_rate(optimizer) -> bool:
@@ -294,6 +406,9 @@ def create_optimizer(name: str, params, lr: float, args_str: str = "",
             for k, v in (("scale_parameter", False), ("relative_step", False), ("warmup_init", False)):
                 kwargs.setdefault(k, v)
             opt = Adafactor(params, lr=lr, **kwargs)
+        elif key == "came":
+            from fizgig.training.came import CAME             # the vendored copy only, never a package
+            opt = CAME(params, lr=lr, **kwargs)
         elif key == "adamw":
             # Fused AdamW is one CUDA kernel over all 264 factors instead of a Python loop —
             # the "CUDA optimizer" the comparison thread was pointing at. Requires every param
@@ -328,6 +443,10 @@ def create_optimizer(name: str, params, lr: float, args_str: str = "",
         elif key == "automagic4":
             from fizgig.training.automagic4 import Automagic4
             kwargs.setdefault("fused", False)     # as v3: the H3 loop works on grads between backward and step
+            # a ceiling: upstream's max_lr default (1e3) is only an overflow guard, and v4's controller doesn't
+            # anneal, so it can climb far past what trains cleanly (Peter, 12 Nov 2026). max_lr= in Optimizer
+            # Args overrides it.
+            kwargs.setdefault("max_lr", AUTOMAGIC4_MAX_LR)
             opt = Automagic4(params, lr=lr, **kwargs)
         elif "." in name:
             module_path, cls_name = name.rsplit(".", 1)

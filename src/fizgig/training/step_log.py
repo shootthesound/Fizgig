@@ -39,12 +39,14 @@ class StepLog:
         except OSError:
             self.path = None                 # a read-only folder: the graph is simply not there
 
-    def add(self, step, epoch, loss, lr=None):
+    def add(self, step, epoch, loss, lr=None, braked=None):
         if self.path is None:
             return
         rec = {"s": int(step), "e": int(epoch), "l": round(float(loss), 6)}
         if lr is not None:
             rec["lr"] = float(f"{lr:.6g}")
+        if braked is not None:                     # Automagic v4: the share of weights braked (0-1)
+            rec["b"] = round(float(braked), 4)
         self.buf.append(json.dumps(rec) + "\n")
         if len(self.buf) >= FLUSH_EVERY:
             self.flush()
@@ -137,7 +139,9 @@ def read(path, max_points=4000):
             epochs.append([r[1], r[0]])
             last = r[1]
     k = max(1, -(-len(rows) // max_points))
-    pts = rows[::k]
+    # every k-th step, plus every step that carries a learning rate: the rate is recorded only now and then (every
+    # 20th step), and a stride that misses those steps would leave the graph with no LR line at all
+    pts = [r for i, r in enumerate(rows) if i % k == 0 or r[3] is not None]
     if rows and pts[-1] is not rows[-1]:
         pts.append(rows[-1])
     return {"points": pts, "epochs": epochs, "steps": len(rows), "stride": k, "epoch_mean": epoch_means(rows),

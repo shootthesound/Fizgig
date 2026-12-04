@@ -15,6 +15,8 @@ import sys
 import threading
 import traceback
 
+import torch
+
 EV = "@@EV "
 _out_lock = threading.Lock()
 
@@ -34,11 +36,39 @@ def _auto_swap():
     try:
         import torch
         if torch.cuda.is_available():
-            gb = torch.cuda.get_device_properties(0).total_memory / (1024 ** 3)
+            gb = torch.cuda.get_device_properties(torch.cuda.current_device()).total_memory / (1024 ** 3)
             return 0 if gb >= 15 else 12 if gb >= 10 else 16
     except Exception:
         pass
     return 0
+
+
+FRANK_ROOM_GB = 4.5   # on top of the loaded model: a 2560 x 2560 render (3.7 GB measured on H3 Image) + the blend's own
+
+
+def _fit_swap(desc, dit_path, only_if_short_gb=None):
+    """Block swap sized to this card: the fewest streamed blocks that leave room for the int8 model and a render up to
+    2560. only_if_short_gb: only when the model plus that much doesn't fit (else Studio's own Auto). Free memory counts
+    what this process already holds (a model loaded before)."""
+    from fizgig.families.quant import free_vram_gb, swap_blocks_for
+    try:
+        drv = desc.load_driver()
+        gb = drv.dit_gb(dit_path)
+        cap = drv.max_blocks_to_swap()
+        free = free_vram_gb()
+        if not os.environ.get("FIZGIG_SIM_VRAM_GB", "").strip():   # the simulated figure already counts it
+            free += torch.cuda.memory_reserved() / 1024 ** 3
+    except Exception:                            # noqa: BLE001 - no file, no card: Studio's own Auto stands
+        return _auto_swap()
+    if only_if_short_gb is not None and free >= gb + only_if_short_gb:
+        return _auto_swap()
+    per = ((getattr(desc, "train_memory", None) or {}).get("int8") or (0, 0))[1] or gb / max(1, cap + 2)
+    return min(cap, swap_blocks_for(desc, per, gb + FRANK_ROOM_GB - free))
+
+
+def _frank_swap(desc, dit_path):
+    """Frankenstein mode's Auto block swap (_fit_swap, always)."""
+    return _fit_swap(desc, dit_path)
 
 
 def _blocks(eng):
@@ -59,12 +89,15 @@ def cmd_load(c):
     if desc is None:
         raise ValueError(f"Unknown model: {c['family']}")
     plan = dict(c["plan"])
+    ro = plan.pop("render_options", None) or {}
+    frank = plan.pop("frankenstein", None)      # Frankenstein mode: another base DiT blended in (no LoRA)
     if plan.pop("use_checkpoint_sampling", False):
         ck = desc.preview_checkpoint()
         plan["preview_sampling"] = ck[1] if ck else None
     else:
         plan["preview_sampling"] = None
-    if str(plan.get("blocks_to_swap", "")).lower().startswith("auto"):
+    auto_swap = str(plan.get("blocks_to_swap", "")).lower().startswith("auto")
+    if auto_swap and not (torch.version.hip and desc.key == "krea2"):
         plan["blocks_to_swap"] = _auto_swap()
     with _engine_lock:
         eng = S["engine"]
@@ -76,7 +109,8 @@ def cmd_load(c):
         if eng is None:
             eng = desc.make_workbench_engine()
         S["engine"], S["desc"] = eng, desc
-        S["plan_sig"] = json.dumps(c["plan"], sort_keys=True, default=str)
+        S["plan_sig"] = _plan_sig(c["plan"])
+        eng.render_options = dict(ro)
         S["nolora_out"] = S["nolora_song"] = None
         S["mix_files"] = {}
         eng.turbo_preview = bool(c.get("turbo", True))
@@ -90,12 +124,31 @@ def cmd_load(c):
         eng.on_step = lambda done, total: emit(ev="step", done=done, total=total)
         emit(ev="status", text=c.get("status") or f"Loading {desc.display_name}…")
         eng.plan_canvas = tuple(c["canvas"]) if c.get("canvas") else None   # H3 Auto: room for this clip
+        if frank:
+            # Frankenstein mode plans its own load: int8 always (the blend works on int8 codes: Auto could pick 4-bit
+            # on a small card), and on Auto just enough block swap for the model and a render up to 2560 - Studio's
+            # Auto (none from 16 GB up) can't hold H3 Image's 21 GB on a 16 or 24 GB card
+            plan["precision"] = "int8"
+            if auto_swap:
+                plan["blocks_to_swap"] = _frank_swap(desc, plan.get("dit_path", ""))
+        elif auto_swap and getattr(desc, "swap_ring_slots", 0) and not getattr(desc, "video_workbench", False):
+            # a model that streams its int8 blocks through a ring (H3 Image): Studio's Auto streams nothing from 16 GB
+            # up, and its 21 GB model can't load on a 16 GB card - stream enough when it doesn't fit at all; a card
+            # that holds it (24 GB and up) keeps Studio's own Auto
+            plan["blocks_to_swap"] = _fit_swap(desc, plan.get("dit_path", ""), only_if_short_gb=1.0)
         eng.ensure_pipeline(**plan)
         emit(ev="status", text="Loading the LoRA…")
-        eng.load_primary(c["primary"])
-        if c.get("donor"):
+        eng.load_primary("" if frank else c["primary"])
+        if frank:
+            emit(ev="status", text=f"Frankenstein mode: reading {frank.get('name') or 'the other model'}'s blocks…")
+            eng.frankenstein(frank["path"], (frank["lora"], frank["strength"]) if frank.get("lora") else None)
+        elif c.get("donor"):
             eng.load_donor(c["donor"])
-        emit(ev="loaded", family=desc.key, primary=c["primary"], donor=c.get("donor") or "", **_blocks(eng))
+        emit(ev="loaded", family=desc.key, primary="" if frank else c["primary"], donor="" if frank else
+             (c.get("donor") or ""), up_room=eng.upscale_room() if hasattr(eng, "upscale_room") else None,
+             frankenstein=(frank or {}).get("name") or "",
+             frank_out=(os.path.splitext(getattr(eng, "dit_path", "") or "")[0] + "_frankenstein.safetensors")
+             if frank else "", **_blocks(eng))
 
 
 def cmd_donor(c):
@@ -120,6 +173,14 @@ def cmd_settings(c):
     if c.get("preview_settings") is not None:
         eng.preview_settings = c["preview_settings"]
         eng._invalidate_baseline_cache()
+    if c.get("render_options") is not None:      # Studio's own pick of a Samples-tab choice (the sampler)
+        eng.render_options = dict(c["render_options"])
+        eng._invalidate_baseline_cache()
+
+
+def _plan_sig(plan):
+    """A plan's identity: what needs a fresh load. Render options (the sampler) apply to the next render instead."""
+    return json.dumps({k: v for k, v in plan.items() if k != "render_options"}, sort_keys=True, default=str)
 
 
 def _state(d):
@@ -149,26 +210,33 @@ def _render(c):
             S["notes"] = {}
             if not getattr(S["desc"], "video_workbench", False):
                 S["notes"].update(_apply_mix(eng, c.get("mix")))
-            emit(ev="status", text=c.get("status") or "Generating preview…")
+            emit(ev="status", text=c.get("status") or "Rendering…")
             out = c["out_dir"]
             os.makedirs(out, exist_ok=True)
             desc = S["desc"]
             nolora = None                        # the No-LoRA pane's render, after the pair is up
+            same = False                         # the Tweaked render is the Baseline (nothing moved: Studio's maps)
             if getattr(desc, "video_workbench", False):
                 paths, nolora = _render_clips(eng, desc, st, c, out, gen)
             elif getattr(desc, "audio_workbench", False):
                 paths, nolora = _render_songs(eng, st, c, out, gen)
             else:
-                base = eng.generate_baseline(st)
-                paths = {"baseline": os.path.join(out, f"baseline_{gen}.png")}
-                base.save(paths["baseline"])
+                # only the panes on screen render (the page's arrows hide one: "tweaked" / "baseline" / "both")
+                panes = c.get("panes") or "both"
                 same = eng.same_as_baseline(st)                 # nothing moved: one render for both panes
-                if not same:                                    # the Baseline shows while the Tweaked one renders
-                    emit(ev="baseline_ready", gen=gen, baseline=paths["baseline"])
-                tweak = base if same else eng.generate_preview(st)
-                paths["tweaked"] = os.path.join(out, f"tweaked_{gen}.png")
-                tweak.save(paths["tweaked"])
-            emit(ev="rendered", gen=gen, nolora_pending=nolora is not None, notes=S.get("notes"), **paths)
+                paths = {"baseline": "", "tweaked": ""}
+                base = None
+                if panes != "tweaked" or same:
+                    base = eng.generate_baseline(st)
+                    paths["baseline"] = os.path.join(out, f"baseline_{gen}.png")
+                    base.save(paths["baseline"])
+                    if not same and panes != "baseline":        # the Baseline shows while the Tweaked one renders
+                        emit(ev="baseline_ready", gen=gen, baseline=paths["baseline"])
+                if panes != "baseline":
+                    tweak = base if same else eng.generate_preview(st)
+                    paths["tweaked"] = os.path.join(out, f"tweaked_{gen}.png")
+                    tweak.save(paths["tweaked"])
+            emit(ev="rendered", gen=gen, nolora_pending=nolora is not None, notes=S.get("notes"), same=bool(same), **paths)
             _tidy(out, gen)
             if nolora is not None:               # as the desktop: the pair first, then the base model's own
                 try:
@@ -187,7 +255,7 @@ def _render(c):
             emit(ev="error", where="render", gen=gen,
                  msg=(("Out of VRAM for this clip: fewer frames, a smaller canvas, or Base: Stream blocks (the exact "
                        "base with room for the biggest clips)." if getattr(S["desc"], "video_workbench", False) else
-                       "Out of VRAM for this preview: a smaller Width / Height, or more inference block swap in Preferences.")
+                       "Out of VRAM for this render: a smaller Width / Height, or more inference block swap in Preferences.")
                       if "out of memory" in msg.lower() else msg), trace=traceback.format_exc()[-2000:])
 
 
@@ -209,7 +277,9 @@ def _cond(eng, c, width, height, frames):
             continue
         img = flatten(open_upright(path))
         rect = k.get("rect")
-        if rect:                                 # the box placed for another W x H: its shape now, centred inside it
+        if rect and ref and k.get("free"):       # a reference cropped free (Studio's Free crop): used as drawn
+            rect = tuple(int(v) for v in rect)
+        elif rect:                               # the box placed for another W x H: its shape now, centred inside it
             x0, y0, x1, y1 = (int(v) for v in rect)
             c = _centre_crop((x1 - x0, y1 - y0), width, height)
             rect = (x0 + c[0], y0 + c[1], x0 + c[2], y0 + c[3])
@@ -284,6 +354,8 @@ def _render_clips(eng, desc, st, c, out, gen):
     st.preview_width, st.preview_height, st.preview_frames = width, height, frames
     st.keyframes, st.references = _cond(eng, c, width, height, frames)
     eng.speed_boost = bool(v.get("speed_boost"))      # the Studio's H3 tick: the first half of the steps at half size
+    eng.clip_pieces = bool(v.get("pieces"))           # the Studio's In pieces tick: a long clip built piece by piece
+    eng.clip_piece_frames = int(v.get("piece") or 0)  # each piece's length (the box beside the tick); 0 = 124
     eng.clip_negative = v.get("negative")             # the page's Negative (used when the render runs with CFG)
     opts = dict(frames=frames, regime="custom", steps=int(v.get("steps") or 4),
                 turbo_strength=float(v.get("turbo") if v.get("turbo") not in (None, "") else 1.0),
@@ -293,12 +365,182 @@ def _render_clips(eng, desc, st, c, out, gen):
     import torch
     torch.cuda.reset_peak_memory_stats()
     rest = torch.cuda.memory_allocated() / 2**30
-    base = eng.baseline_clip(st, cache=None, **opts)
-    if _clip_same_as_baseline(eng, st):
-        # nothing moved: the tweaked clip IS the baseline - one render for both panes, as the picture path does
-        tweak = base
-    else:
-        tweak = None
+    lb = v.get("loop_back")
+    if lb:
+        # Continue / Loop back: the clip in the Tweaked pane gets a new clip after it on this prompt, starting on
+        # its last frame. Loop back also ends it on the clip's first frame, and the kept clip stays the one before
+        # the return (another prompt makes another return). Continue keeps its result, so pressing it again carries
+        # on from there and a Loop back after it returns to the very start
+        last = S.get("last_clip")
+        if not last or last.get("engine") is not eng or not hasattr(eng, "loop_back_clip"):
+            raise ValueError("Render a clip first: Continue and Loop back add to the clip in the Tweaked pane.")
+        st.preview_width, st.preview_height, st.keyframes = last["width"], last["height"], None
+        if str(lb.get("prompt") or "").strip():
+            st.prompt = str(lb["prompt"]).strip()
+        loop = bool(lb.get("loop", True))
+        tweak = eng.loop_back_clip(st, last["clip"], frames_new=int(lb.get("frames") or 0) or last["base_frames"],
+                                   loop=loop, **opts)
+        if not loop:
+            last["clip"], last["base"] = tweak, None
+        last["shown"] = tweak                           # what Upscale works on: the clip in the pane, return included
+        png = os.path.join(out, f"tweaked_{gen}.png")
+        paths = {"baseline": "", "baseline_media": "", "tweaked": png,
+                 "tweaked_media": _write_clip(tweak, png, os.path.join(out, f"tweaked_{gen}.mp4"), fps, rate)}
+        torch.cuda.empty_cache()
+        return paths, None
+    up = v.get("upscale") if hasattr(eng, "upscale_clip") else None
+
+    def upscaled(state, clip, w0, h0, preview=0):
+        """Upscale (the page's fold): the clip made again at the fold's size, a section at a time."""
+        own = str(up.get("prompt") or "").strip()
+        if own:                                         # Edit prompt: the upscale's own prompt, the sliders as they are
+            import copy
+            state = copy.copy(state)
+            state.prompt = own
+        big = eng.upscale_clip(state, clip, preview=preview, width=int(up.get("width") or 0) or int(w0 * 1.5),
+                               height=int(up.get("height") or 0) or int(h0 * 1.5), denoise=up.get("denoise"),
+                               steps=int(up.get("steps") or 0) or None, section=int(up.get("section") or 0),
+                               first_guide=up.get("first_guide", True), last_guide=up.get("last_guide", True),
+                               guide=up.get("guide") or "light",
+                               bias=float(up.get("bias") or 0.0), low=float(up.get("low") or 0.0),
+                               turbo_strength=opts["turbo_strength"])
+        print(f"[studio] upscale to {big['upscaled'][0]}x{big['upscaled'][1]}, denoise {big['upscaled'][2]}, "
+              f"{big['upscaled'][3]} step(s), {big['upscaled'][4]} section(s): peak "
+              f"{torch.cuda.max_memory_allocated() / 2**30:.2f} GB allocated (base {getattr(eng, 'base_plan', None)})",
+              flush=True)
+        return big
+
+    def up_panes(low_t, low_b, w0, h0, n):
+        """The two panes after an upscale of the fold's pick (the Tweaked clip, the Baseline or both): the larger clip
+        where one was made, the clip as rendered in the other. The Baseline is upscaled on the Baseline's own sliders;
+        with nothing moved the two are one clip, upscaled once."""
+        which = str(up.get("which") or "tweaked")
+        if which == "baseline" and low_b is None:
+            raise ValueError("There is no Baseline clip to upscale: it was not rendered (its pane was hidden, or the "
+                             "clip came from Continue or Loop back). Upscale the Tweaked clip, or show the Baseline "
+                             "and render again.")
+        big_t = upscaled(st, low_t, w0, h0) if which in ("tweaked", "both") and low_t is not None else None
+        big_b = None
+        if which in ("baseline", "both") and low_b is not None:
+            big_b = big_t if (low_b is low_t and big_t is not None) else upscaled(eng._base_like(st, n, True), low_b,
+                                                                                  w0, h0)
+        got = {"baseline": "", "baseline_media": ""}
+        for pane, clip in (("baseline", big_b or low_b), ("tweaked", big_t or low_t)):
+            if clip is not None:
+                p = os.path.join(out, f"{pane}_{gen}.png")
+                got[pane], got[pane + "_media"] = p, _write_clip(clip, p, os.path.join(out, f"{pane}_{gen}.mp4"), fps,
+                                                                 rate)
+        return got
+
+    def video_clip():
+        """Upscale's own video (the fold's Video row): the picked stretch of the file, cut to the placed box in the
+        upscale's shape, at the model's frame rate, with its sound -> (clip, its width, its height). Never made
+        larger here (the upscale does that); read once per file, stretch, box and size."""
+        from fizgig.minimax import upscale as _up
+        from fizgig.utils import video_in
+        lv = up.get("video") or {}
+        path = str(lv.get("path") or "")
+        if not os.path.isfile(path):
+            raise ValueError("The video to upscale isn't there any more. Choose it again in the Upscale fold.")
+        info = video_in.info(path)
+        vw, vh = info["width"], info["height"]
+
+        def snap(n):
+            return max(256, int(round(float(n) / 32)) * 32)
+        to_w, to_h = snap(up.get("width") or vw), snap(up.get("height") or vh)
+        rect = lv.get("rect")
+        if rect:                                 # the box placed for another shape: this shape, centred inside it
+            x0, y0, x1, y1 = (int(v) for v in rect)
+            x0, y0, x1, y1 = max(0, x0), max(0, y0), min(vw, x1), min(vh, y1)
+            c = _centre_crop((x1 - x0, y1 - y0), to_w, to_h)
+            rect = (x0 + c[0], y0 + c[1], x0 + c[2], y0 + c[3])
+        else:
+            rect = _centre_crop((vw, vh), to_w, to_h)
+        cw, ch = rect[2] - rect[0], rect[3] - rect[1]
+        dw, dh = (to_w, to_h) if cw >= to_w and ch >= to_h else (max(2, cw // 2 * 2), max(2, ch // 2 * 2))
+        a = max(0.0, float(lv.get("start") or 0))
+        b = float(lv.get("end") or 0) or info["seconds"] or a + 3600
+        if info["seconds"]:
+            b = min(b, info["seconds"])
+        want = int((b - a) * fps + 1e-3)
+        if want < _up.MIN_SECTION:
+            raise ValueError(f"The part of the video to upscale is too short: it needs at least "
+                             f"{_up.MIN_SECTION / fps:.2f} seconds between From and to.")
+        n = _up.grid_floor(want)
+        key = (path, os.path.getmtime(path), round(a, 3), n, rect, dw, dh)
+        hit = S.get("up_video")
+        if hit and hit[0] == key:
+            return hit[1]
+        S["up_video"] = None
+        emit(ev="status", text=f"Reading {n} frames of the video…")
+        frames, wav = video_in.read(path, a, n, rect, dw, dh, fps, rate)
+        if len(frames) < _up.MIN_SECTION:
+            raise ValueError(f"Only {len(frames)} frames could be read from that part of the video: it needs at "
+                             f"least {_up.MIN_SECTION}. Move From earlier.")
+        if len(frames) < n:                                  # the file ended first: the longest length on the grid
+            frames = frames[:_up.grid_floor(len(frames))]
+            if wav is not None:
+                wav = wav[:, :int(round(rate * len(frames) / fps))]
+        got = ({"frames": frames, "wav": wav, "audio_rows": None, "middle": frames[len(frames) // 2]}, snap(cw),
+               snap(ch))
+        S["up_video"] = (key, got)
+        return got
+
+    def show(base_clip, tweak_clip):
+        paths = {}
+        for pane, clip in (("baseline", base_clip), ("tweaked", tweak_clip)):
+            p = os.path.join(out, f"{pane}_{gen}.png")
+            paths[pane], paths[pane + "_media"] = p, _write_clip(clip, p, os.path.join(out, f"{pane}_{gen}.mp4"), fps,
+                                                                 rate)
+        torch.cuda.empty_cache()
+        return paths, None
+
+    if up and str(up.get("which")) == "video" and (up.get("preview") or up.get("now")):
+        # The fold's own video, not a rendered clip: the Baseline pane shows it as read (cut, scaled, From to to), the
+        # Tweaked pane what the upscale made of it. A preview is the middle of that part. The rendered clips are kept
+        src, w0, h0 = video_clip()
+        big = upscaled(st, src, w0, h0, preview=max(1, int(up["preview"])) if up.get("preview") else 0)
+        if up.get("preview"):
+            return show({"frames": big["before"], "middle": big["before"][len(big["before"]) // 2],
+                         "wav": big.get("wav")}, big)
+        return show(src, big)
+    if up and up.get("preview"):
+        # Preview: the middle of the picked clip (its middle frame, or the shortest clip around it) upscaled with the
+        # fold's settings. The Tweaked pane shows it and the Baseline pane the same frames as rendered, to compare;
+        # the kept clips are untouched, so Upscale now and another Preview work from them
+        last = S.get("last_clip")
+        if not last or last.get("engine") is not eng:
+            raise ValueError("Render a clip first: the preview is made from the middle of a clip you have rendered.")
+        shown = last.get("shown") or last["clip"]
+        of_base = str(up.get("which")) == "baseline" and last.get("base") is not None and shown is last["clip"]
+        big = upscaled(eng._base_like(st, last["base_frames"], True) if of_base else st,
+                       last["base"] if of_base else shown, last["width"], last["height"],
+                       preview=max(1, int(up["preview"])))
+        was = {"frames": big["before"], "middle": big["before"][len(big["before"]) // 2], "wav": big.get("wav")}
+        paths = {}
+        for pane, clip in (("baseline", was), ("tweaked", big)):
+            p = os.path.join(out, f"{pane}_{gen}.png")
+            paths[pane], paths[pane + "_media"] = p, _write_clip(clip, p, os.path.join(out, f"{pane}_{gen}.mp4"), fps,
+                                                                 rate)
+        torch.cuda.empty_cache()
+        return paths, None
+    if up and up.get("now"):
+        # Upscale now: the clips in the panes, as they were rendered, made again larger. The kept clips stay the ones
+        # they were made from, so another denoise or size is another press
+        last = S.get("last_clip")
+        if not last or last.get("engine") is not eng:
+            raise ValueError("Render a clip first: Upscale makes a larger copy of a clip you have rendered.")
+        shown = last.get("shown") or last["clip"]       # after Loop back: the clip with its return (no Baseline then)
+        paths = up_panes(shown, last.get("base") if shown is last["clip"] else None, last["width"], last["height"],
+                         last["base_frames"])
+        torch.cuda.empty_cache()
+        return paths, None
+    same = _clip_same_as_baseline(eng, st)
+    # only the panes on screen render (the page's arrows): Baseline hidden, with something moved, no Baseline clip
+    panes = c.get("panes") or "both"
+    base = None if (panes == "tweaked" and not same) else eng.baseline_clip(st, cache=None, **opts)
+    # nothing moved: the tweaked clip IS the baseline - one render for both panes, as the picture path does
+    tweak = base if same else None
     early = {}
     if v.get("early") and opts["steps"] > 2:     # Show early: the pass-2 estimate while the rest runs (the desktop's)
         def on_early(img, step, n):
@@ -310,12 +552,21 @@ def _render_clips(eng, desc, st, c, out, gen):
             img.save(p)
             emit(ev="early", gen=gen, png=p, step=step, n=n)
         early = dict(early_step=2, on_early=on_early)
-    paths = {}
-    png = os.path.join(out, f"baseline_{gen}.png")
-    paths["baseline"], paths["baseline_media"] = png, _write_clip(base, png, os.path.join(out, f"baseline_{gen}.mp4"),
-                                                                  fps, rate)
+    paths = {"baseline": "", "baseline_media": ""}
+    if base is not None:
+        png = os.path.join(out, f"baseline_{gen}.png")
+        paths["baseline"], paths["baseline_media"] = png, _write_clip(base, png,
+                                                                      os.path.join(out, f"baseline_{gen}.mp4"), fps, rate)
+    if tweak is None and panes == "baseline":           # Tweaked hidden: the Baseline clip only
+        paths.update(tweaked="", tweaked_media="")
+        S["last_clip"] = None                           # Continue / Upscale work on a Tweaked clip: none on screen
+        if up and up.get("auto") and base is not None and str(up.get("which") or "tweaked") != "tweaked":
+            paths = up_panes(None, base, width, height, frames)
+        torch.cuda.empty_cache()
+        return paths, None
     if tweak is None:                                   # the Baseline plays while the Tweaked clip renders
-        emit(ev="baseline_ready", gen=gen, baseline=paths["baseline"], baseline_media=paths["baseline_media"])
+        if base is not None:
+            emit(ev="baseline_ready", gen=gen, baseline=paths["baseline"], baseline_media=paths["baseline_media"])
         tweak = eng.render_clip(st, cache=None, **opts, **early)
     print(f"[studio] clip {width}x{height} x{frames}, {len(st.keyframes or [])} keyframe(s), "
           f"{len(st.references or [])} reference(s): peak {torch.cuda.max_memory_allocated() / 2**30:.2f} GB allocated, "
@@ -324,6 +575,11 @@ def _render_clips(eng, desc, st, c, out, gen):
     png = os.path.join(out, f"tweaked_{gen}.png")
     paths["tweaked"], paths["tweaked_media"] = png, _write_clip(tweak, png, os.path.join(out, f"tweaked_{gen}.mp4"),
                                                                 fps, rate)
+    # what Continue and Loop back add to (base_frames: the length they add when the seconds box is empty)
+    S["last_clip"] = {"clip": tweak, "width": width, "height": height, "engine": eng, "base_frames": frames,
+                      "base": base}
+    if up and up.get("auto"):                           # After every render: the picked pane gets the larger clip
+        paths = up_panes(tweak, base, width, height, frames)
 
     # hand the render's cached memory back (the model stays loaded): the page plays these clips next, and a card the
     # worker leaves full - Vimoo bf16 + the decode's cache held 30.5 of 32 GB - gives the video decode and the desktop
@@ -468,11 +724,17 @@ def _render_songs(eng, st, c, out, gen):
     except Exception:
         pass
     S["notes"].update(_audio_inputs(eng, a, seconds))
-    base = eng.generate_baseline(st)
-    tweak = base if eng.same_as_baseline(st) else eng.generate_preview(st)     # nothing moved: one render
+    panes = c.get("panes") or "both"                    # only the panes on screen render
+    same = eng.same_as_baseline(st)
+    base = eng.generate_baseline(st) if panes != "tweaked" or same else None
+    tweak = None
+    if panes != "baseline":
+        tweak = base if same and base is not None else eng.generate_preview(st)     # nothing moved: one render
     from fizgig.minimax.common import write_wav
-    paths = {}
+    paths = {"baseline": "", "baseline_media": "", "tweaked": "", "tweaked_media": ""}
     for name, song in (("baseline", base), ("tweaked", tweak)):
+        if song is None:
+            continue
         png = os.path.join(out, f"{name}_{gen}.png")
         wav = os.path.join(out, f"{name}_{gen}.wav")
         song.picture().save(png)
@@ -506,7 +768,7 @@ def _tidy(out, gen):
     keep = {os.path.normcase(p) for k in ("nolora_out", "nolora_song") if S.get(k) for p in S[k][1].values() if p}
     try:
         for f in os.listdir(out):
-            m = re.match(r"(baseline|tweaked|nolora)_(\d+)\.(png|mp4|wav|json)$", f)
+            m = re.match(r"(baseline|tweaked|nolora)_(\d+)(?:_pp)?\.(png|mp4|wav|json)$", f)
             p = os.path.join(out, f)
             if m and int(m.group(2)) < gen - 1 and os.path.normcase(p) not in keep:
                 os.remove(p)
@@ -531,12 +793,13 @@ def cmd_cancel(_c):
 def _plan_for(desc, plan):
     """A load plan as the engine takes it: the preview checkpoint's sampling, Auto block swap resolved."""
     plan = dict(plan)
+    plan.pop("render_options", None)             # applied to the engine by _engine_for, not a load setting
     if plan.pop("use_checkpoint_sampling", False):
         ck = desc.preview_checkpoint()
         plan["preview_sampling"] = ck[1] if ck else None
     else:
         plan["preview_sampling"] = None
-    if str(plan.get("blocks_to_swap", "")).lower().startswith("auto"):
+    if str(plan.get("blocks_to_swap", "")).lower().startswith("auto") and not (torch.version.hip and desc.key == "krea2"):
         plan["blocks_to_swap"] = _auto_swap()
     return plan
 
@@ -549,7 +812,7 @@ def _engine_for(c, status_ev="royale_status"):
     if desc is None:
         raise ValueError(f"Unknown model: {c['family']}")
     plan = _plan_for(desc, c["plan"])
-    sig = json.dumps(c["plan"], sort_keys=True, default=str)
+    sig = _plan_sig(c["plan"])
     eng = S["engine"]
     if eng is not None and (getattr(eng.desc, "key", None) != desc.key or S.get("plan_sig") != sig):
         eng.reset()                              # another model, or this one on another plan: load it fresh
@@ -557,6 +820,7 @@ def _engine_for(c, status_ev="royale_status"):
     if eng is None:
         eng = desc.make_workbench_engine()
     S["engine"], S["desc"], S["plan_sig"] = eng, desc, sig
+    eng.render_options = dict(c["plan"].get("render_options") or {})
     if getattr(desc, "video_workbench", False):
         eng.int8_attention = bool(getattr(desc, "int8_attention", False))
         eng.on_status = lambda text: emit(ev=status_ev, text=str(text))
@@ -811,6 +1075,25 @@ def _rm_bundle(job):
     return latents, describe, entries, sched
 
 
+def cmd_primary(c):
+    """Unload primary (or another primary in its place) without reloading the model: the old one comes off, the new
+    one goes on - "" is the zero adapter, the base model on its own. The donor stays."""
+    with _engine_lock:
+        eng = S["engine"]
+        if eng is None or eng.primary_network is None:
+            raise ValueError("Press Start first: the model isn't loaded.")
+        S.setdefault("mix_files", {}).pop("primary", None)    # its epoch blend / LoRA mix belonged to the old one
+        old = eng.primary_path or ""
+        eng.unload_primary()
+        try:
+            eng.load_primary(c.get("path") or "")
+        except Exception as e:                  # a LoRA for another model, say: the old one goes back on
+            eng.load_primary(old)
+            emit(ev="primary", primary=old, error=str(e) or type(e).__name__, **_blocks(eng))
+            return
+        emit(ev="primary", primary=c.get("path") or "", **_blocks(eng))
+
+
 def _rm_sync_lora(eng, path):
     """The engine's LoRA is the page's (swapped in place when the structure matches, else the old one off and the
     new one wired), or none - the desktop's _rms_sync_lora."""
@@ -909,6 +1192,24 @@ def cmd_save(c):
     emit(ev="saved", out=c["out"], summary=summary)
 
 
+def cmd_frank_export(c):
+    """Frankenstein mode: the blend at the page's sliders as a new base file."""
+    with _engine_lock:
+        eng = S["engine"]
+        if eng is None or getattr(eng, "frank", None) is None:
+            raise ValueError("Frankenstein mode isn't on: tick it in Setup and press Start.")
+        emit(ev="status", text="Writing the new base model… (a minute or two: it's the whole model)")
+        last = [0.0]
+
+        def progress(done, total):               # to the page about twice a second, and at the end
+            import time
+            if done >= total or time.time() - last[0] > 0.5:
+                last[0] = time.time()
+                emit(ev="frank_progress", done=done, total=total)
+        path = eng.frank_export(c["out"], _state(c["state"]) if c.get("state") else None, progress=progress)
+    emit(ev="frank_exported", out=path, gb=round(os.path.getsize(path) / 1e9, 1) if os.path.exists(path) else None)
+
+
 def cmd_reset(_c):
     with _engine_lock:
         if S["engine"] is not None:
@@ -924,8 +1225,32 @@ def cmd_reset(_c):
     emit(ev="reset")
 
 
-HANDLERS = {"load": cmd_load, "donor": cmd_donor, "settings": cmd_settings, "render": cmd_render,
-            "cancel": cmd_cancel, "save": cmd_save, "reset": cmd_reset, "royale": cmd_royale,
+def cmd_map(c):
+    """Studio's maps over the Tweaked render on screen (engine.lora_map): stills only."""
+    gen = c.get("gen", 0)
+    eng = S["engine"]
+    try:
+        with _engine_lock:
+            if eng is None or eng.primary_network is None:
+                raise ValueError("Load a LoRA first.")
+            if getattr(S["desc"], "video_workbench", False) or getattr(S["desc"], "audio_workbench", False):
+                raise ValueError("Maps are for pictures.")
+            from PIL import Image
+            with Image.open(c["picture"]) as im:
+                pic = im.convert("RGB")
+            emit(ev="status", text="Making the maps…")
+            res = eng.lora_map(_state(c["state"]), pic, trigger=c.get("trigger") or "", blocks=bool(c.get("blocks")))
+            import torch
+            torch.cuda.empty_cache()
+        emit(ev="map", gen=gen, rid=c.get("rid"), with_blocks=bool(c.get("blocks")), **res)
+        emit(ev="status", text="Ready.")
+    except Exception as e:
+        emit(ev="map", gen=gen, rid=c.get("rid"), error=str(e) or type(e).__name__)
+        emit(ev="status", text="Ready.")
+
+
+HANDLERS = {"load": cmd_load, "donor": cmd_donor, "primary": cmd_primary, "settings": cmd_settings, "render": cmd_render, "map": cmd_map,
+            "cancel": cmd_cancel, "save": cmd_save, "frank_export": cmd_frank_export, "reset": cmd_reset, "royale": cmd_royale,
             "royale_travel": cmd_royale_travel, "refmod": cmd_refmod}
 
 
@@ -937,8 +1262,9 @@ def _run(c):
 
 
 def main():
+    import faulthandler
+    faulthandler.enable()
     if os.environ.get("FIZGIG_STUDIO_DUMP"):          # diagnosing a hang: every thread's stack after N seconds
-        import faulthandler
         faulthandler.dump_traceback_later(int(os.environ["FIZGIG_STUDIO_DUMP"]), exit=False, file=sys.stderr)
     here = os.path.dirname(os.path.abspath(__file__))
     for p in (os.path.abspath(os.path.join(here, "..", "..")), os.path.abspath(os.path.join(here, "..", "..", ".."))):
@@ -950,6 +1276,8 @@ def main():
     import numpy  # noqa: F401
     import torch  # noqa: F401
     import fizgig.families.workbench  # noqa: F401
+    from fizgig.families.quant import apply_vram_cap
+    apply_vram_cap()                    # FIZGIG_SIM_VRAM_GB: Studio behaves like a smaller card, as training does
     from fizgig.families.registry import training_families
     training_families()
     # commands come over a local socket, not stdin: a thread blocked reading stdin holds the C runtime's file lock,

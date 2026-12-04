@@ -67,6 +67,8 @@ class BaseDatasetParams:
     debug_dataset: bool = False
     architecture: str = "no_default"
     clip_megapixels: Optional[float] = None
+    # Several captions per picture (#300): each line of a caption file is a caption of its own
+    multi_caption: bool = False
 
 
 @dataclass
@@ -90,6 +92,8 @@ class ImageDatasetParams(BaseDatasetParams):
     mask_directory: Optional[str] = None
     # The pictures' training-key prefix (ImageDataset.item_prefix): a sub-folder's path, or another folder's tag
     item_prefix: str = ""
+    # a regularisation set's one caption for its pictures without a caption file (#420: "a woman" for them all)
+    default_caption: Optional[str] = None
 
 
 @dataclass
@@ -143,6 +147,8 @@ class ConfigSanitizer:
         "bucket_no_upscale": bool,
         # MiniMax H3: clips are cached and trained at this size or smaller, photos at resolution
         "clip_megapixels": Any(int, float),
+        # Several captions per picture (#300)
+        "multi_caption": bool,
     }
 
     # Fields specific to an image dataset entry
@@ -156,6 +162,7 @@ class ConfigSanitizer:
         "photos_only": bool,
         "mask_directory": str,
         "item_prefix": str,
+        "default_caption": str,
     }
 
     # Options that come from argparse only (not from user config)

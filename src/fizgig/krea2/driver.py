@@ -11,6 +11,7 @@ trains Krea 2 the way src/fizgig/krea2/trainer.py does:
 * LoRA: every Linear in the DiT (264: the 28 blocks, the text-fusion stack, the input / timestep / output layers);
   quantisation (INT8 / NF4) covers the blocks' Linears only, as the original's fp8 / int8 / NF4 paths
 """
+import logging
 import re
 
 import numpy as np
@@ -19,6 +20,7 @@ import torch
 import torch.nn.functional as F
 
 from fizgig.families.driver import Block, BlockGroup, FamilyDriver, picture_losses, prior_base, weighted_loss, with_prior
+from fizgig.krea2.generation_attention import configured_generation
 
 DTYPE = torch.bfloat16
 _BLOCK_MODULES = ("attn.wq", "attn.wk", "attn.wv", "attn.gate", "attn.wo", "mlp.gate", "mlp.up", "mlp.down")
@@ -76,8 +78,15 @@ class Krea2Driver(FamilyDriver):
     # ---- models ---------------------------------------------------------------------------------
     def load_dit(self, path, device):
         from fizgig.krea2.utils import load_krea2_dit
-        dit = load_krea2_dit(path, device=device, dtype=DTYPE, fp8_scaled=False, loading_device=device)
-        return dit.eval().requires_grad_(False)
+        mapped = getattr(self, "_file_backed_inference", False) and torch.device(device).type == "cpu"
+        dit = load_krea2_dit(path, device=device, dtype=DTYPE, fp8_scaled=False, loading_device=device,
+                             mmap_cpu=mapped)
+        dit.eval().requires_grad_(False)
+        if mapped:
+            weights = {m.weight: m.weight.detach() for m in dit.modules() if isinstance(m, torch.nn.Linear)}
+            if any(hasattr(w.untyped_storage(), "_fizgig_mmap") for w in weights.values()):
+                dit._cpu_weight_masters = weights
+        return dit
 
     def stream_dit(self, path):
         """For a short-RAM load (families/quant.py _stream_load): the model on meta, the open file and the dtype
@@ -99,12 +108,41 @@ class Krea2Driver(FamilyDriver):
         size = super().dit_gb(path)
         return size * 2 if dit_layout(path) == "decode" else size
 
+    send_only_block_swap = True
+
     def max_blocks_to_swap(self, dit=None):
         return (len(dit.blocks) if dit is not None else self.description.n_blocks) - 2
 
-    def enable_block_swap(self, dit, num_blocks, device, supports_backward=True):
+    def enable_block_swap(self, dit, num_blocks, device, supports_backward=True, send_only=False, ring_size=2, use_pinned_memory=None, fast_lora_stream=None, h2d_only=None):
         from fizgig.krea2.offloading import BlockSwapConfig
-        dit.enable_block_swap(num_blocks, BlockSwapConfig(torch.device(device), supports_backward=supports_backward))
+        from fizgig.families.quant import pin_swap_ok
+        # LoRAStreamOffloader requires frozen base weights: enable H2D-only streaming with double-buffered ring when opted in
+        is_frozen = not any(p.requires_grad for p in dit.parameters())
+        if h2d_only is not None:
+            use_h2d = bool(h2d_only and is_frozen)
+        elif fast_lora_stream is not None:
+            use_h2d = bool(fast_lora_stream and is_frozen)
+        else:
+            use_h2d = bool(send_only and is_frozen)
+        cpu_weights = getattr(dit, "_cpu_weight_masters", None) if not supports_backward else None
+        gb = sum(p.numel() * p.element_size() for b in dit.blocks[len(dit.blocks) - num_blocks:]
+                 for p in (*b.parameters(), *b.buffers())) / 1e9
+        pinned = (cpu_weights is None and pin_swap_ok(gb)) if use_pinned_memory is None else bool(use_pinned_memory)
+        if cpu_weights is None:
+            logging.getLogger(__name__).info(
+                "[block swap] %d blocks (%.1f GB) %s", num_blocks, gb,
+                "in pinned RAM" if pinned else "in ordinary RAM")
+        dit.enable_block_swap(
+            num_blocks,
+            BlockSwapConfig(
+                torch.device(device),
+                supports_backward=supports_backward,
+                h2d_only=use_h2d,
+                ring_size=ring_size,
+                use_pinned_memory=pinned,
+                cpu_weights=cpu_weights,
+            ),
+        )
         dit.move_to_device_except_swap_blocks(torch.device(device))
         dit.switch_block_swap_for_training()
 
@@ -124,10 +162,18 @@ class Krea2Driver(FamilyDriver):
         return load_krea2_text_encoder(path, dtype=DTYPE, device=device)
 
     def unload_text_encoder(self, te):
-        try:
-            te.to("cpu")
-        except Exception:
-            pass
+        # Its weights go to the meta device: the VRAM is freed even while a caller still holds the module, and nothing
+        # is copied out first. The old move to CPU copied the whole encoder into RAM just before it was dropped -
+        # 5.4 GB more peak RAM and 2.4 s per prompt in Studio (#380, measured by @xGnome on an RX 9070 XT). Every
+        # caller discards it after this.
+        if not getattr(self, "_file_backed_inference", False):
+            try:
+                te.to("meta")
+            except Exception:
+                try:
+                    te.to("cpu")
+                except Exception:
+                    pass
         del te
         import gc
         gc.collect()
@@ -302,8 +348,11 @@ class Krea2Driver(FamilyDriver):
         return torch.randn(1, 16, height // 8, width // 8, device=dev, dtype=DTYPE, generator=g).float().cpu()
 
     @torch.no_grad()
+    @configured_generation
     def generate(self, dit, cond, width, height, *, steps, seed, cfg=1.0, neg_cond=None, sigmas=None, options=(),
                  noise=None, on_step=None, refs=None):
+        logging.getLogger(__name__).debug("Krea 2 sampling: %dx%d, seed %s, %d steps, attention=%s",
+                                        width, height, seed, steps, dit.attn_mode)
         from fizgig.krea2.sampling import prepare, timesteps
         device = next(p for p in dit.parameters() if p.device.type != "meta").device
         if device.type == "cpu" and torch.cuda.is_available():
@@ -340,8 +389,31 @@ class Krea2Driver(FamilyDriver):
     def decode(self, vae, latents, width, height):
         from PIL import Image
         dev = next(vae.parameters()).device
-        pixels = vae.decode_to_pixels(latents.to(dev, torch.bfloat16))                # [0, 1], (B, C, H, W)
+        logging.getLogger(__name__).debug("Krea 2 VAE decoding: %dx%d, dtype=%s, tiled=%s",
+                                        width, height, next(vae.parameters()).dtype, vae.use_tiling)
+        latents = latents.to(dev, torch.bfloat16)
+        try:
+            try:
+                pixels = vae.decode_to_pixels(latents)                             # [0, 1], (B, C, H, W)
+            except torch.OutOfMemoryError:
+                if vae.use_tiling:
+                    raise
+                pixels = None
+            if pixels is None:
+                # Leave the failed forward's traceback before retrying, releasing its activations.
+                logging.getLogger(__name__).warning("Krea 2 VAE decode ran out of VRAM; retrying with tiled decoding")
+                vae.clear_cache()
+                if torch.cuda.is_available():
+                    torch.cuda.empty_cache()
+                vae.enable_tiling()
+                try:
+                    pixels = vae.decode_to_pixels(latents)
+                finally:
+                    vae.disable_tiling()
+        finally:
+            vae.clear_cache()
         arr = (pixels[0].float().permute(1, 2, 0).clamp(0, 1) * 255.0).byte().cpu().numpy()
+        logging.getLogger(__name__).debug("Krea 2 image complete: %dx%d", width, height)
         return Image.fromarray(arr)
 
     # ---- LoRA and the block map -------------------------------------------------------------------

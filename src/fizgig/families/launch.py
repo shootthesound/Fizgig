@@ -21,6 +21,7 @@ FAMILY_EDIT, ...) plus the values the app reads from its other tabs, all lower c
     caption_concept             the Captions tab's "The concept is" words, for a Concept task
     recaption_triggers          auto-recaption's trigger word for each other folder ({key prefix: word})
     recaption_tasks             auto-recaption's (first try, second try) Captions tab task keys
+    recaption_revise            auto-recaption's first try corrects the caption there is (#244)
     keep_checkpointing          a helper is set to train a share: gradient checkpointing stays on (both halves match)
     samples                     {"enabled", "every", "width", "height", "steps", "cfg", "negative", "seed",
                                  "at_first": ..., "prompts": [lines as typed on the Samples tab]}
@@ -46,6 +47,7 @@ import re
 from dataclasses import dataclass, field
 from fizgig.utils.upright import upright_size
 
+from fizgig.dataset.caption_file import read_caption
 from fizgig.dataset.masks import is_mask_file
 
 PRECISION_LABELS = {"auto": "Auto (fits your free VRAM)", "bf16": "bf16 (full precision)",
@@ -150,6 +152,47 @@ def slider_on(desc, inputs, source=None):
     return on
 
 
+def _slider_value(text):
+    """A slider prompt or anchor as the command gives it: one that starts with "-" ("-a photo of a man,") gets a space
+    before it, so argparse takes it as a value, not an option (the trainer strips it)."""
+    return " " + text if text.startswith("-") else text
+
+
+_FLAG = re.compile(r"--[A-Za-z][\w-]*")
+
+
+def _dash_values(cmd):
+    """A box's value that starts with "-" (a negative "-blurry", a title "-test", a trigger word) goes as
+    --flag=value: argparse reads a lone "-word" after a flag as another option and the run stopped at launch.
+    Numbers stay as they are (argparse takes "-1"); a value after another value (a list) is its builder's
+    (_slider_value)."""
+    out = []
+    for tok in cmd:
+        if tok.startswith("-") and not _FLAG.fullmatch(tok) and out and _FLAG.fullmatch(out[-1]):
+            try:
+                float(tok)
+            except ValueError:
+                out[-1] = f"{out[-1]}={tok}"
+                continue
+        out.append(tok)
+    return out
+
+
+_SWAPS = {}
+
+
+def swaps_blocks(desc):
+    """The family's driver can stream blocks between CPU and GPU (max_blocks_to_swap above 0). SDXL, Anima and ACE-Step
+    can't: their training loads without block swap whatever number it is given, so the Training tab has no Blocks
+    Swap row for them and Start never refuses one. Kept per family (loading the driver takes a second)."""
+    if desc.key not in _SWAPS:
+        try:
+            _SWAPS[desc.key] = desc.load_driver().max_blocks_to_swap() > 0
+        except Exception:
+            _SWAPS[desc.key] = True                  # can't tell: the row stays, as before
+    return _SWAPS[desc.key]
+
+
 def ft_on(desc, inputs):
     """A full fine-tune of the base model, for a family whose driver offers one (description.finetune)."""
     return bool(desc.finetune and inputs.get("FAMILY_FT"))
@@ -160,13 +203,24 @@ STATE_MARKERS = ("training_state.json", "random_states_0.pkl")   # written last:
                                                                   # half-written save
 
 
-def latest_state(out_dir, name):
-    """The run's newest complete state folder (<name>-NNNNNN-state with its commit marker), or ""."""
+def latest_state(out_dir, name, since=0.0):
+    """The run's newest complete state folder (<name>-NNNNNN-state with its commit marker), or "". since: the time the
+    run started; a state saved before it belongs to an earlier run that had the same name and folder, and is left out
+    (it used to be taken for this run's, so a 20-epoch run read as 50 epochs done)."""
+    def saved(d):
+        times = []
+        for m in STATE_MARKERS:
+            try:
+                times.append(os.path.getmtime(os.path.join(out_dir, d, m)))
+            except OSError:
+                pass
+        return max(times) if times else None
+
     try:
-        found = [d for d in os.listdir(out_dir) if re.fullmatch(re.escape(name) + r"-\d{6}-state", d)
-                 and any(os.path.isfile(os.path.join(out_dir, d, m)) for m in STATE_MARKERS)]
+        found = [d for d in os.listdir(out_dir) if re.fullmatch(re.escape(name) + r"-\d{6}-state", d)]
     except OSError:
         return ""
+    found = [d for d in found if (saved(d) or -1.0) >= (float(since or 0) - 2 if since else 0)]
     return os.path.join(out_dir, max(found)) if found else ""
 
 
@@ -182,13 +236,11 @@ def latest_ft_checkpoint(out_dir, name):
 def ft_continuation(path):
     """(next_window, epochs_done, n_windows) from a fine-tune checkpoint's metadata (the trainers stamp them); the
     -NNNNNN in the file name wins for the epochs. Anything missing reads as 0."""
-    import json
     import struct
+    from fizgig.utils.st_meta import read_metadata
     md = {}
     try:
-        with open(path, "rb") as f:
-            n = struct.unpack("<Q", f.read(8))[0]
-            md = json.loads(f.read(n)).get("__metadata__") or {}
+        md = read_metadata(path)
     except (OSError, ValueError, struct.error):
         pass
     def num(k):
@@ -223,6 +275,146 @@ def _ft_reg_mult(inputs):
         return max(0.0, float(str(inputs.get("FAMILY_FT_REG_MULT", "") or 0.2)))
     except ValueError:
         return None
+
+
+# ---- a LoRA's regularisation dataset (the Subjects card's, #332) ---------------------------------------------------
+def lora_reg_on(desc, st):
+    """The Subjects card's Regularisation dataset ticked, on a family that offers it, for a Standard LoRA or LoKR run
+    (a fine-tune has its own; a slider or an edit trains pairs). While it is on, the rest of the Subjects card gives
+    way: no second subject, no DOP, no Fizgig LoRA Isolation (dop_on, multi_person_on, form.inputs)."""
+    return (bool(getattr(desc, "lora_regularisation", False)) and bool(st.get("FAMILY_REG_ON"))
+            and not (ft_on(desc, st) or slider_on(desc, st) or edit_on(desc, st)))
+
+
+def lora_reg_dir(desc, st):
+    """A LoRA run's regularisation folder, when it is on and one is set (else "")."""
+    return _s(st.get("FAMILY_REG_DIR")) if lora_reg_on(desc, st) else ""
+
+
+def reg_folder(desc, st):
+    """The run's regularisation folder, a fine-tune's or a LoRA's ("" = none): its own dataset block, never a
+    sub-folder of the training folder."""
+    return ft_reg_dir(desc, st) or lora_reg_dir(desc, st)
+
+
+def lora_reg_caption(desc, st):
+    """A LoRA's regularisation set's one caption for its pictures without a caption file ("" = each needs its own)."""
+    return _s(st.get("FAMILY_REG_CAPTION")) if lora_reg_on(desc, st) else ""
+
+
+def _lora_reg_mult(st):
+    try:
+        return max(0.0, float(str(st.get("FAMILY_REG_MULT", "") or 1.0)))
+    except ValueError:
+        return None
+
+
+def _reg_captions(folder, ext):
+    """{picture file: its caption text, or None when it has no caption file} of a regularisation folder's pictures."""
+    from fizgig.dataset.image_dataset import AUDIO_EXTENSIONS, IMAGE_EXTENSIONS, VIDEO_EXTENSIONS
+    exts = {e.lower() for e in (*IMAGE_EXTENSIONS, *VIDEO_EXTENSIONS, *AUDIO_EXTENSIONS)}
+    ext = ext if ext.startswith(".") else "." + ext
+    out = {}
+    try:
+        names = sorted(n for n in os.listdir(folder) if os.path.splitext(n)[1].lower() in exts and not is_mask_file(n))
+    except OSError:
+        return out
+    for n in names:
+        try:
+            out[n] = read_caption(os.path.join(folder, os.path.splitext(n)[0] + ext))   # as training reads it
+        except OSError:
+            out[n] = None
+    return out
+
+
+def lora_reg_problems(desc, st):
+    """What Start refuses for a LoRA's regularisation dataset: no folder, a missing or empty one, the training folder
+    itself, a multiplier that isn't a number, and pictures without a caption (captions are required: an uncaptioned
+    picture would train on an empty caption, the opposite of an anchor for the kind of thing it shows)."""
+    if not lora_reg_on(desc, st):
+        return []
+    what = "Regularisation dataset (Subjects card)"
+    reg = lora_reg_dir(desc, st)
+    if not reg:
+        return [f"{what}: pick its folder, or untick Train with a regularisation dataset"]
+    if not os.path.isdir(reg):
+        return [f"{what}: the folder {reg} does not exist - pick another, or untick Train with a regularisation dataset"]
+    folder = _s(st.get("image_folder"))
+    same = lambda a, b: os.path.normcase(os.path.abspath(a)) == os.path.normcase(os.path.abspath(b))
+    if folder and same(reg, folder):
+        return [f"{what}: it is the training folder itself - it needs a folder of its own, of other pictures of the "
+                f"same kind of thing"]
+    out = []
+    if _lora_reg_mult(st) is None:
+        out.append(f"{what}: the Regularisation LR × must be a number")
+    caps = _reg_captions(reg, _s(st.get("caption_ext")) or _s(st.get("DATASET_CAPTION_EXT")) or ".txt")
+    if not caps:
+        out.append(f"{what}: the folder {reg} has no pictures in it")
+        return out
+    none = [n for n, t in caps.items() if t is None or not t.strip()]
+    if none and not lora_reg_caption(desc, st):       # one caption for them all covers these (#420)
+        out.append(f"{what}: {len(none)} of the {len(caps)} regularisation pictures have no caption "
+                   f"({', '.join(none[:3])}{', ...' if len(none) > 3 else ''}). Give them one caption for them all "
+                   f"(Caption for pictures without one, e.g. \"a woman\"), or caption each: make that folder the "
+                   f"training folder on Start, caption on the Captions tab without a trigger word, then switch back.")
+    return out
+
+
+def lora_reg_warnings(desc, st):
+    """Start's warning for a LoRA's regularisation dataset: captions that use the run's trigger word."""
+    reg = lora_reg_dir(desc, st)
+    trig = _s(st.get("CAPTION_TRIGGER_WORD"))
+    if not (reg and os.path.isdir(reg) and trig and trig.lower() != "trigger_word"):
+        return []
+    pat = re.compile(r"(?<!\w)" + re.escape(trig) + r"(?!\w)", re.I)
+    caps = _reg_captions(reg, _s(st.get("caption_ext")) or _s(st.get("DATASET_CAPTION_EXT")) or ".txt")
+    has = [n for n, t in caps.items() if t and pat.search(t)]
+    if pat.search(lora_reg_caption(desc, st)):
+        return [f"The regularisation pictures' caption \"{lora_reg_caption(desc, st)}\" uses your trigger word "
+                f"'{trig}': a regularisation picture named with your trigger teaches the opposite of what it is for."]
+    if not has:
+        return []
+    return [f"{len(has)} regularisation caption{'s use' if len(has) != 1 else ' uses'} your trigger word '{trig}' "
+            f"({', '.join(has[:3])}{', ...' if len(has) > 3 else ''}): a regularisation picture named with your "
+            f"trigger teaches the opposite of what it is for."]
+
+
+def _training_items(desc, st):
+    """The run's own training items: the training folder's, its sub-folders' when it trains on them, and its detail
+    crops' (the size it trains at). Counted only: no folder is made."""
+    folder = _s(st.get("image_folder"))
+    if not folder or not os.path.isdir(folder):
+        return 0
+    n = _media_count(folder)
+    if repeats_on(desc, st):             # Repeats from folder names: an epoch's real length
+        n = sum(c * r for _l, _f, c, r in repeat_rows(desc, st))
+    elif subfolders_on(desc, st):
+        n += sum(_media_count(f) for _r, f in subfolders(folder, (_s(st.get("LORA_OUTPUT_DIR")),
+                                                                   _s(st.get("cache_root")), reg_folder(desc, st))))
+    if detail_crops_on(desc, st):
+        from fizgig.dataset import detail_crops
+        try:
+            d = detail_crops.size_dir(folder, float(st.get("megapixels") or st.get("DATASET_MEGAPIXELS") or 0))
+            n += _media_count(d) if os.path.isdir(d) else 0
+        except (TypeError, ValueError):
+            pass
+    return n
+
+
+def lora_reg_budget(desc, st):
+    """(regularisation pictures an epoch uses, pictures in the folder, the run's training items), from the Subjects
+    card's Use each epoch: Match my training pictures = as many as the training items (all of the folder when it has
+    fewer); a share = that share of the folder (at least 1). The one figure the form shows and the trainer is given
+    (--reg_per_epoch), a different handful each epoch."""
+    folder = lora_reg_dir(desc, st)
+    have = _media_count(folder) if folder and os.path.isdir(folder) else 0
+    train = _training_items(desc, st)
+    m = re.match(r"\s*(\d+)\s*%", _s(st.get("FAMILY_REG_USE")))
+    if m:
+        per = min(have, max(1, round(have * int(m.group(1)) / 100))) if have else 0
+    else:
+        per = min(have, train)
+    return per, have, train
 
 
 def _ft_int(inputs, key, default):
@@ -272,11 +464,71 @@ def uncached_pictures(toml_text):
         names = os.listdir(cdir) if os.path.isdir(cdir) else []
         # <stem>_<WxH>_<arch>.safetensors and <stem>_<arch>_te.safetensors: the stem is all but the last two parts
         te = {"_".join(f[:-len(".safetensors")].split("_")[:-2]) for f in names if f.endswith("_te.safetensors")}
-        lat = {"_".join(f.split("_")[:-2]) for f in names
-               if f.endswith(".safetensors") and not f.endswith("_te.safetensors")}
+        lat = {"_".join(f.split("_")[:-2]) for f in names      # a caption line's text cache (_tealt<k>) isn't one
+               if f.endswith(".safetensors") and not f.endswith("_te.safetensors")
+               and not re.search(r"_tealt\d+\.safetensors$", f)}
         n += sum(1 for f in os.listdir(img) if os.path.splitext(f)[1].lower() in exts and not is_mask_file(f)
                  and (os.path.splitext(f)[0] not in lat or os.path.splitext(f)[0] not in te))
     return n
+
+
+def changed_captions(toml_text):
+    """How many pictures in the dataset TOML's folders have a caption file saved after their text cache (#409: a
+    caption edited between runs, in the Problem Images window or the Captions tab; a resume skips caching, so it
+    would train on the old caption). Edits during a run are re-encoded by the trainer, which rewrites the cache."""
+    import toml
+    from fizgig.dataset.image_dataset import AUDIO_EXTENSIONS, IMAGE_EXTENSIONS, VIDEO_EXTENSIONS
+    exts = {e.lower() for e in (*IMAGE_EXTENSIONS, *VIDEO_EXTENSIONS, *AUDIO_EXTENSIONS)}
+    try:
+        cfg = toml.loads(toml_text or "")
+    except toml.TomlDecodeError:
+        return 0
+    n = 0
+    for ds in cfg.get("datasets") or []:
+        img, cdir = ds.get("image_directory"), ds.get("cache_directory")
+        if not img or not cdir or not os.path.isdir(img) or not os.path.isdir(cdir):
+            continue
+        ext = ds.get("caption_extension") or (cfg.get("general") or {}).get("caption_extension") or ".txt"
+        te = {}                         # stem -> when its text cache was written (<stem>_<arch>_te.safetensors)
+        for f in os.listdir(cdir):
+            if f.endswith("_te.safetensors"):
+                stem = "_".join(f[:-len(".safetensors")].split("_")[:-2])
+                te[stem] = max(te.get(stem, 0.0), os.path.getmtime(os.path.join(cdir, f)))
+        for f in os.listdir(img):
+            stem, e = os.path.splitext(f)
+            cap = os.path.join(img, stem + ext)
+            if (e.lower() in exts and not is_mask_file(f) and stem in te and os.path.isfile(cap)
+                    and os.path.getmtime(cap) > te[stem]):
+                n += 1
+    return n
+
+
+def multi_caption_on(desc, st):
+    """Several captions per picture (#300, the Training tab tick, off by default): each line of a caption file trains
+    as a caption of its own. A family that caches text the shared way (description multi_caption); not an edit or a
+    slider (their captions describe a pair)."""
+    return (bool(getattr(desc, "multi_caption", False)) and bool(st.get("multi_caption") or st.get("MULTI_CAPTION"))
+            and not edit_on(desc, st) and not slider_on(desc, st))
+
+
+def caption_line_counts(folder, ext=".txt"):
+    """{caption file name: its non-blank lines} for each picture in a folder (top level), 0 when it has no caption.
+    A caption file with no picture beside it (notes, a deleted picture's) isn't counted."""
+    from fizgig.dataset.image_dataset import AUDIO_EXTENSIONS, IMAGE_EXTENSIONS, VIDEO_EXTENSIONS
+    out = {}
+    if not folder or not os.path.isdir(folder):
+        return out
+    ext = ext if ext.startswith(".") else "." + ext
+    exts = {e.lower() for e in (*IMAGE_EXTENSIONS, *VIDEO_EXTENSIONS, *AUDIO_EXTENSIONS)}
+    for f in sorted(os.listdir(folder)):
+        if os.path.splitext(f)[1].lower() not in exts or is_mask_file(f):
+            continue
+        name = os.path.splitext(f)[0] + ext
+        try:
+            out[name] = sum(1 for line in read_caption(os.path.join(folder, name)).splitlines() if line.strip())
+        except OSError:
+            out[name] = 0
+    return out
 
 
 def start_checks(desc, st, image_folder):
@@ -294,8 +546,7 @@ def start_checks(desc, st, image_folder):
         for f in items:
             p = os.path.join(folder, os.path.splitext(f)[0] + cap)
             try:
-                with open(p, encoding="utf-8", errors="replace") as fh:
-                    texts[f] = fh.read()
+                texts[f] = read_caption(p)          # as training reads it: UTF-16, Windows-1252 too
             except OSError:
                 texts[f] = None
         none = [f for f, t in texts.items() if t is None or not t.strip()]
@@ -306,10 +557,38 @@ def start_checks(desc, st, image_folder):
         if trig and trig.lower() != "trigger_word" and not multi_person_on(desc, st):
             pat = re.compile(r"(?<!\w)" + re.escape(trig) + r"(?!\w)", re.I)
             lack = [f for f, t in texts.items() if t and t.strip() and not pat.search(t)]
+            if multi_caption_on(desc, st):  # several captions per picture: each line on its own, read as training does
+                miss = {}
+                for f, t in texts.items():
+                    try:
+                        k = sum(1 for line in read_caption(os.path.join(folder, os.path.splitext(f)[0] + cap))
+                                .splitlines() if line.strip() and not pat.search(line)) if t and t.strip() else 0
+                    except OSError:
+                        k = 0
+                    if k:
+                        miss[f] = k
+                if miss:
+                    n = sum(miss.values())
+                    out.append(f"{n} caption line{'s' if n != 1 else ''} in {len(miss)} picture"
+                               f"{'s' if len(miss) != 1 else ''} {'don' if n != 1 else 'doesn'}'t contain the trigger "
+                               f"word '{trig}' ({', '.join(list(miss)[:3])}{', ...' if len(miss) > 3 else ''}): "
+                               f"{'those lines train' if n != 1 else 'that line trains'} without it. To add it: on the "
+                               f"Captions tab, type {trig} in Add to the start, tick To every line, then Add to all "
+                               f"captions.")
+                lack = []
             if lack:
                 out.append(f"{len(lack)} caption{'s don' if len(lack) != 1 else ' doesn'}'t contain the trigger word "
                            f"'{trig}' ({', '.join(lack[:3])}{', ...' if len(lack) > 3 else ''}): "
                            + ("that picture trains" if len(lack) == 1 else "those pictures train") + " without it.")
+        by_name = {}
+        for f in items:
+            by_name.setdefault(os.path.splitext(f)[0], []).append(f)
+        twins = [fs for fs in by_name.values() if len(fs) > 1]
+        if twins:                        # a.jpg + a.png: one caption file, one cache name (the stem) for the two
+            shown = ", ".join(" and ".join(fs) for fs in twins[:2]) + (", ..." if len(twins) > 2 else "")
+            out.append(f"{len(twins)} name{'s are' if len(twins) != 1 else ' is'} used by two pictures ({shown}): "
+                       "the two share one caption file and one cache file name, so at the same size only one of "
+                       "them trains. Rename one of each.")
     trig = _s(st.get("CAPTION_TRIGGER_WORD"))
     for rel, d in (detail_crop_folders(desc, st) if trig and trig.lower() != "trigger_word" else []):
         # the detail crops for this size: a caption edited without the trigger (the crop stage writes it in)
@@ -320,8 +599,7 @@ def start_checks(desc, st, image_folder):
             if not f.lower().endswith(ext.lower()):
                 continue
             try:
-                with open(os.path.join(d, f), encoding="utf-8", errors="replace") as fh:
-                    text = fh.read()
+                text = read_caption(os.path.join(d, f))
             except OSError:
                 continue
             if text.strip() and not pat.search(text):
@@ -329,6 +607,9 @@ def start_checks(desc, st, image_folder):
         if lack:
             out.append(f"{len(lack)} detail crop caption{'s' if len(lack) != 1 else ''} in {rel} don't contain the "
                        f"trigger word '{trig}': those crops train without it.")
+    out += lora_reg_warnings(desc, st)
+    if dop_automagic(desc, st):
+        out.append(dop_automagic_line(desc, st))
     if (not st.get("ADAPTIVE_LR") and (ft_on(desc, st) or not (automagic(st) or prodigy(st)))):
         # Automagic sets its own rate, Prodigy's 1.0 is a multiplier; a fine-tune trains at the box's rate
         kind = "finetune" if ft_on(desc, st) else "slider" if slider_on(desc, st) else "lora"
@@ -346,13 +627,13 @@ def start_checks(desc, st, image_folder):
 
 
 def caches(desc, inputs):
-    """Whether the cache stages run: not on a resume (the cache is already built) unless it trains at a different
-    size from now on (recache: the latents that still fit are kept), not for a prompt slider (no photos), not with
-    Enable Cache off."""
+    """Whether the cache stages run: a fresh run with Enable Cache on; a resume only when it trains at a different
+    size from now on (recache: the latents that still fit are kept), and then whatever Enable Cache says, because
+    nothing is cached at that size; never for a prompt slider (no photos)."""
     resuming = inputs.get("resuming") or bool(_s(inputs.get("RESUME_TRAINING")))
     if multi_person_on(desc, inputs) and not slider_on(desc, inputs, "prompts"):
         return True      # Fizgig LoRA Isolation builds its side-by-sides every start: always cache them (only what's new)
-    return bool(inputs.get("enable_cache", True) and (not resuming or inputs.get("recache"))
+    return bool((inputs.get("recache") or (not resuming and inputs.get("enable_cache", True)))
                 and not slider_on(desc, inputs, "prompts"))
 
 
@@ -430,8 +711,7 @@ def edit_instructions(inputs):
             b, e = os.path.splitext(f)
             cap = os.path.join(folder, b + ext)
             if e.lower() in PAIR_EXTS and os.path.exists(cap):
-                with open(cap, encoding="utf-8") as fh:
-                    line = fh.read().strip().splitlines()
+                line = read_caption(cap).strip().splitlines()      # Windows-1252 / UTF-16 too: never a crash
                 if line and line[0].strip():
                     return [line[0].strip()]
     except OSError:
@@ -465,6 +745,7 @@ def problems(desc, inputs):
                           f"without one")
         elif reg and _ft_reg_mult(inputs) is None:
             errors.append("Fine-tune: the regularisation LR multiplier must be a number")
+    errors += lora_reg_problems(desc, inputs)
     ext = inputs.get("caption_ext") or ".txt"
     if edit_on(desc, inputs) and slider_on(desc, inputs):
         errors.append("Edit LoRA and Slider are both on - a run is one kind of LoRA: pick Edit or Slider")
@@ -575,12 +856,14 @@ def _media_count(folder):
 
 # Folders Fizgig itself makes inside a training folder: never trained on as sub-folders. Image Prep's Keep them safe
 # (originals, then originals_2, _3... on later runs), Exclude by look and the desktop's Remove. Matched in any case.
-OWN_SUBFOLDERS = {"excluded_by_look", "originals", "removed", "fizgig_detail_crops", "detail_masters"}
+OWN_SUBFOLDERS = {"excluded_by_look", "excluded_duplicates", "originals", "removed", "fizgig_detail_crops",
+                  "detail_masters"}
 _OWN_NUMBERED = re.compile(r"originals(_\d+)?", re.IGNORECASE)
 
 
 def is_own_subfolder(name):
-    """A folder Fizgig made inside a training folder (originals, originals_2, excluded_by_look, removed)."""
+    """A folder Fizgig made inside a training folder (originals, originals_2, excluded_by_look, excluded_duplicates,
+    removed)."""
     n = os.path.basename(str(name).rstrip("\\/")).lower()
     return n in OWN_SUBFOLDERS or bool(_OWN_NUMBERED.fullmatch(n))
 
@@ -618,7 +901,7 @@ def run_subfolders(desc, st, skipped=None):
     it trains at (detail_crops_on): each its own dataset block, item prefix and cache folder, so the per-image loss,
     auto-recaption, a move and a training share treat a crop like a sub-folder's picture."""
     subs = subfolders(_s(st.get("image_folder")), (_s(st.get("LORA_OUTPUT_DIR")), _s(st.get("cache_root")),
-                                                   ft_reg_dir(desc, st)), skipped) if subfolders_on(desc, st) else []
+                                                   reg_folder(desc, st)), skipped) if subfolders_on(desc, st) else []
     return subs + detail_crop_folders(desc, st)
 
 
@@ -627,6 +910,55 @@ def item_prefix(rel):
     Detail crops share one for every size, so a crop keeps one loss history through Start at a smaller size and maps
     to the folder of the size the run trains at."""
     return "fizgig_detail_crops/" if rel.split("/")[0] == "fizgig_detail_crops" else rel + "/"
+
+
+# Repeats from folder names (#300): a sub-folder named "10_Laffey_base" trains 10 times an epoch - the kohya /
+# OneTrainer convention. Only with the Training tab's tick (off by default): without it a "10_" name means nothing.
+_REPEAT_NAME = re.compile(r"(\d+)_(.+)")
+MAX_FOLDER_REPEATS = 100
+
+
+def folder_repeats(rel):
+    """(repeats, what the name asked for or None) from a sub-folder's own name (the last part of its path):
+    "10_Laffey_base" -> (10, 10), "Laffey" -> (1, None), "0_x" -> (1, 0), "500_x" -> (100, 500)."""
+    m = _REPEAT_NAME.fullmatch(str(rel).rstrip("/").split("/")[-1])
+    if not m:
+        return 1, None
+    asked = int(m.group(1))
+    return min(MAX_FOLDER_REPEATS, max(1, asked)), asked
+
+
+def looks_like_repeats(rel):
+    """A sub-folder's name has the N_name form (for the hint that suggests the tick)."""
+    return folder_repeats(rel)[1] is not None
+
+
+def repeats_on(desc, st):
+    """Repeats from folder names applies: the sub-folder tick is on and applies, and its repeats tick is on."""
+    return subfolders_on(desc, st) and bool(st.get("subfolder_repeats"))
+
+
+def repeat_rows(desc, st, subs=None):
+    """[(label, folder, items, repeats)] of the run's own folders with repeats from their names: the training folder
+    (once, when it holds items) and each sub-folder. Detail crops aren't sub-folders here (they train once)."""
+    folder = _s(st.get("image_folder"))
+    if subs is None:
+        subs = subfolders(folder, (_s(st.get("LORA_OUTPUT_DIR")), _s(st.get("cache_root")), reg_folder(desc, st)))
+    own = _media_count(folder) if folder and os.path.isdir(folder) else 0
+    rows = [("the training folder", folder, own, 1)] if own else []
+    return rows + [(rel, f, _media_count(f), folder_repeats(rel)[0]) for rel, f in subs]
+
+
+def repeats_line(desc, st):
+    """The run log's line for Repeats from folder names, or "" (off). Largest share first."""
+    if not repeats_on(desc, st):
+        return ""
+    rows = repeat_rows(desc, st)
+    total = sum(n * r for _l, _f, n, r in rows) or 1
+    rows.sort(key=lambda x: -x[2] * x[3])
+    parts = [f"{label} x{r} ({100 * n * r / total:.0f}%)" for label, _f, n, r in rows]
+    return (f"[repeats] {len(rows)} folders, {total:,} steps an epoch from {sum(n for _l, _f, n, _r in rows):,} "
+            f"pictures: " + ", ".join(parts[:8]) + (f" and {len(parts) - 8} more" if len(parts) > 8 else ""))
 
 
 def detail_crops_on(desc, st):
@@ -681,6 +1013,7 @@ def detail_crops_problem(desc, inputs):
     have = set()                         # a picture's crop captioned at any size: the Detail crops stage copies it
     for _label, d in detail_crops.sizes(folder):
         have |= {os.path.splitext(n)[0] for n in os.listdir(d) if n.endswith(ext)}
+    have |= detail_crops.deleted(folder, ext=ext, apply=False)   # a crop you deleted needs no caption
     if any(os.path.splitext(n)[0] not in have for n in detail_crops.pictures(folder)):
         return ("Detail crops need captions, written by the captioner: set the Krea 2 text encoder (or a secondary "
                 "captioning model) in Preferences, or switch Detail crops off for this folder in Image Prep.")
@@ -886,6 +1219,9 @@ def train_command(desc, inputs, plan):
         cmd += ["--masked_training", "--mask_floor", f"{mask_floor(st):g}"]
         if mask_prior(desc, st) and batch_size(desc, st) <= 1:
             cmd += ["--mask_prior", f"{mask_prior(desc, st):g}"]
+    if face_weight(desc, st) is not None:
+        cmd += ["--face_weight", f"{face_weight(desc, st):g}", "--face_area", dict(FACE_AREA_KEYS).get(str(st.get("FACE_BOOST_AREA") or ""), "head"),
+                "--face_cycle", f"{FACE_CYCLE[0]}:{FACE_CYCLE[1]}", "--face_until", f"{FACE_STOP[0]}:{FACE_STOP[1]}"]
     if dop_on(desc, st) or mp_subs:
         trig, cls = dop_rules(st)
         if mp_subs:          # the captions are read fused: DOP swaps "zwxemwoman" for "a woman"
@@ -945,6 +1281,14 @@ def train_command(desc, inputs, plan):
         if cont.get("checkpoint"):
             cmd += ["--ft_start_window", str(int(cont.get("start_window", 0))),
                     "--ft_epochs_done", str(int(cont.get("epochs_done", 0)))]
+    if lora_reg_dir(desc, st):         # a LoRA's regularisation dataset: its LR share, and how many an epoch uses
+        cmd += ["--reg_lr_multiplier", f"{_lora_reg_mult(st):g}",
+                "--reg_per_epoch", str(max(1, lora_reg_budget(desc, st)[0]))]
+    if multi_caption_on(desc, st):     # Several captions per picture (#300): recorded in the LoRA's metadata
+        cmd += ["--multi_caption"]
+    if repeats_on(desc, st):           # Repeats from folder names (#300): recorded in the LoRA's metadata
+        import json as _json
+        cmd += ["--folder_repeats", _json.dumps({lab: r for lab, _f, _n, r in repeat_rows(desc, st) if r > 1})]
     if st.get("TRAINING_MAPS") and desc.training_maps:     # training/train_maps.py: the Samples tab's Training maps
         cmd += ["--training_maps"]
     # per-image loss watch (families/loss_watch.py): at any Batch size, a batch's pictures weighed and recorded
@@ -975,14 +1319,20 @@ def train_command(desc, inputs, plan):
                                                       ("--recaption_instruction_detailed", "--recaption_task_detailed"))):
                 label, instr, edited = recaption_instruction(key, ovr, st.get("caption_concept") or "")
                 cmd += [flag, instr, task_flag, f'"{label}"' + (" (your edit)" if edited else " (as shipped)")]
-    if any(lw.get(key) for key, _ in watch) and "--text_encoder" not in cmd:
-        cmd += ["--text_encoder", _model(st, desc, "text_encoder")]   # caption repair re-encodes
+            if st.get("recaption_revise"):
+                cmd += ["--recaption_revise"]
+    if (any(lw.get(key) for key, _ in watch) or desc.loss_watch) and "--text_encoder" not in cmd:
+        # caption repair re-encodes: an edit from the Captions tab or the per-image loss view during the run is
+        # queued and re-encoded at the next epoch, loss-watch ticks or not (the trainer loads it only then)
+        cmd += ["--text_encoder", _model(st, desc, "text_encoder")]
     if ("lokr" in desc.network_types and str(st.get("NETWORK_TYPE", "")).startswith("LoKR")
             and not slider_on(desc, st)):        # a slider is always a plain LoRA
         cmd += ["--network_type", "lokr", "--lokr_factor", str(st.get("LOKR_FACTOR", 8))]
     swap = swap_blocks(st.get("blocks_swap"))
     if swap:
         cmd += ["--blocks_to_swap", str(swap)]       # -1: the trainer sizes it for the precision that runs
+    if st.get("send_only_swap"):
+        cmd += ["--send_only_swap"]
     if desc.ema_default:
         ema = str(st.get("FAMILY_EMA", "") or desc.ema_default).split(" ")[0]
         if ema != "Off":
@@ -1026,19 +1376,21 @@ def train_command(desc, inputs, plan):
             cmd += ["--train_blocks", ",".join(desc.slider_ultra_blocks)]
         if slider_on(desc, st, "prompts"):
             base = _s(st.get("FAMILY_SLIDER_BASE"))
-            cmd += ["--slider_prompts", base, f"{base} {_s(st.get('FAMILY_SLIDER_POS'))}",
-                    f"{base} {_s(st.get('FAMILY_SLIDER_NEG'))}",       # the user's own comma, if any
+            # the user's own comma, if any; one that starts with "-" goes as a value (_slider_value)
+            cmd += ["--slider_prompts", *map(_slider_value, (base, f"{base} {_s(st.get('FAMILY_SLIDER_POS'))}",
+                                                              f"{base} {_s(st.get('FAMILY_SLIDER_NEG'))}")),
                     "--slider_guidance", _s(st.get("FAMILY_SLIDER_GUIDANCE")) or f"{desc.slider_guidance:g}"]
             anchors = [a.strip() for a in str(st.get("FAMILY_SLIDER_ANCHORS") or "").splitlines() if a.strip()]
             if anchors:                  # prompts the dial must leave alone (#252)
-                cmd += ["--slider_anchors", *anchors,
+                cmd += ["--slider_anchors", *map(_slider_value, anchors),
                         "--slider_anchor_weight", _s(st.get("FAMILY_SLIDER_ANCHOR_WEIGHT")) or "1"]
             try:        # the practice pictures (and so the training) at Target Megapixels, a square on the 16 px grid
                 side = int((float(st.get("megapixels")) * 1_000_000) ** 0.5) // 16 * 16
-                if side >= 256:
-                    cmd += ["--slider_bank_res", str(side)]
             except (TypeError, ValueError):
-                pass
+                side = 0
+            side = max(side, desc.slider_min_side)           # a model's own floor (MiniMax H3: 768)
+            if side >= 256:
+                cmd += ["--slider_bank_res", str(side)]
             for flag, role in (("--text_encoder", "text_encoder"), ("--vae", "vae")):
                 if flag not in cmd:          # the practice images and the three prompts need both
                     cmd += [flag, _model(st, desc, role)]
@@ -1051,7 +1403,7 @@ def train_command(desc, inputs, plan):
     cont = (st.get("FAMILY_FT_CONTINUE") or {}) if ft_on(desc, st) else {}
     if cont.get("checkpoint"):       # after the options: a model option's own --dit (H3's reference base) is what the
         cmd[cmd.index("--dit") + 1] = cont["checkpoint"]     # paused run started from; its checkpoint goes on
-    return cmd
+    return _dash_values(cmd)
 
 
 def _preview_flags(desc, st, plan, cmd):
@@ -1083,6 +1435,7 @@ def _preview_flags(desc, st, plan, cmd):
                 out += ["--speed_lora", speed_path, "--speed_lora_strength", "0"]
     samples_dir = st.get("samples_dir") or os.path.join(_s(st.get("LORA_OUTPUT_DIR")), "sample")
     prompts = None
+    own_seeds = []                        # each Samples-tab prompt's own --seed, None = the Seed box's
     if edit_on(desc, st):              # edit previews: the edit instruction, not the Samples-tab prompts
         instr = edit_instructions(st)
         if instr:
@@ -1096,14 +1449,16 @@ def _preview_flags(desc, st, plan, cmd):
         plan.dirs.append(samples_dir)
         plan.files.append((prompts, (str(own or "").strip() or "a photo") + "\n"))   # the trainer reads the captions
     else:
+        from fizgig.families.sample_prompts import split_line
         lines = []
         for raw in sm.get("prompts") or []:
             ln = raw.strip()
             if not ln or ln.startswith("#"):
                 continue
-            ln = ln.split(" --")[0].strip()      # drop Klein-style inline flags
+            ln, own = split_line(ln)              # inline flags dropped; a --seed N kept for that prompt (#420)
             if ln:
                 lines.append(ln)
+                own_seeds.append(own)
         if multi_person_on(desc, st):            # the previews read the prompts fused, as training reads the captions
             from fizgig.families import multi_person as mp
             rules = [r for _f, s, _w, _x in multi_person_subjects(desc, st) if s for r in s["rules"]]
@@ -1126,6 +1481,8 @@ def _preview_flags(desc, st, plan, cmd):
         later = [str(sm.get(k) or "").strip() for k in ("until", "after")] if sm.get("later") else []
         if later and all(x.isdigit() and int(x) > 0 for x in later):   # Then preview less often (off = nothing)
             out += ["--sample_until_epoch", later[0], "--sample_every_n_epochs_after", later[1]]
+        if any(x is not None for x in own_seeds):
+            out += ["--sample_prompt_seeds", ",".join("" if x is None else str(x) for x in own_seeds)]
         out += ["--sample_prompts", prompts, "--sample_every_n_epochs", every,
                 "--vae", _model(st, desc, "vae"),
                 "--text_encoder", _model(st, desc, "text_encoder"),
@@ -1159,6 +1516,12 @@ def _preview_flags(desc, st, plan, cmd):
             # the Samples tab's picture: seen through the vision path, or edited by every preview prompt
             out += ["--sample_image" if desc.reference_kind == "vision" else "--sample_reference",
                     _sample_image(desc, sm)]
+        frames = preview_keyframes(desc, st)
+        if frames and _other_base(desc, st):      # the Reference base: the two pictures are its references (#376)
+            out += ["--sample_ref_images", *[frames[k] for k in desc.preview_keyframes if k in frames]]
+        else:
+            for kf, p in frames.items():          # First / Last frame: clip previews start / end on them (#376)
+                out += [f"--sample_{kf}_frame", p]
         if edit_on(desc, st):
             ref = _s(st.get("FAMILY_EDIT_REF"))
             if not ref:
@@ -1223,6 +1586,31 @@ def _sample_image(desc, sm):
     """The Samples tab's reference image, for families whose previews take one (reference_kind), when it exists."""
     ref = _s(sm.get("reference")) if desc.reference_kind else ""
     return ref if ref and os.path.isfile(ref) else ""
+
+
+def _other_base(desc, inputs) -> bool:
+    """A model option swaps in another base for training (H3's Reference (ref2va) Training Base: --dit=pref:...)."""
+    vals = inputs.get("FAMILY_OPTIONS") or {}
+    for o in desc.options:
+        try:
+            toks = o.resolve(vals.get(o.key, o.default))
+        except Exception:
+            continue
+        if any(str(t).startswith("--dit=") for t in toks):
+            return True
+    return False
+
+
+def preview_keyframes(desc, inputs) -> dict:
+    """{"first": path, "last": path}: the Samples tab's two pictures (#376), set and on disk, not for a slider or an
+    edit run, whose previews show their own pictures. On the model's own base (the first/last-frame checkpoint) clip
+    previews start / end on them; on a base an option swaps in (H3's Reference) they are its reference pictures,
+    Reference 1 and 2."""
+    sm = inputs.get("samples") or {}
+    if not desc.preview_keyframes or edit_on(desc, inputs) or slider_on(desc, inputs):
+        return {}
+    have = sm.get("keyframes") or {}
+    return {kf: _s(have[kf]) for kf in desc.preview_keyframes if _s(have.get(kf)) and os.path.isfile(_s(have[kf]))}
 
 
 # ---------------------------------------------------------------------------------------------------- dataset
@@ -1355,6 +1743,7 @@ def dataset_toml(desc, inputs, cache_suffix=""):
     lines = ["[general]", f"resolution = [{side}, {side}]",
              f'caption_extension = "{_s(inputs.get("caption_ext", ".txt"))}"',
              f"batch_size = {batch}", "num_repeats = 1",
+             *(["multi_caption = true"] if multi_caption_on(desc, inputs) else []),
              f"enable_bucket = {'true' if inputs.get('enable_bucket', True) else 'false'}",
              f"bucket_no_upscale = {'true' if inputs.get('no_upscale', True) else 'false'}"]
     try:
@@ -1396,6 +1785,9 @@ def dataset_toml(desc, inputs, cache_suffix=""):
     for rel, f in subs:                  # Also train on its sub-folders: each its own block and cache folder
         lines += ["", "[[datasets]]", f'image_directory = "{f.replace(chr(92), "/")}"',
                   f'item_prefix = "{_toml_str(item_prefix(rel))}"']
+        reps_ = folder_repeats(rel)[0] if repeats_on(desc, inputs) and rel.split("/")[0] != "fizgig_detail_crops" else 1
+        if reps_ > 1:                    # Repeats from folder names (#300)
+            lines.append(f"num_repeats = {reps_}")
         if root:
             lines.append(f'cache_directory = "{(cache_dir_for(root, f) + cache_suffix).replace(chr(92), "/")}"')
     for n, f in enumerate(extra, start=2):   # Multi Concept: each subject its own block and cache folder
@@ -1415,12 +1807,14 @@ def dataset_toml(desc, inputs, cache_suffix=""):
         lines += ["", "[[datasets]]", f'image_directory = "{w.replace(chr(92), "/")}"', f'item_prefix = "mp{n}:"']
         if root:
             lines.append(f'cache_directory = "{(cache_dir_for(root, w) + cache_suffix).replace(chr(92), "/")}"')
-    reg = ft_reg_dir(desc, inputs)
-    if reg:                              # a fine-tune's regularisation set: its own block (and cache folder)
+    reg = reg_folder(desc, inputs)
+    if reg:                              # a regularisation set (a fine-tune's or a LoRA's): its own block and cache
         lines += ["", "[[datasets]]", f'image_directory = "{reg.replace(chr(92), "/")}"', 'item_prefix = "reg:"']
         if root:
             lines.append(f'cache_directory = "{(cache_dir_for(root, reg) + cache_suffix).replace(chr(92), "/")}"')
         lines.append("is_reg = true")
+        if lora_reg_caption(desc, inputs):           # its pictures without a caption file (#420)
+            lines.append(f'default_caption = "{_toml_str(lora_reg_caption(desc, inputs))}"')
     return "\n".join(lines) + "\n"
 
 
@@ -1457,6 +1851,37 @@ def automagic(inputs):
     return _s(inputs.get("OPTIMIZER_TYPE")).lower() in ("automagic3", "automagic4")
 
 
+DOP_OPTIMIZER = ("adamw", "2e-4")     # what a DOP / Isolation run trains with in Automagic's place (H3's Slider recipe)
+
+
+def dop_automagic(desc, st):
+    """Automagic (v3 or v4) picked for a run with Leave the rest of the model alone or Fizgig LoRA Isolation. DOP's
+    pass runs on every second step and pulls the LoRA back, so each weight's update flips direction step to step;
+    Automagic reads that as overshooting and lowers its rate to its floor within two epochs, and nothing more is
+    learned (#364: H3 Isolation 5e-6 after epoch 1, 1e-8 from epoch 2; the same subject alone held 4e-4). Such a run
+    trains with full-precision AdamW instead (plan), at dop_adamw_rate or Adaptive LR's."""
+    return automagic(st) and not ft_on(desc, st) and (dop_on(desc, st) or multi_person_on(desc, st))
+
+
+def dop_adamw_rate(st):
+    """AdamW's rate for such a run: the Learning Rate box when it holds an AdamW rate (1e-5 to 1e-3: H3 Image's
+    presets start Automagic at 2.5e-4 / 2.8e-4), else 2e-4 - Automagic's own tiny starting value (1e-6 on H3's
+    presets) would leave AdamW learning next to nothing. Adaptive LR, when ticked, sets the rate instead (plan)."""
+    try:
+        lr = float(_s(st.get("LEARNING_RATE")))
+    except ValueError:
+        lr = 0.0
+    return _s(st.get("LEARNING_RATE")) if 1e-5 <= lr <= 1e-3 else DOP_OPTIMIZER[1]
+
+
+def dop_automagic_line(desc, st):
+    mode = "Fizgig LoRA Isolation" if multi_person_on(desc, st) else "Leave the rest of the model alone"
+    adaptive = st.get("ADAPTIVE_LR") and desc.adaptive_lr      # a model without Adaptive LR (H3) ignores the tick
+    rate = "with Adaptive LR setting its rate" if adaptive else f"at {dop_adamw_rate(st)}"
+    return (f"{mode} trains with AdamW {rate} instead of Automagic: Automagic lowers its own rate until training "
+            "stops when the model is also being kept as it was.")
+
+
 def prodigy(inputs):
     return _s(inputs.get("OPTIMIZER_TYPE")).lower() == "prodigy"
 
@@ -1480,19 +1905,22 @@ def _dop_folders(st):
 
 
 def dop_rules(st):
-    """DOP's (words to remove, replacements) over every folder, in order."""
+    """DOP's (words to remove, replacements) over every folder, in order. A subject's "what they are" ("man") takes
+    its trigger's place as "a man" (#365); empty, the trigger is left out."""
+    from fizgig.families.multi_person import class_phrase
     trig, cls = [], []
     for _name, t, c in _dop_folders(st):
         if len(c) == len(t):
             trig += t
-            cls += c
+            cls += [class_phrase(x) for x in c]
     return trig, cls
 
 
 def dop_on(desc, st):
     """DOP (the Subjects card's "Leave the rest of the model alone", and under Fizgig LoRA Isolation): a family that
     offers it (description subject_isolation), never an edit or a slider."""
-    return bool(st.get("FAMILY_DOP")) and desc.subject_isolation and not (slider_on(desc, st) or edit_on(desc, st))
+    return bool(st.get("FAMILY_DOP")) and desc.subject_isolation and not (slider_on(desc, st) or edit_on(desc, st)
+                                                                          or lora_reg_on(desc, st))
 
 
 MASK_FLOORS = ("0 - not at all", "0.05", "0.1 (recommended)", "0.2", "0.3", "0.5")
@@ -1500,10 +1928,18 @@ MASK_FLOORS = ("0 - not at all", "0.05", "0.1 (recommended)", "0.2", "0.3", "0.5
 MASK_PRIORS = ("Off", "0.5", "1", "2")
 
 
+def no_photos(folder, include_subfolders=False):
+    """A training folder (with its sub-folders when they train) holding clips or voice and no photos: nothing to
+    mask, nor for Element boost to find. The Training tab hides both for it (#402)."""
+    media = dataset_media(folder, include_subfolders) if folder else set()
+    return bool(media) and "photo" not in media
+
+
 def masked_on(desc, st):
     """Masked training (fizgig/dataset/masks.py): the tick on, a family whose driver takes masks, a run that trains on
-    pictures (a prompt slider makes its own)."""
-    return bool(st.get("MASKED_TRAINING")) and desc.masked_training and not slider_on(desc, st, "prompts")
+    pictures (a prompt slider makes its own; a folder of clips has none)."""
+    return (bool(st.get("MASKED_TRAINING")) and desc.masked_training and not slider_on(desc, st, "prompts")
+            and not no_photos(_s(st.get("image_folder")), subfolders_on(desc, st)))
 
 
 def mask_floor(st):
@@ -1526,6 +1962,55 @@ def mask_prior(desc, st):
         return 0.0
 
 
+# Boost the face (one tick, an experiment): the head (face and hair) at x9 in the loss, 3 boosted stretches then 1
+# normal, for the first 12 epochs or 600 steps, whichever is sooner - Peter's pick from the 10 Nov 2026 pixie runs
+FACE_BOOST = 9.0
+FACE_CYCLE = (3, 1)
+FACE_STOP = (12, 600)
+# What it boosts: --face_area. Face and hair / Face only: the face detector's oval; the rest: the Make masks
+# picker's person-finder kinds (their labels as on the masks card), its "Just the face and hair" left out
+FACE_AREA_KEYS = (("Face and hair", "head"), ("Face only", "face"), ("The person (hair to clothes)", "person"),
+                  ("The person, not their clothes", "no_clothes"),
+                  ("The body and clothes, not the face or hair", "body_clothes"),
+                  ("The body's skin, not the face, hair or clothes", "body"), ("Just the clothes", "clothes"),
+                  ("Everything but the faces", "not_faces"), ("Just the background, not the people", "background"))
+FACE_AREAS = tuple(k[0] for k in FACE_AREA_KEYS)
+
+
+# Element boost needs pictures of at least this size (Peter, 12 Nov 2026): the model sees a picture as 16-pixel patches
+# (8x VAE, 2x2 patches), and in a medium or full-length shot a face at 0.5 MP can be 1-3 patches wide - boosting
+# that teaches the LoRA pixelation; at 0.75 MP most are a few patches wide
+BOOST_MIN_MP = 0.75
+BOOST_TOO_SMALL = ("Needs Target Megapixels {mp:g} or more: below that a small face is too few pixels, and boosting it "
+                   "teaches the LoRA pixelation.")
+
+
+def boost_mp(desc, st):
+    """The picture size Element boost trains at: Start at a smaller size's while it's on (the boost runs early in the
+    run), else Target Megapixels; 0 when unknown."""
+    try:
+        mp = float(st.get("megapixels") or st.get("DATASET_MEGAPIXELS") or 0)
+    except (TypeError, ValueError):
+        return 0.0
+    return stage_mp(desc, {**st, "megapixels": mp}) or mp
+
+
+def boost_too_small(desc, st):
+    return 0 < boost_mp(desc, st) < BOOST_MIN_MP
+
+
+def face_weight(desc, st):
+    """Boost the face: the face weight when ticked, else None. Stills of a family with masked training, not a
+    prompt slider (no photos) nor a folder of clips, at BOOST_MIN_MP or more."""
+    if not (st.get("FACE_BOOST") and desc.element_boost and desc.masked_training) or slider_on(desc, st, "prompts"):
+        return None
+    if no_photos(_s(st.get("image_folder")), subfolders_on(desc, st)):
+        return None
+    if boost_too_small(desc, st):
+        return None
+    return FACE_BOOST
+
+
 def mask_folders(desc, st):
     """The folders whose pictures train (and so whose masks count): the training folder, its sub-folders when
     they train, and Multi Concept's others."""
@@ -1542,7 +2027,7 @@ def mask_report(desc, st):
 def multi_person_on(desc, st):
     """Fizgig LoRA Isolation (multi-person mode, families/multi_person.py): a standard LoRA run with the tick on, on a
     family that offers it."""
-    return bool(st.get("FAMILY_MULTI_PERSON")) and desc.subject_isolation and         not (slider_on(desc, st) or edit_on(desc, st) or ft_on(desc, st))
+    return bool(st.get("FAMILY_MULTI_PERSON")) and desc.subject_isolation and         not (slider_on(desc, st) or edit_on(desc, st) or ft_on(desc, st) or lora_reg_on(desc, st))
 
 
 def isolation_photos_only(desc):
@@ -1614,8 +2099,25 @@ def start_problems(desc, inputs):
     out = checks.learning_rate(v)
     out += checks.network(v, lokr="lokr" in desc.network_types and str(v.get("NETWORK_TYPE", "")).startswith("LoKR"))
     out += checks.numbers(v)
+    sm = v.get("samples") or {}
+    if sm.get("enabled"):                # the Samples tab's boxes: "3,5" fell back to the default CFG with nothing said,
+        for label, key, cast, least in (("Samples: CFG Scale", "cfg", float, 0),    # a seed was dropped, and steps
+                                        ("Samples: Steps", "steps", int, 1),       # stopped the trainer at launch
+                                        ("Samples: Seed", "seed", int, None)):
+            if str(sm.get(key) or "").strip():                  # empty = the model's own
+                out += checks.number(label, sm[key], cast, least)
+        sp = desc.preview_speed()
+        spf = _s((v.get("models") or {}).get(sp.pref_key, "")) if sp is not None and sp.pref_key else ""
+        if spf and not os.path.isfile(spf):                     # set in Preferences, then moved (#421)
+            out.append(f"Samples: the {sp.name} set in Preferences isn't there - {spf}. Set it again in Preferences, "
+                       "or clear it there for previews on the plain model.")
+        for kf, p in (sm.get("keyframes") or {}).items():       # First / Last frame set but not there (#376)
+            if _s(p) and not os.path.isfile(_s(p)):
+                out.append(f"Samples: {kf.capitalize()} frame - {_s(p)} isn't there. Choose the picture again, or "
+                           "clear the box for normal previews.")
     out += checks.dataset_config(v.get("DATASET_CONFIG"), must_exist=False)
     out += problems(desc, inputs)
+    out += precision_problems(desc, inputs)
     out += checks.learning_rate_range(v)
     out += multi_concept_problems(desc, v)
     out += dop_problems(desc, v)
@@ -1632,8 +2134,10 @@ def start_problems(desc, inputs):
     raw_swap = str(v.get("blocks_swap") or "").strip()
     m = re.match(r"\d+", raw_swap)
     swap = 0 if raw_swap.lower().startswith("auto") or not m else int(m.group())   # Auto always fits
+    if not swaps_blocks(desc):
+        swap = 0               # no block swap at all (no row on the form): a saved number loads without it, as it says
     out += checks.run(v, blocks_swap=swap, swap_max=max(0, desc.n_blocks - 2), arch_label=desc.gui_label,
-                      name_error=checks.tidy_name(v.get("LORA_NAME"))[1])
+                      name_error=checks.tidy_name(v.get("LORA_NAME"))[1], numbers_checked=True)
     # a Preferences file an option asks for (H3's ref2va base, an Ostris adapter): set and on disk
     miss = []
     option_tokens(desc, inputs, missing=miss)
@@ -1680,6 +2184,23 @@ def start_problems(desc, inputs):
     return out
 
 
+def precision_problems(desc, inputs):
+    """A Base precision picked by hand that the DiT file can't load at (MiniMax H3's int8 of its full unpruned file,
+    #357), refused at Start with what to pick instead. Auto leaves such a
+    precision out by itself (quant.plan with dit_path)."""
+    if len(desc.precisions) < 2 or not desc.driver or ft_on(desc, inputs):
+        return []
+    prec = precision_key(desc, inputs.get("FAMILY_PRECISION"))
+    if prec == "auto":
+        return []
+    dit = _model(inputs, desc, "dit")
+    toks = option_tokens(desc, inputs)[0]
+    if "--dit" in toks:                  # an option's own base (H3's reference base) is the one that trains
+        dit = toks[toks.index("--dit") + 1]
+    why = desc.load_driver().precision_problem(prec, dit) if dit else ""
+    return [why] if why else []
+
+
 _CLIP_CHECKED = {}          # (path, mtime, size) -> problem: a Start re-check does not probe an unchanged clip again
 
 
@@ -1721,6 +2242,11 @@ def plan(desc, inputs):
     if folder and not os.path.isabs(folder):
         inputs["image_folder"] = os.path.abspath(folder)     # the subprocesses run from the Fizgig folder
     inputs["LORA_NAME"] = tidy_name(_s(inputs.get("LORA_NAME")))[0]
+    dop_swap = dop_automagic(desc, inputs)
+    if dop_swap:                     # Automagic can't train with DOP (#364): the run's optimizer is AdamW, at the box's
+        inputs["LEARNING_RATE"] = dop_adamw_rate(inputs)       # rate (or Adaptive LR's - left as ticked)
+        inputs["OPTIMIZER_TYPE"] = DOP_OPTIMIZER[0]
+        inputs["OPTIMIZER_ARGS"] = ""    # an Automagic setting isn't AdamW's
     if automagic(inputs):            # it owns the rate: Adaptive LR, per-image LR and the look warm-up are off
         inputs["ADAPTIVE_LR"] = False
         inputs["loss_watch"] = {**(inputs.get("loss_watch") or {}), "per_image_lr": False, "warmup": False}
@@ -1729,6 +2255,8 @@ def plan(desc, inputs):
         inputs["loss_watch"] = {**(inputs.get("loss_watch") or {}), "warmup": False}
         inputs["LEARNING_RATE"] = "1.0"            # a multiplier on the rate it finds
     p = LaunchPlan(problems=start_problems(desc, inputs))
+    if dop_swap:
+        p.console.append(f"[optimizer] {dop_automagic_line(desc, inputs)}\n")
     _cp = detail_crops_problem(desc, inputs) if not p.problems else ""
     if _cp:
         p.problems.append(_cp)
@@ -1754,6 +2282,12 @@ def plan(desc, inputs):
     own = own_skipped_line(desc, inputs)
     if own:
         p.console.append(own)
+    reps_line = repeats_line(desc, inputs)
+    if reps_line:
+        p.console.append(reps_line)
+    if multi_caption_on(desc, inputs):
+        p.console.append("[captions] several per picture: each line of a caption file is a caption of its own, and "
+                         "each step uses one of a picture's lines at random")
     train = train_command(desc, inputs, p)
     people = [(f, s, w) for f, s, _why, w in multi_person_subjects(desc, inputs) if s and s["kind"] == "person"] \
         if multi_person_on(desc, inputs) else []
@@ -1771,6 +2305,12 @@ def plan(desc, inputs):
         if n:                           # a resume expects its cache; deleted by hand, it's made again (only what's gone)
             inputs["recache"] = True
             p.console.append(f"[cache] {n} picture(s) have no cache - caching them before the run resumes.\n")
+    recaption = 0
+    if resuming and not inputs.get("recache") and inputs.get("enable_cache", True):
+        recaption = changed_captions(p.dataset_toml)
+        if recaption:                   # captions edited since the last run: the text stage alone, every caption
+            p.console.append(f"[cache] {recaption} caption(s) changed since they were cached - encoding the "
+                             "captions again before the run resumes.\n")
     crop_sizes = detail_crop_sizes(desc, inputs)
     if crop_sizes:                      # before caching: the crops (and their captions) the dataset blocks name
         from fizgig.krea2.caption_text import recaption_instruction
@@ -1784,14 +2324,18 @@ def plan(desc, inputs):
         trig = _s(inputs.get("caption_trigger"))
         if trig and trig.lower() != "trigger_word":
             cmd += ["--trigger", trig]
-        p.stages.append(Stage("Detail crops", cmd))
+        p.stages.append(Stage("Detail crops", _dash_values(cmd)))
     if caches(desc, inputs):
         p.stages += [Stage("Cache Preparation", cache_command(desc, inputs, "latents")),
                      Stage("Text Encoder Caching", cache_command(desc, inputs, "text"))]
+    elif recaption:
+        p.stages.append(Stage("Text Encoder Caching", cache_command(desc, inputs, "text")))
     if stage_cfg:
         if caches(desc, inputs):
             p.stages += [Stage(f"Cache Preparation ({smp:g} MP)", cache_command(desc, inputs, "latents", stage_cfg)),
                          Stage(f"Text Encoder Caching ({smp:g} MP)", cache_command(desc, inputs, "text", stage_cfg))]
+        elif recaption:
+            p.stages.append(Stage(f"Text Encoder Caching ({smp:g} MP)", cache_command(desc, inputs, "text", stage_cfg)))
         train += ["--stage_dataset_config", stage_cfg, "--stage_until", f"{stage_until(inputs):g}",
                   "--stage_blend", f"{STAGE_BLEND:g}"]
     p.stages.append(Stage("Training", train))

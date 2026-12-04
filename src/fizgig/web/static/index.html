@@ -49,7 +49,7 @@
     // a tip under the loading line, a random one each start
     (function () {
       var tips = [
-        "Preferences → Theme: eight looks for Fizgig.",
+        "Preferences → Theme: ten looks for Fizgig.",
         "Colour-blind safe, High contrast and Dim: Preferences → Theme.",
         "Each device keeps its own theme.",
         "Pause frees the GPU; Resume carries on.",
@@ -75,13 +75,25 @@
           title="The tabs"><span class="tabs-toggle-icon">☰</span><span id="tabsToggleName">1. Start</span>
           <span class="tabs-toggle-caret">▾</span></button>
         <nav class="tab-bar-scroller" id="tabs">
-          <div class="side-label">Train</div>
+          <details class="side-section" data-side-section="train" open>
+            <summary class="side-label side-section-toggle" aria-label="Toggle Train navigation">
+              <span class="side-section-chevron" aria-hidden="true"></span><span>Train</span>
+            </summary>
+            <div class="side-section-items">
+
           <button class="tab-item active" data-tab="start"><i></i><span>1. Start</span></button>
           <button class="tab-item" data-tab="prep"><i></i><span>2. Image Prep</span></button>
           <button class="tab-item" data-tab="captions"><i></i><span>3. Captions</span></button>
           <button class="tab-item" data-tab="samples"><i></i><span>4. Samples</span></button>
           <button class="tab-item" data-tab="training"><i></i><span>5. Training</span></button>
-          <div class="side-label">After</div>
+            </div>
+          </details>
+          <details class="side-section" data-side-section="after" open>
+            <summary class="side-label side-section-toggle" aria-label="Toggle After navigation">
+              <span class="side-section-chevron" aria-hidden="true"></span><span>After</span>
+            </summary>
+            <div class="side-section-items">
+
           <button class="tab-item" data-tab="outputs"><i></i><span>Runs &amp; outputs</span></button>
           <button class="tab-item" data-tab="profiler"><i></i><span>Profiler</span></button>
           <button class="tab-item" data-tab="studio"><i></i><span>Studio</span></button>
@@ -92,7 +104,29 @@
           <button class="tab-item" data-tab="prefs"><i></i><span>Preferences</span></button>
           <button class="tab-item" data-tab="pods" id="podsTabBtn" style="display:none"><i></i><span>Pods</span></button>
           <button class="tab-item" data-tab="helpers"><i></i><span>Helpers</span></button>
+            </div>
+          </details>
         </nav>
+        <script>
+          // Persist the two sidebar sections independently. Native <details>
+          // keeps toggles accessible to keyboard and pointer users.
+          (() => {
+            const key = "fizgig.sidebar.sections.v1";
+            let saved = {};
+            try { saved = JSON.parse(localStorage.getItem(key) || "{}") || {}; } catch (_) {}
+            document.querySelectorAll("#tabs .side-section").forEach(section => {
+              const name = section.dataset.sideSection;
+              if (typeof saved[name] === "boolean") section.open = saved[name];
+              section.addEventListener("toggle", () => {
+                try {
+                  const current = JSON.parse(localStorage.getItem(key) || "{}") || {};
+                  current[name] = section.open;
+                  localStorage.setItem(key, JSON.stringify(current));
+                } catch (_) {}
+              });
+            });
+          })();
+        </script>
         <button class="side-run" id="sideRun" data-goto="training" title="The run - open the Training tab">
           <span class="side-queue-title">Training</span>
           <span class="side-run-top"><span class="run-badge" id="runBadge"></span><span id="sideRunName"></span></span>
@@ -181,6 +215,25 @@
               <div class="field-row" id="datasetsSearchRow" style="display:none"><span class="field-label">Search:</span>
                 <input type="text" id="datasetsSearch" class="w-path" placeholder="folder name"></div>
               <div class="dataset-grid" id="datasetsGrid"></div>
+            </div>
+          </div>
+          <div class="section-card accent-card" id="podFetchCard" style="display:none">
+            <div class="card-title"><span>Download a training folder to this pod</span></div>
+            <div class="card-desc">For a big dataset, download it straight onto the pod instead of sending it up from
+              your computer. Paste a Hugging Face dataset link (or a link to one of its folders), a Google Drive share
+              link to a zip, or a direct link to a zip or tar. Archives are unpacked into a folder of their own; if the
+              download stops, Download again with the same link carries on where it left off.</div>
+            <div class="card-content">
+              <div class="field-row"><span class="field-label">Link:</span>
+                <input type="text" id="podFetchLink" class="w-path"
+                  placeholder="https://huggingface.co/datasets/… or a Google Drive / zip link"></div>
+              <div class="field-row"><span class="field-label">Folder name:</span>
+                <input type="text" id="podFetchName" class="w-path" placeholder="from the link"></div>
+              <div class="field-row">
+                <button class="btn btn-primary" id="podFetchGo">Download</button>
+                <button class="btn" id="podFetchStop" style="display:none">Stop</button>
+                <button class="btn" id="podFetchUse" style="display:none">Train on this folder</button></div>
+              <div class="field-hint" id="podFetchStatus"></div>
             </div>
           </div>
           <div class="section-card accent-card" id="podLocalCard" style="display:none">
@@ -306,6 +359,12 @@
                   <input type="text" id="prepPadding" class="w-num" value="20">
                   <span class="field-hint">% around the face</span>
                 </div>
+                <div class="field-row prep-opts prep-face">
+                  <span class="field-label">Min face width:</span>
+                  <input type="text" id="prepMinFace" class="w-num" value="400">
+                  <span class="field-hint">px in the photo. A smaller face has too little detail to be worth a
+                    close-up, so that photo gets none (0: every face)</span>
+                </div>
                 <details class="tc-box prep-chars" id="prepChars">
                   <summary>Anime/furry/drawn characters</summary>
                   <div class="field-hint">Face close-ups, the Look Filter and likeness scores are made for people's
@@ -399,6 +458,7 @@
                 <div class="field-hint radio-hint">Off: masks already in the folder, including any you painted
                   yourself, are kept.</div>
                 <div class="field-row" style="margin-top: 16px"><button class="btn btn-primary" id="maskRun">Make masks</button>
+                  <button class="btn" id="maskStop" style="display:none">Stop</button>
                   <span class="field-hint" id="maskState"></span></div>
                 <div class="field-hint"><span id="maskRunHint">It runs on the CPU, a fraction of a second a picture.
                   The first time, it downloads Google's person finder (16 MB).</span><br><br>Check the masks on the Captions tab: a picture
@@ -428,7 +488,12 @@
                     <label class="me-slider" title="Brush size ([ and ])">Size <input type="range" id="meSize" min="2" max="400" value="40"></label>
                     <label class="me-slider" title="Soft edges: 0 is a hard edge">Softness <input type="range" id="meSoft" min="0" max="100" value="30"></label>
                     <label class="me-slider" title="How white each stroke paints: below 100 paints grey (learned partly)">Strength <input type="range" id="meStrength" min="5" max="100" value="100"></label>
+                    <span class="seg" id="meKeeps"><button class="btn btn-sm" data-keep="1">1</button><button
+                      class="btn btn-sm" data-keep="2">2</button><button
+                      class="btn btn-sm" data-keep="3">3</button></span>
+                    <button class="btn btn-sm" id="meKeep" title="Keep the tool and the Size, Softness and Strength as they are, in one of the three slots">Keep these settings…</button>
                   </div>
+                  <div id="meKeepRow"></div>
                   <div class="me-bar">
                     <span class="seg" id="meView"><button class="btn btn-sm active" data-view="over">Picture + mask</button><button
                       class="btn btn-sm" data-view="mask">Mask only</button><button class="btn btn-sm" data-view="pic">Picture only</button></span>
@@ -449,9 +514,39 @@
                     <span class="field-hint" id="meState"></span>
                   </div>
                   <div class="field-hint">Scroll to zoom, hold Space and drag (or drag with the middle button) to move
-                    around. Keys: B brush, E eraser, S SAM click, [ ] size, Ctrl+Z / Ctrl+Y, 0 fit, ← → pictures. Right-click with the Brush erases, with the Eraser paints. SAM click: click
+                    around. Keys: B brush, E eraser, S SAM click, [ ] size, 1 2 3 kept settings (they start as Brush, Eraser, SAM), Ctrl+Z / Ctrl+Y, 0 fit, ← → pictures. Right-click with the Brush erases, with the Eraser paints. SAM click: click
                     something to add it to the mask, right-click or Alt+click to take it away.</div>
                 </details>
+              </div>
+            </div>
+          </div>
+          <div class="section-card" id="dupCard">
+            <div class="card-title">Find duplicate pictures</div>
+            <div class="card-desc">Finds pictures in the training folder that are the same shot: copies, resized or
+              re-saved versions, and near-identical frames. A duplicate trains that picture twice as often, which can
+              bake it in. Each group shows the pictures that match, with their sizes: the largest is labelled and
+              left unmarked, the others are marked. Click a picture to mark or unmark it, then move the marked ones
+              out in one go (to an
+              excluded_duplicates subfolder, with their captions and masks; nothing is deleted). It runs on the CPU,
+              so it's fine while a model is loaded.</div>
+            <div class="card-content">
+              <div class="field-row">
+                <button class="btn btn-primary" id="dupScan">Scan folder</button>
+                <label class="field-label" for="dupStrict">How alike:</label>
+                <input type="range" id="dupStrict" min="0" max="16" step="1" value="4" style="flex:0 1 220px">
+                <span class="field-hint" id="dupStrictText"></span>
+              </div>
+              <div class="field-hint" id="dupStatus"></div>
+              <div class="field-row" id="dupTools" style="display:none">
+                <button class="btn btn-danger" id="dupMove" disabled>Move marked out of the dataset</button>
+                <span class="field-hint" id="dupCount"></span>
+              </div>
+              <div id="dupConfirm"></div>
+              <div id="dupGroups"></div>
+              <div class="field-row" id="dupPages" style="display:none">
+                <button class="btn btn-sm" id="dupPrev">‹ Previous</button>
+                <span class="field-hint" id="dupPageInfo"></span>
+                <button class="btn btn-sm" id="dupNext">Next ›</button>
               </div>
             </div>
           </div>
@@ -513,6 +608,25 @@
               <div class="field-row"><span class="field-label">Task:</span>
                 <select id="capTask" class="w-combo-lg"></select>
                 <button class="btn" id="capEditInstr">Edit instructions…</button></div>
+              <div id="capInstrBox" style="display:none">
+                <div class="field-hint" id="capInstrHint"></div>
+                <textarea id="capInstr" rows="8"></textarea>
+                <div class="field-row"><button class="btn btn-primary" id="capInstrSave">Save instructions</button>
+                  <button class="btn" id="capInstrReset">Back to the shipped text</button>
+                  <span class="field-hint" id="capInstrStatus"></span></div>
+              </div>
+              <div class="field-row" id="capLengthRow" style="display:none"><span class="field-label">Length:</span>
+                <select id="capLength" class="w-combo"></select>
+                <span class="field-hint">A length word, or at most this many words.</span></div>
+              <div id="capExtrasBox" style="display:none">
+                <div class="field-hint">Also tell it to (added after the main instruction and your own):</div>
+                <div class="cap-extras" id="capExtras"></div>
+                <div class="field-hint">Your own, added straight after the main instruction (before the ticked ones):
+                  write each as a plain sentence telling it what to do, one or more, in the order you want them.</div>
+                <textarea id="capExtraOwn" rows="2"
+                  placeholder="e.g. Mention the colour of her eyes. Describe the jewellery in detail. Do not describe the background."></textarea>
+                <div class="field-hint cap-sent" id="capSent"></div>
+              </div>
               <div class="field-row" id="capConceptRow" style="display:none"><span class="field-label">The concept is:</span>
                 <input type="text" id="capConcept" class="w-path" placeholder='a few plain words, e.g. "a backflip" or "a double exposure"'></div>
               <div class="field-hint" id="capConceptHint" style="display:none;margin-bottom:12px">Every caption names it in exactly these
@@ -522,18 +636,34 @@
                 (viewpoint, face, pose, clothing), and for an object or product (shape, colours, materials). For a pose,
                 an action or an effect, pick the concept task and say what it is; for a style, pick Style - it leaves the look unnamed so the trigger word carries it; for anything else,
                 Edit instructions.</div>
-              <div id="capInstrBox" style="display:none">
-                <div class="field-hint" id="capInstrHint"></div>
-                <textarea id="capInstr" rows="8"></textarea>
-                <div class="field-row"><button class="btn btn-primary" id="capInstrSave">Save instructions</button>
-                  <button class="btn" id="capInstrReset">Back to the shipped text</button>
-                  <span class="field-hint" id="capInstrStatus"></span></div>
-              </div>
+              <div class="field-row" id="capFramesRow" style="display:none"><span class="field-label">Frames per clip:</span>
+                <select id="capFrames" class="w-combo st-small-select"
+                  title="How much of each clip the captioner sees. Several frames let it describe the movement and what happens; 1 is the middle frame only, as before.">
+                  <option value="1">1 (the middle frame)</option><option value="4">4</option><option value="8">8</option></select>
+                <span class="field-hint">Several frames from through each clip, so the caption says what happens in it, not just how
+                  one moment looks. Pictures are captioned as before.</span></div>
               <div class="field-row"><span class="field-label">Max tokens:</span>
                 <input type="number" id="capTokens" class="w-num" value="120">
                 <span class="field-hint">How long a caption may be.</span></div>
+              <div id="capTagRows" style="display:none">
+                <div class="field-row"><span class="field-label">Keep tags scoring:</span>
+                  <input type="number" id="capThreshold" class="w-num" min="0.05" max="0.95" step="0.05" value="0.35">
+                  <span class="field-hint">or more (0 to 1). Higher keeps only the tags it's sure of; lower adds more tags,
+                    and more mistakes.</span></div>
+                <div class="field-row"><span class="field-label">Leave out:</span>
+                  <input type="text" id="capLeaveOut" class="w-path" placeholder="tags never to write, e.g. watermark, signature, blurry"></div>
+                <label class="checkbox-label"><input type="checkbox" id="capUnderscores">
+                  Keep underscores in tags (long_hair rather than long hair)</label>
+              </div>
               <label class="checkbox-label"><input type="checkbox" id="capOverwrite" checked>
                 Overwrite existing captions (untick to caption only the files without one)</label>
+              <label class="checkbox-label" title="Keeps each file's caption and adds this model's caption on a new line, so every picture gets a caption from each model you caption with. Caption first with the model whose style you prompt with most: its caption becomes line 1."><input type="checkbox" id="capAddLine">
+                Add as another line</label>
+              <div class="field-hint" id="capAddLineNote" hidden>Each file keeps its caption, and this model's caption goes
+                on a new line (trigger word first). Training uses each line as its own caption when Several captions per
+                picture is ticked on the Training tab. Caption first with the model whose style you prompt with most: its
+                caption becomes line 1.</div>
+              <div class="field-hint" id="capLinesWarn" hidden></div>
             </div>
           </div>
           <div class="section-card accent-card">
@@ -544,6 +674,7 @@
             <div class="card-content">
               <div class="field-row">
                 <button class="btn btn-primary" id="capAll">Caption All (AI)</button>
+                <button class="btn" id="capQueue" title="Caption this folder with these settings when the queue gets to it: before the run you queue after it, or after the run training now">Add to queue</button>
                 <button class="btn" id="capStatic">Static Caption All</button>
                 <button class="btn btn-warning" id="capStop">Stop</button>
                 <button class="btn" id="capUnload">Unload Model</button></div>
@@ -590,6 +721,11 @@
                 <input type="text" id="frEnd" class="w-path" placeholder="e.g. soft window light"></div>
               <div class="field-hint">Added after the trigger word when a caption starts with it, so the trigger stays
                 first. A caption that already has the words is left as it is.</div>
+              <div id="frEachLineRow" hidden><label class="checkbox-label"><input type="checkbox" id="frEachLine">
+                Add to every line</label>
+                <div class="field-hint">Unticked: the words go at the start or end of the caption (if it has more than
+                one line: the start of the first line, the end of the last). Ticked: they go on every line (a line that
+                already has them is skipped).</div></div>
               <div class="field-row"><button class="btn" id="frAddPreview">Preview</button>
                 <button class="btn btn-primary" id="frAdd">Add to all captions</button></div>
               <div id="frChanges" class="checkpoint-list"></div>
@@ -609,6 +745,10 @@
                 <select id="capSort" class="w-combo" title="Smallest first finds pictures too small to train on.">
                   <option value="name">By file name</option><option value="small">By size, smallest first</option>
                   <option value="large">By size, largest first</option></select></div>
+              <div class="field-row"><span class="field-label">Loss watch:</span>
+                <select id="capLossFilter" class="w-combo" disabled
+                  title="Show only the pictures the loss watch put in one group (from the run training on this folder, or its last run)">
+                  <option value="">All pictures</option></select></div>
               <div class="field-row"><span class="field-label">View:</span>
                 <select id="capView" class="w-combo" title="Table: one row each, sortable by any column">
                   <option value="cards">Cards</option><option value="table">Table</option></select></div>
@@ -644,6 +784,7 @@
           <div class="section-card" id="galleryCard">
             <div class="card-title">Previews so far</div>
             <div class="card-desc" id="galleryInfo">The newest first, from the current run's output folder.</div>
+            <div class="field-hint tc-warn" id="galleryError"></div>
             <div class="card-content">
               <div class="field-row gallery-controls" id="galleryControls" style="display:none">
                 <span class="field-label">Run:</span><select id="galleryRun" class="w-combo"></select>
@@ -654,12 +795,13 @@
                 <button class="btn btn-sm" id="styBtn" title="For a style LoRA: how close each preview is to your training pictures' look as a whole (texture, palette, line and medium more than who is in it), 0-100%. On the CPU; downloads DINOv2 (about 350 MB) the first time.">🎨 Style score</button>
                 <button class="btn btn-sm" id="rvBtn" title="Scrub this run epoch by epoch, one prompt at a time; play it, save a frame or a clip">🎞 Visualiser</button>
                 <span class="field-hint" id="likStatus"></span>
+                <button class="btn btn-sm" id="likResume" style="display:none" title="The scorer stopped before finishing (the app was closed mid-scoring): finishes the previews and measures the ceiling.">↻ Resume</button>
                 <span class="field-hint" id="styStatus"></span>
               </div>
               <div class="lik-panel" id="likPanel" style="display:none">
                 <div class="lik-run" id="likRun"></div>
                 <div class="field-hint" id="likPeak"></div>
-                <canvas id="likChart" height="150"></canvas>
+                <canvas id="likChart" height="190"></canvas>
               </div>
               <div class="preview-mode" id="galleryMode" style="display:none"></div>
               <div class="gallery" id="gallery"></div>
@@ -704,6 +846,7 @@
               <div id="runLoss"></div>
               <div class="il-box" id="runImageLoss" style="display:none"></div>
               <div class="tm-box" id="runTrainMaps" style="display:none"></div>
+              <div class="field-hint start-resume" id="startResumeNote" style="display:none"></div>
               <div class="field-row">
                 <button class="btn" id="btnCheck" title="Runs Start's checks without starting: lists anything missing or wrong, else the stages a run would go through">Check settings</button>
                 <button class="btn btn-primary" id="btnStart">Start Training</button>
@@ -766,14 +909,20 @@
             <div class="card-content">
               <div class="field-row"><span class="field-label">Model:</span><select id="stFamily" class="w-combo"></select>
                 <span class="field-hint" id="stDitNote"></span></div>
+              <div class="field-row" id="stFrankRow" style="display:none"><span class="field-label">Studio mode:</span>
+                <span class="seg" id="stModeSeg"><button class="btn btn-sm active" data-frank="0" title="Tweak a LoRA block by block (or render the model with no LoRA)">LoRA</button><button class="btn btn-sm" data-frank="1" id="stModeFrank" title="Blend another base model into this one, block by block: each block slider is how much of that block comes from the other model (0 = this model as loaded, 1 = the other's block). No LoRA. Baseline is this model on its own; Tweaked is the blend.">Frankenstein</button></span>
+                <input type="checkbox" id="stFrank" hidden>
+                <span class="field-hint" id="stFrankNote"></span></div>
               <div class="field-row" id="stRender" style="display:none"></div>
-              <div class="field-row" id="stDitRow"><span class="field-label">Preview with:</span>
+              <div id="stOpts" style="display:none"></div>
+              <div class="field-row" id="stDitRow"><span class="field-label">Render with:</span>
                 <label class="radio-label"><input type="radio" name="stDit" value="fast" checked> <span id="stDitFast"></span></label>
                 <label class="radio-label"><input type="radio" name="stDit" value="full"> <span id="stDitFull"></span></label></div>
-              <div class="field-row"><span class="field-label">Primary LoRA:</span>
-                <input type="text" id="stPrimary" class="w-path" placeholder="the LoRA to repair (.safetensors)">
+              <div class="field-row st-lora-row"><span class="field-label">Primary LoRA:</span>
+                <input type="text" id="stPrimary" class="w-path" title="Leave it empty to render the base model on its own (Studio as a generator)" placeholder="the LoRA to tweak (.safetensors) - empty: the base model on its own">
                 <button class="btn" id="stPrimaryPick">Choose…</button>
-                <span class="field-label" title="The strength this LoRA is meant to be used at (not always 1.0). The block sliders are relative to it: a block at 1.0 is that block at this strength, 0.5 is half of it. The saved file keeps the LoRA's own scale, so use it at this strength and it looks exactly like the preview.">at strength</span><input type="text" id="stPScale" class="w-num" value="1" title="The strength this LoRA is meant to be used at (not always 1.0). The block sliders are relative to it: a block at 1.0 is that block at this strength, 0.5 is half of it. The saved file keeps the LoRA's own scale, so use it at this strength and it looks exactly like the preview.">
+                <button class="btn" id="stPrimaryUnload" title="Takes the primary LoRA out without reloading the model: Studio renders the base model on its own (and against the donor, if one is loaded)">Unload primary</button>
+                <span class="field-label" title="The strength this LoRA is meant to be used at (not always 1.0). The block sliders are relative to it: a block at 1.0 is that block at this strength, 0.5 is half of it. The saved file keeps the LoRA's own scale, so use it at this strength and it looks exactly like the render here.">at strength</span><input type="text" id="stPScale" class="w-num" value="1" title="The strength this LoRA is meant to be used at (not always 1.0). The block sliders are relative to it: a block at 1.0 is that block at this strength, 0.5 is half of it. The saved file keeps the LoRA's own scale, so use it at this strength and it looks exactly like the render here.">
                 <button class="btn" id="stEqP" style="display:none" title="Model EQ Mode: this row becomes the model's own weights (the Model EQ LoRA set in Preferences) at strength 1 - every block slider then reads 1.0 = the stock model, below 1 turns that block's main directions down, above 1 up. Press it again for your own LoRA back.">Model EQ Mode</button></div>
               <div id="stMixRows" style="display:none">
                 <div class="field-row"><span class="field-label">Mix:</span>
@@ -790,11 +939,11 @@
                   <div class="field-row"><span class="field-label"></span><button class="btn btn-sm" id="stMixAdd">+ Add LoRA…</button></div></div>
                 <div class="field-row"><span class="field-label"></span><span class="field-hint" id="stMixInfo"></span></div>
               </div>
-              <div class="field-row"><span class="field-label">Donor LoRA:</span>
+              <div class="field-row st-lora-row"><span class="field-label">Donor LoRA:</span>
                 <input type="text" id="stDonor" class="w-path" placeholder="optional: a second LoRA to mix in, block by block">
                 <button class="btn" id="stDonorPick">Choose…</button>
                 <button class="btn" id="stDonorUnload">Unload donor</button>
-                <span class="field-label" title="The strength this LoRA is meant to be used at (not always 1.0). The block sliders are relative to it: a block at 1.0 is that block at this strength, 0.5 is half of it. The saved file keeps the LoRA's own scale, so use it at this strength and it looks exactly like the preview.">at strength</span><input type="text" id="stDScale" class="w-num" value="1" title="The strength this LoRA is meant to be used at (not always 1.0). The block sliders are relative to it: a block at 1.0 is that block at this strength, 0.5 is half of it. The saved file keeps the LoRA's own scale, so use it at this strength and it looks exactly like the preview.">
+                <span class="field-label" title="The strength this LoRA is meant to be used at (not always 1.0). The block sliders are relative to it: a block at 1.0 is that block at this strength, 0.5 is half of it. The saved file keeps the LoRA's own scale, so use it at this strength and it looks exactly like the render here.">at strength</span><input type="text" id="stDScale" class="w-num" value="1" title="The strength this LoRA is meant to be used at (not always 1.0). The block sliders are relative to it: a block at 1.0 is that block at this strength, 0.5 is half of it. The saved file keeps the LoRA's own scale, so use it at this strength and it looks exactly like the render here.">
                 <button class="btn" id="stEqD" style="display:none" title="Model EQ Mode: this row becomes the model's own weights (the Model EQ LoRA set in Preferences) at strength 1 - every block slider then reads 1.0 = the stock model, below 1 turns that block's main directions down, above 1 up. Press it again for your own LoRA back.">Model EQ Mode</button></div>
               <div id="stDmixRows" style="display:none">
                 <div class="field-row"><span class="field-label">Donor epoch blend:</span>
@@ -845,27 +994,113 @@
                     <input type="text" id="stSndPath" class="w-path" placeholder="a recording"><span id="stSndBtns"></span></div>
                 </div>
               </div>
-              <div class="field-row"><span class="field-label">Seed:</span><input type="text" id="stSeed" class="w-num" value="42" title="0 = random: Update picks a new seed; moving sliders keeps it (Baseline and Tweaked share it)">
-                <button class="btn btn-sm" id="stSeedNew" title="A random seed, rendered at once">↻</button>
+              <div class="field-row"><span class="field-label">Seed:</span><input type="text" id="stSeed" class="w-num" value="42" title="0 = random: Render picks a new seed; moving sliders keeps it (Baseline and Tweaked share it)">
+                <button class="btn btn-sm" id="stSeedNew" title="A random seed, rendered at once - or, while a render is going, added to the Studio queue behind it">↻</button>
                 <span class="field-label" id="stResLabel">Length (s):</span><select id="stRes" class="w-combo st-small-select"></select>
-                <span class="st-inline" id="stSizeRow"><span class="field-hint">Width</span><select id="stW" class="w-combo st-small-select"></select>
+                <span class="st-inline" id="stSizeRow"><span class="st-pair"><span class="field-hint">Width</span><select id="stW" class="w-combo st-small-select"></select>
+                  <button class="btn" id="stSwap" type="button" title="Swap the width and the height (landscape to portrait and back)">⇄</button>
                   <span class="field-hint">Height</span><select id="stH" class="w-combo st-small-select"></select></span>
+                  <select id="stAspect" class="w-combo st-small-select" title="Set the width and height to a shape: the sizes in the list that make it, as close to the current size as they can without making it smaller; portrait stays portrait (the swap button turns it)."><option value="">Aspect…</option><option>1:1</option><option>5:4</option><option>4:3</option><option>7:5</option><option>3:2</option><option>16:10</option><option>16:9</option><option>1.85:1</option><option>2:1</option><option>21:9</option><option>2.39:1</option><option>3:1</option></select>
+                  <button class="btn" id="stLock" type="button" aria-pressed="false" title="Lock the shape: change the width or the height and the other follows, to the size in its list nearest the shape it had when you locked it. Aspect, the swap button and a photo set a new shape to keep.">🔓</button></span>
                 <label class="checkbox-label" id="stTurboRow" title="Keeps the results of the blocks before the one you moved, so the next render only reruns from there. The same picture as a full render. Uses extra memory (in system RAM when the card is tight): untick it if memory is short."><input type="checkbox" id="stTurbo" checked> Reuse unchanged blocks
                   (a late-block change renders almost at once; the same picture as a full render)</label></div>
               <div id="stVideoRows" style="display:none">
-                <div class="field-row" id="stH3ModelRow"><span class="field-label">Model:</span><select id="stH3Model" class="w-combo st-small-select" title="The Reference model takes up to two photos (Frames below): say &lt;Picture 1&gt; / &lt;Picture 2&gt; in the prompt for them. Switching reloads the model at the next Start / Update (about 25 s)."></select>
+                <div class="field-row" id="stH3ModelRow"><span class="field-label">Model:</span><select id="stH3Model" class="w-combo st-small-select" title="The Reference model takes up to two photos (Frames below): say &lt;Picture 1&gt; / &lt;Picture 2&gt; in the prompt for them. Switching reloads the model at the next Start / Render (about 25 s)."></select>
                   <span class="field-label">Base:</span><select id="stH3Base" class="w-combo st-small-select"></select></div>
                 <div class="field-row"><span class="field-label">Clip:</span>
                   <span class="st-inline"><select id="stH3Len" class="w-combo st-small-select"></select>
-                    <span class="field-hint">W</span><select id="stH3W" class="w-combo st-small-select"></select>
-                    <span class="field-hint">H</span><select id="stH3H" class="w-combo st-small-select"></select></span></div>
+                    <input type="text" id="stH3LenS" style="display:none" placeholder="seconds" title="The clip's length in seconds. It moves to the nearest length the model can make. Lengths past the model's own range are allowed, with no upper limit: they need more memory, and one too long for the card fails with an out-of-memory message.">
+                    <label class="checkbox-label" id="stH3PiecesBox" title="A clip longer than one piece (5.2 seconds unless you set another length in the box beside this) is made in pieces, each one shown the end of the piece before, then joined. Memory stays at one piece's worth however long the clip, and the model stays inside the clip length it was trained on. In the prompt, a line starting with a time (8s: ...) is the prompt from that time on; the change arrives at the nearest start of a piece. Speed Boost and Show early are off for such a clip."><input type="checkbox" id="stH3Pieces"> In pieces</label>
+                    <span class="st-inline" id="stH3PieceRow"><span class="field-hint">of</span><input type="text" id="stH3PieceS" placeholder="5.2" title="How long each piece is, in seconds (it moves to the nearest length the model can make; empty is 5.2). Longer pieces give the model more time for an action to happen and mean fewer joins; they need more memory, like a single clip of that length."><span class="field-hint">s</span></span>
+                    <span class="field-hint" id="stH3LenNote"></span>
+                    <span class="st-pair"><span class="field-hint">W</span><select id="stH3W" class="w-combo st-small-select"></select>
+                    <button class="btn" id="stH3Swap" type="button" title="Swap the width and the height (landscape to portrait and back)">⇄</button>
+                    <span class="field-hint">H</span><select id="stH3H" class="w-combo st-small-select"></select></span>
+                    <select id="stH3Aspect" class="w-combo st-small-select" title="Set the width and height to a shape: the sizes in the list that make it, as close to the current size as they can without making it smaller; portrait stays portrait (the swap button turns it)."><option value="">Aspect…</option><option>1:1</option><option>5:4</option><option>4:3</option><option>7:5</option><option>3:2</option><option>16:10</option><option>16:9</option><option>1.85:1</option><option>2:1</option><option>21:9</option><option>2.39:1</option><option>3:1</option></select>
+                  <button class="btn" id="stH3Lock" type="button" aria-pressed="false" title="Lock the shape: change the width or the height and the other follows, to the size in its list nearest the shape it had when you locked it. Aspect, the swap button and a photo set a new shape to keep.">🔓</button></span></div>
                 <div class="field-row"><span class="field-label"></span>
-                  <span class="st-inline"><span class="field-hint">Steps</span><input type="text" id="stH3Steps" value="4" title="Sampling steps for the clip. With Turbo at 1.0, 4 steps is the fast loop; Turbo 0 needs about 20.">
-                    <span class="field-hint" id="stH3TurboLabel">Turbo</span><input type="text" id="stH3Turbo" value="1" title="Strength of the built-in Turbo LoRA: 1.0 for the fast loop, 0.75 matches the in-training previews. 0 switches it off - the render is the base plus your LoRAs at the steps set. That is how you edit a Turbo LoRA: load it as the primary and set this to 0.">
+                  <span class="st-inline"><span class="st-pair"><span class="field-hint">Steps</span><input type="text" id="stH3Steps" value="4" title="Sampling steps for the clip. With Turbo at 1.0, 4 steps is the fast loop; Turbo 0 needs about 20."></span>
+                    <span class="st-pair"><span class="field-hint" id="stH3TurboLabel">Turbo</span><input type="text" id="stH3Turbo" value="1" title="Strength of the built-in Turbo LoRA: 1.0 for the fast loop, 0.75 matches the in-training previews. 0 switches it off - the render is the base plus your LoRAs at the steps set. That is how you edit a Turbo LoRA: load it as the primary and set this to 0."></span>
                     <label class="checkbox-label" id="stH3SoundBox"><input type="checkbox" id="stH3Sound" checked> Sound</label>
                     <label class="checkbox-label" title="The first half of the steps (rounded down: 7 steps gives 3) render at half size, then the clip grows to full size for the rest - a faster render. The layout is worked out at half size, so a seed frames differently with it on. From Fizgig's H3 Speed Boost node (SPEED, Xiao et al. 2026, via LC Speed Boost)."><input type="checkbox" id="stH3Boost" checked> Speed Boost</label>
                     <label class="checkbox-label" id="stH3EarlyBox" title="Put up the pass-2 estimate in the Tweaked pane while the remaining passes run"><input type="checkbox" id="stH3Early" checked> Show early</label></span></div>
                 <div class="field-row"><span class="field-label"></span><span class="field-hint" id="stH3Note"></span></div>
+                <div class="field-row" id="stLoopRow"><span class="field-label">Then:</span>
+                  <input type="text" id="stLoopPrompt" class="w-path" placeholder="after a render: what happens next, then Continue or Loop back (empty: the prompt above)" title="Used only by Continue and Loop back, after a clip is rendered: the prompt for the clip they add after the one in the Tweaked pane. Render never reads it.">
+                  <span class="st-inline"><input type="text" id="stLoopS" placeholder="seconds" title="How long the added clip is, in seconds. Leave it empty and it is the same length as the clip you rendered."><span class="field-hint">s</span>
+                    <button class="btn" id="stContinue" type="button" title="Adds a new clip after the one in the Tweaked pane, made on this prompt and starting on its last frame. Your clip is not rendered again. Press it again to carry on further.">Continue</button>
+                    <button class="btn" id="stLoopBack" type="button" title="Adds a return after the clip in the Tweaked pane: a new clip made on this prompt that starts on its last frame and ends on its first, so the whole thing ends where it began and loops. Like ping-pong, but the way back is made new. Pressing it again with another prompt makes another return for the same clip.">Loop back</button></span></div>
+                <div class="field-row" id="stLoopHint"><span class="field-label"></span><span class="field-hint">For after a clip is rendered: type what happens next, then press Continue (carries on from the clip's last frame) or Loop back (comes back round to its first frame). The clip itself isn't rendered again.</span></div>
+                <details class="st-fold" id="stUpBox">
+                  <summary title="Makes a clip you have rendered again at a larger size. The clip is stretched, then finished at the new size a section at a time, each section pinned to its own first and last frame, so a size and length too big to render in one go still fit. Render the clip small first (one side at 768), then upscale it."><span class="st-fold-title">Upscale</span><span class="st-fold-sub" id="stUpSum"></span></summary>
+                  <div class="field-row"><span class="field-label">Preset:</span>
+                    <span class="st-inline"><select id="stUpPreset" class="w-combo st-small-select" title="Fill the boxes below with a tested set of values. Standard stays close to your clip: denoise 0.4, 3 steps, guide frames on. The three Creative presets make the clip again almost from scratch, in short sections with no guide frames, each changing more than the one before. Light keeps the scene and adds new detail: denoise 0.97, 2 steps weighted to the low end. Strong lets the scene itself change: denoise 0.99, 2 steps. Maximum changes the most and can even swap the character: denoise 0.98, 4 steps weighted to the high end. The size in the To boxes, your prompt and which clip is upscaled are left as they are: the creative presets were made at twice the clip's size and work at 1.5 times too."><option value="">Pick a preset…</option><option value="standard">✨ Standard</option><option value="creative">✨ Creative: light</option><option value="creative2">✨ Creative: strong</option><option value="creative3">✨ Creative: maximum</option></select>
+                      <button class="btn" id="stUpPresetSave" type="button" title="Keep the values below as a preset of your own, under a name. It keeps the denoise, steps, section length, step weighting, noise range and guide frames. The size, your prompt and which clip is upscaled are not part of a preset.">Save preset…</button>
+                      <button class="btn" id="stUpPresetDel" type="button" hidden title="Delete the preset of yours that is picked">Delete</button></span></div>
+                  <div id="stUpPresetSaveRow"></div>
+                  <div class="field-row"><span class="field-label">Video:</span>
+                    <div class="st-up-video" id="stUpVideoSlot" title="Optional: a video of your own to upscale in place of a clip rendered here. When you pick one, a window opens to choose the part of the frame that is used: it starts as the whole frame, in the nearest shape the model's sizes allow, and you can move the box anywhere and change its size and shape. The video is read at the model's 24 frames a second and keeps its sound. Most videos need a prompt of their own: tick Edit prompt and describe it."></div></div>
+                  <div id="stUpVideoBox" hidden>
+                    <div class="field-row"><span class="field-label"></span>
+                      <span class="st-inline"><span class="field-hint" id="stUpVideoInfo"></span>
+                        <span class="field-hint">Size</span><select id="stUpVideoSize" class="w-combo st-small-select" title="The size the video is made at, in its own shape as closely as the model's sizes allow (each side a multiple of 32). It fills the To boxes. Pick a smaller one for a video too large to work on at its own size, a larger one to upscale it."></select>
+                        <button class="btn" id="stUpVideoCrop" type="button" title="Choose the part of the frame that is used, over a frame of the video. Drag the box anywhere on the frame to move it, and drag a corner to change its size and its shape. The To size then follows the box's shape, on the model's sizes. Until you place a box, the whole frame is used (trimmed by a few pixels where its shape is not one the model makes).">Crop…</button>
+                        <span class="field-hint" id="stUpVideoCropSay"></span></span></div>
+                    <div class="field-row"><span class="field-label"></span>
+                      <div class="st-up-video-ends">
+                        <div><img id="stUpVideoAImg" alt=""><span class="st-inline"><span class="field-hint">From</span><input type="text" id="stUpVideoA" value="0" title="Where the part to upscale starts, in seconds from the start of the video"><span class="field-hint">s</span></span></div>
+                        <div><img id="stUpVideoBImg" alt=""><span class="st-inline"><span class="field-hint">to</span><input type="text" id="stUpVideoB" value="" title="Where the part to upscale ends, in seconds from the start of the video"><span class="field-hint">s</span></span></div>
+                      </div></div>
+                    <div class="field-row"><span class="field-label"></span>
+                      <div class="st-film" id="stUpVideoFilm" title="The whole video, start to end. The bright section is the part that is upscaled: drag an end to set where it starts or stops, drag the section to move it, or click outside it to bring the nearer end there. The two pictures above follow.">
+                        <div class="st-film-pics" id="stUpVideoPics"></div>
+                        <div class="st-film-sel" id="stUpVideoSel"><span class="st-range-h" data-end="a"></span><span class="st-range-h" data-end="b"></span></div>
+                      </div></div>
+                    <div class="field-row"><span class="field-label"></span><span class="field-hint" id="stUpVideoLen"></span></div>
+                  </div>
+                  <div class="field-row"><span class="field-label">To:</span>
+                    <span class="st-inline"><input type="text" id="stUpW" placeholder="width" title="The width of the larger clip, in pixels (it moves to a multiple of 32). Empty: the clip's width times 1.5."><span class="field-hint">×</span><input type="text" id="stUpH" placeholder="height" title="The height of the larger clip, in pixels (it moves to a multiple of 32). Empty: the clip's height times 1.5.">
+                      <button class="btn" id="stUp1" type="button" title="Fill the two boxes with the clip's own Width and Height: the clip is made again at the same size, to change it without making it larger (the creative presets, or a low denoise for a clean-up)">×1</button>
+                      <button class="btn" id="stUp15" type="button" title="Fill the two boxes with the clip's Width and Height times 1.5">×1.5</button>
+                      <button class="btn" id="stUp2" type="button" title="Fill the two boxes with the clip's Width and Height times 2">×2</button></span></div>
+                  <div class="field-row"><span class="field-label"></span>
+                    <span class="st-inline"><span class="field-hint">Denoise</span><input type="text" id="stUpDen" value="0.4" title="How much of the stretched clip is made again, from 0 to 1. Low values (0.3) stay closest to the clip you rendered and add the least; higher values (0.5 and up) add more detail and change more.">
+                      <span class="field-hint">Steps</span><input type="text" id="stUpSteps" value="3" title="The passes the larger clip is finished in. 3 is the tested value; more takes longer in proportion.">
+                      <span class="field-hint">Sections of</span><input type="text" id="stUpSec" placeholder="5.2" title="How long each section is, in seconds (it moves to the nearest length the model can make; empty is 5.2). Longer sections mean fewer joins and need more memory."><span class="field-hint">s</span>
+                      <span class="field-hint" id="stUpRoom"></span></span></div>
+                  <div class="field-row"><span class="field-label"></span>
+                    <span class="st-inline"><span class="field-hint">Step weighting</span><input type="text" id="stUpBias" value="0" title="Where the steps are spent, from -1 to 1. 0 is the model's own spacing. Above 0 the steps crowd toward the low end, so more of them go on fine detail; below 0 they crowd toward the high end, so more go on the larger changes. The noise levels beside the box show the result. It matters more with 4 or more steps.">
+                      <span class="field-hint" id="stUpLevels"></span>
+                      <label class="checkbox-label" title="Choose the range of noise the steps work in. A bar opens: drag the section, or its two ends. High noise is on the left and low noise on the right, so the steps run left to right. The high noise end is the Denoise above. The low noise end is where the last step is taken; from there the clip goes straight to clean. Unticked, the steps run all the way down, as usual."><input type="checkbox" id="stUpAdv"> Advanced: noise range</label></span></div>
+                  <div class="field-row" id="stUpRangeRow" hidden><span class="field-label"></span>
+                    <div class="st-range-box">
+                      <div class="st-range" id="stUpRange" title="Drag the section to move it, or drag an end. The dots are the steps.">
+                        <div class="st-range-sel" id="stUpRangeSel"><span class="st-range-h" data-end="hi"></span><span class="st-range-h" data-end="lo"></span></div>
+                        <div class="st-range-dots" id="stUpRangeDots"></div>
+                      </div>
+                      <div class="st-range-ends"><span>High noise: bigger changes</span><span>Low noise: fine detail</span></div>
+                      <div class="field-hint" id="stUpRangeSay"></div>
+                    </div></div>
+                  <div class="field-row"><span class="field-label"></span>
+                    <span class="st-inline"><span class="field-hint">Guide frames</span>
+                      <label class="checkbox-label" title="The clip's first frame is upscaled on its own as a still and shown to the model as the first frame. Unticked, the first frame is made like every other frame, from the stretched clip. Untick it if the first frame's detail jumps against the second."><input type="checkbox" id="stUpFirst" checked> First</label>
+                      <select id="stUpGuide" class="w-combo st-small-select" title="How the first guide frame is made from the clip's own frame. Refined lightly: the frame is made again on its own at the Denoise or 0.4, whichever is lower, so it gains the upscale's detail and stays that frame however high the Denoise goes. Refined at the Denoise: made again at the Denoise itself, which at high values is a new picture from the prompt, not the clip's frame. As the source: the frame as it is, only stretched to the size, so the clip starts (and each section ends) exactly on it; with a high Denoise that is a clip made from your first frame."><option value="light">refined lightly</option><option value="full">refined at the Denoise</option><option value="source">as the source</option></select>
+                      <label class="checkbox-label" title="Each section's last frame is upscaled on its own as a still and shown to the model as the last frame. Unticked, it is made like every other frame, from the stretched clip. A section still starts on the finished last frame of the one before, so the joins stay."><input type="checkbox" id="stUpLast" checked> Last</label>
+                      <select id="stUpGuideL" class="w-combo st-small-select" title="How each section's last guide frame is made from the clip's own frame. Refined lightly: the frame is made again on its own at the Denoise or 0.4, whichever is lower, so it gains the upscale's detail and stays that frame however high the Denoise goes. Refined at the Denoise: made again at the Denoise itself, which at high values is a new picture from the prompt, not the clip's frame. As the source: the frame as it is, only stretched to the size, so the clip starts (and each section ends) exactly on it; with a high Denoise that is a clip made from your first frame."><option value="light">refined lightly</option><option value="full">refined at the Denoise</option><option value="source">as the source</option></select></span></div>
+                  <div class="field-row"><span class="field-label"></span>
+                    <span class="st-inline"><label class="checkbox-label" title="Give the upscale its own prompt. Unticked, it uses the main Prompt. Ticked, a box opens with a copy of the main Prompt for you to change: add detail words, or describe a clip that Continue or Loop back made on another prompt."><input type="checkbox" id="stUpOwnPrompt"> Edit prompt</label>
+                      <button class="btn" id="stUpPromptCopy" type="button" hidden title="Replace the text below with the main Prompt as it is now">Copy the main Prompt</button></span></div>
+                  <div class="field-row" id="stUpPromptRow" hidden><span class="field-label"></span>
+                    <textarea id="stUpPrompt" rows="2" spellcheck="false" placeholder="The prompt the upscale uses"></textarea></div>
+                  <div class="field-row"><span class="field-label"></span>
+                    <span class="st-inline"><select id="stUpWhich" class="w-combo st-small-select" title="Which clip is upscaled. Each larger clip goes to its own pane, and the other pane keeps the clip as rendered. Both takes twice as long (when no slider has moved the two are one clip, upscaled once)."><option value="tweaked">The Tweaked clip</option><option value="baseline">The Baseline clip</option><option value="both">Both clips</option></select>
+                      <button class="btn" id="stUpGo" type="button" title="Upscale now, with these settings. The clip is not rendered again, and the clip as rendered stays what an upscale is made from: change the denoise or the size and press again to compare.">Upscale now</button>
+                      <label class="checkbox-label" title="Every clip you render is upscaled straight after, and its pane shows the larger clip."><input type="checkbox" id="stUpAuto"> After every render</label></span></div>
+                  <div class="field-row"><span class="field-label">Preview:</span>
+                    <span class="st-inline"><select id="stUpPrevN" class="w-combo st-small-select" title="How much of the clip the preview is made of, always from its middle. 0.9 seconds is the shortest clip the model makes; 1.6 seconds is the next length up, and takes longer."><option value="22" selected>0.9 seconds</option><option value="39">1.6 seconds</option></select>
+                      <button class="btn" id="stUpPrev" type="button" title="Try the settings above on a short piece from the middle of the clip before upscaling all of it. The Tweaked pane shows the preview and the Baseline pane the same frames as rendered, to compare. Your clips are kept: press again with other values, then Upscale now.">Preview</button>
+                      <span class="field-hint">from the middle of the clip, with the settings above</span></span></div>
+                </details>
               </div>
               <div class="field-row" id="stNegRow"><span class="field-label">Negative:</span>
                 <textarea id="stNeg" rows="2" spellcheck="false"></textarea></div>
@@ -876,6 +1111,8 @@
                   <option selected>1.0</option><option>2.0</option></select>
                   <span class="field-hint" id="stRefStrLabel">Strength</span><input type="text" id="stRefStr" value="1"></span></div>
               <div class="field-row"><button class="btn btn-primary" id="stStart">Start</button>
+                <button class="btn" id="stQAdd" disabled title="Lines this render up in Studio's own queue, exactly as it is set now (the model, LoRAs, sliders, prompt, seed and size), behind the render going now: the jobs render one after another and each is saved into the Studio outputs folder. A seed of 0 gets its own random seed for each job. Greyed while nothing is rendering and no jobs wait: press Render.">Add to queue</button>
+                <button class="btn" id="stCancel" disabled title="Stop the render that's going. The model stays loaded.">Cancel</button>
                 <button class="btn" id="stUnload">Unload model</button>
                 <span class="field-hint" id="stStatus">Choose a LoRA and press Start: the model loads on the Fizgig machine
                   (the first time takes a minute).</span></div>
@@ -899,45 +1136,86 @@
             <div class="card-content"><div class="field-hint" id="stProfileLine"></div><div class="st-pills" id="stPills"></div>
               <a class="btn btn-sm" id="stReport" target="_blank" rel="noopener">📊 Open full report</a></div>
           </div>
+          <div class="section-card st-qbar" id="stQueueCard">
+            <div class="card-title st-qbar-head" id="stQHead" role="button" tabindex="0" aria-expanded="false"
+              title="Studio's own queue: click to show or hide its jobs">
+              <span class="st-qbar-name"><span class="st-qbar-arrow" id="stQArrow">▸</span> Studio queue</span>
+              <span class="st-qbar-sum" id="stQBadge"></span></div>
+            <div class="card-content" id="stQBody" style="display:none">
+              <div class="field-row"><button class="btn btn-sm" id="stQPause">Pause</button>
+                <button class="btn btn-sm" id="stQClear" title="Takes the finished and failed jobs off this list (their saved files stay)">Clear finished</button>
+                <span class="field-hint" id="stQSay"></span></div>
+              <div id="stQList" class="stq-list"></div>
+              <div class="field-hint">Each job is saved into the Studio outputs folder (Preferences) as it finishes. Leaving Studio or starting a training run pauses the queue after the job rendering now; it never carries on by itself.</div>
+            </div>
+          </div>
           <div class="section-card">
-            <div class="card-title">Preview <button class="btn btn-sm" id="stDockOpen"
+            <div class="card-title">Output <button class="btn btn-sm" id="stDockOpen"
               title="Keeps Baseline and Tweaked in view while you scroll to the sliders: a panel you can move and resize, or pin to the top">⧉ Keep in view</button></div>
             <div class="card-content">
-              <div class="st-dock-home" id="stDockHome" style="display:none">The preview is in the panel kept in view.
+              <div class="st-dock-home" id="stDockHome" style="display:none">The output is in the panel kept in view.
                 <button class="btn btn-sm" id="stDockBack">Put it back here</button></div>
               <div class="st-preview" id="stPreview">
                 <figure class="gallery-item st-pane" id="stNolPane" style="display:none"><img id="stNol" alt=""><video id="stNolVid" controls loop muted playsinline preload="auto"
                   style="display:none"></video><audio id="stNolAud" controls style="display:none"></audio>
-                  <figcaption id="stNolCap">No LoRA (base model, same seed)</figcaption></figure>
-                <figure class="gallery-item st-pane"><img id="stBase" alt=""><video id="stBaseVid" controls loop muted playsinline preload="auto"
+                  <figcaption id="stNolCap">No LoRA (base model, same seed)</figcaption><div class="st-pane-busy" id="stBusyNol" hidden><span class="st-map-spin"></span><span></span></div></figure>
+                <figure class="gallery-item st-pane" id="stBasePane"><img id="stBase" alt=""><video id="stBaseVid" controls loop muted playsinline preload="auto"
                   style="display:none"></video><audio id="stBaseAud" controls style="display:none"></audio>
-                  <figcaption id="stBaseCap">Baseline (LoRA at default 1.0)</figcaption></figure>
-                <figure class="gallery-item st-pane"><div class="st-region" id="stRegion"></div><img id="stTweak" alt=""><video id="stTweakVid" controls loop muted playsinline preload="auto"
+                  <figcaption id="stBaseCap">Baseline (LoRA at default 1.0)</figcaption><div class="st-pane-busy" id="stBusyBase" hidden><span class="st-map-spin"></span><span></span></div></figure>
+                <figure class="gallery-item st-pane st-tweak-pane"><div class="st-region" id="stRegion"></div><img id="stTweak" alt=""><canvas id="stMapCanvas" class="st-map-canvas" style="display:none"></canvas><div class="st-map-badge" id="stMapBadge" style="display:none"><span class="st-map-spin"></span>Making the map…</div><video id="stTweakVid" controls loop muted playsinline preload="auto"
                   style="display:none"></video><audio id="stTweakAud" controls style="display:none"></audio>
-                  <figcaption id="stTweakCap">Tweaked (current sliders)</figcaption></figure>
+                  <figcaption id="stTweakCap">Tweaked (current sliders)</figcaption><div class="st-pane-busy" id="stBusyTweak" hidden><span class="st-map-spin"></span><span></span></div></figure>
+                <div class="st-split" id="stSplit">
+                  <button type="button" class="st-split-btn" id="stSplitL" title="Hide the Baseline: Tweaked takes the whole width">◀</button>
+                  <button type="button" class="st-split-btn" id="stSplitR" title="Hide Tweaked: the Baseline takes the whole width">▶</button></div>
               </div>
-              <div class="field-hint" id="stPreviewHint">Click either picture to see both full size (← → switches between them).</div>
+              <div class="st-tools">
+                <div class="st-tool-group" id="stDownloads" style="display:none">
+                  <a class="btn btn-sm" id="stDlBase" title="Saves the Baseline as rendered (the LoRA at its load strength, before your slider changes) into the Studio outputs folder set in Preferences, with the time in its name">💾 Save original</a>
+                  <a class="btn btn-sm" id="stDlTweak" title="Saves the Tweaked render as it is now, with your slider changes, into the Studio outputs folder set in Preferences, with the time in its name. A picture keeps Studio's settings inside it (the LoRAs, every slider, the prompt and seed): drop it on this tab to get them all back.">💾 Save tweaked</a></div>
+                <div class="st-tool-group"><label class="checkbox-label" title="Every finished render goes into the Studio outputs folder (Preferences) by itself: the Tweaked one each time, the Baseline when it rendered again (not when only the Tweaked one changed). Kept for each model on its own."><input type="checkbox" id="stAutoSave"> Save every render</label></div>
+                <div class="st-tool-group" id="stPlayBoth" style="display:none"><button class="btn btn-sm" id="stPlayBothBtn">▶ Play together</button>
+                  <span class="field-hint">Loop</span><select id="stLoopMode" class="w-combo st-small-select clip-loop-mode" title="Repeat plays the clip again from its start. Ping-pong plays it forward then backward (its sound on the way out only)."><option value="repeat">Repeat</option><option value="pingpong">Ping-pong</option></select></div>
+                <span class="field-hint st-tool-hint" id="stPreviewHint">Click either picture to see both full size (← → switches between them).</span>
+              </div>
+              <div class="field-hint st-saved-line" id="stDlMsg"></div>
               <div class="st-metrics" id="stMetrics" style="display:none" title="Paired numbers for the two renders on screen (same seed and prompt, only the blocks differ - where such measures are honest). Likeness: face similarity to your reference photo (a person LoRA). Grid: the model's patch lattice showing through (rising = overbake). Detail: texture energy in the face, or the whole picture when there is none (down = plastic, up = fried). Clipped: blown pixels. Sat: saturation.">
-                <button class="btn btn-sm" id="stMetRefPick">📷 Reference…</button><span class="field-hint" id="stMetRefName">(none)</span>
-                <button class="btn btn-sm" id="stMetRefClear" title="No reference photo">✕</button>
+                <span class="st-tool-group"><span class="st-tools-label">Measures</span>
+                  <button class="btn btn-sm" id="stMetRefPick">📷 Reference…</button><span class="field-hint" id="stMetRefName">(none)</span>
+                  <button class="btn btn-sm" id="stMetRefClear" title="No reference photo">✕</button></span>
                 <span class="st-chip" id="stMetLike"></span><span class="st-chip" id="stMetGrid"></span>
                 <span class="st-chip" id="stMetTex"></span><span class="st-chip" id="stMetClip"></span><span class="st-chip" id="stMetSat"></span>
               </div>
-              <div class="field-row" id="stPlayBoth" style="display:none"><button class="btn btn-sm" id="stPlayBothBtn">▶ Play together</button></div>
-              <div class="field-row" id="stDownloads" style="display:none">
-                <a class="btn btn-sm" id="stDlBase" title="The Baseline as rendered: the LoRA at its load strength, before your slider changes">💾 Download original</a>
-                <a class="btn btn-sm" id="stDlTweak" title="The Tweaked render as it is now, with your slider changes. A picture keeps Studio's settings inside it (the LoRAs, every slider, the prompt and seed): drop it on this tab to get them all back.">💾 Download tweaked</a></div>
+              <div class="st-maps" id="stMaps" style="display:none">
+                <div class="st-maps-head"><span class="st-maps-title"
+                  title="Heatmaps over the Tweaked picture, as Training maps draws them: the picture is noised at three levels and the model's prediction compared with and without the LoRA">Maps</span>
+                  <span class="st-map-pill" id="stMapPill" style="display:none"><span class="st-map-spin"></span>Making the map…</span></div>
+                <div class="tm-row" id="stMapKinds"></div>
+                <div class="st-map-explain" id="stMapKindSay"></div>
+                <div id="stMapOpts" style="display:none">
+                  <div class="tm-row" id="stMapLevels"></div>
+                  <div class="tm-row" id="stMapTrigRow" style="display:none"><label class="tm-auto">Trigger word
+                    <input type="text" id="stMapTrig" class="st-map-trig" placeholder="from the LoRA" spellcheck="false"></label>
+                    <button class="btn btn-sm" id="stMapGo" title="Make the trigger word's map for the word in the box (or press Enter)">Show</button></div>
+                  <div class="tm-row"><label class="tm-auto">Opacity <input type="range" id="stMapOp" class="tm-opacity" min="0" max="150" step="5" value="100"></label>
+                    <span class="st-map-key">Colour key:</span><span class="tm-legend-end">less</span><span class="tm-legend" id="stMapLegend"></span><span class="tm-legend-end">more</span></div>
+                </div>
+                <div class="st-map-note" id="stMapSay" style="display:none"></div>
+              </div>
               <div class="st-song" id="stSong" style="display:none">
-                <div class="field-row st-song-btns">
-                  <button class="btn btn-sm" id="stSongBaseline" data-side="baseline">▶ Baseline</button>
-                  <button class="btn btn-sm" id="stSongTweaked" data-side="tweaked">▶ Tweaked</button>
-                  <label class="checkbox-label" title="The song repeats - the section when one is set, else the whole song"><input type="checkbox" id="stSongLoop"> 🔁 Loop</label>
-                  <label class="checkbox-label" title="Each new Tweaked render plays from the top (off: the song carries on at the same moment in its new version)"><input type="checkbox" id="stSongRestart"> ⏮ Restart on tweak</label>
-                  <button class="btn btn-sm" id="stSongNolora" data-side="nolora">▶ No LoRA</button>
-                  <button class="btn btn-sm" id="stSongPause">⏸ Pause</button>
-                  <a class="btn btn-sm" id="stSongSave" title="The whole Tweaked song as rendered (48 kHz WAV)">💾 Save Tweaked WAV</a>
-                  <span id="stSongTools">
-                    <button class="btn btn-sm" id="stKeepBtn" title="The Tweaked song becomes the song to start from, set to Repaint: drag across the waveform to choose a section to make new (the rest stays exactly as it is), or switch Use to Extend.">⤵ Use as source</button></span>
+                <div class="st-tools st-song-btns">
+                  <div class="st-tool-group">
+                    <button class="btn btn-sm" id="stSongBaseline" data-side="baseline">▶ Baseline</button>
+                    <button class="btn btn-sm" id="stSongTweaked" data-side="tweaked">▶ Tweaked</button>
+                    <button class="btn btn-sm" id="stSongNolora" data-side="nolora">▶ No LoRA</button>
+                    <button class="btn btn-sm" id="stSongPause">⏸ Pause</button></div>
+                  <div class="st-tool-group">
+                    <label class="checkbox-label" title="The song repeats - the section when one is set, else the whole song"><input type="checkbox" id="stSongLoop"> 🔁 Loop</label>
+                    <label class="checkbox-label" title="Each new Tweaked render plays from the top (off: the song carries on at the same moment in its new version)"><input type="checkbox" id="stSongRestart"> ⏮ Restart on tweak</label></div>
+                  <div class="st-tool-group">
+                    <a class="btn btn-sm" id="stSongSave" title="Saves the whole Tweaked song as rendered (48 kHz WAV) into the songs folder of the Studio outputs folder set in Preferences">💾 Save Tweaked WAV</a>
+                    <span id="stSongTools">
+                      <button class="btn btn-sm" id="stKeepBtn" title="The Tweaked song becomes the song to start from, set to Repaint: drag across the waveform to choose a section to make new (the rest stays exactly as it is), or switch Use to Extend.">⤵ Use as source</button></span></div>
                   <span class="st-song-time" id="stSongTime">0:00 / 0:00</span>
                 </div>
                 <canvas id="stSongBar" class="st-song-bar" height="72"></canvas>
@@ -946,7 +1224,7 @@
               </div>
             </div>
           </div>
-          <div class="section-card" id="stMasters" style="display:none">
+          <div class="section-card st-needs-lora" id="stMasters" style="display:none">
             <div class="card-title">Master controls</div>
             <div class="card-content">
               <div class="field-row"><span class="field-label">Masters affect:</span>
@@ -955,7 +1233,8 @@
               <div id="stMasterRows"></div>
             </div>
           </div>
-          <div class="section-card">
+          <div class="section-card st-needs-lora">
+            <div class="st-needs-lora-note">Needs a LoRA: choose one in Setup and press Render to tweak and save it.</div>
             <div class="st-blocks-head">
               <div class="st-blocks-main">
                 <div class="card-title"><span>Blocks</span>
@@ -998,13 +1277,26 @@
               <div id="stBlocks"></div>
             </div>
           </div>
-          <div class="section-card">
+          <div class="section-card st-needs-primary st-lora-save">
             <div class="card-title">Save</div>
             <div class="card-content">
+              <div class="st-needs-lora-note">Needs a LoRA: this saves the LoRA you've tweaked. With no LoRA, Save tweaked (under the output) keeps the picture.</div>
               <div class="field-row"><span class="field-label">Save as:</span>
                 <input type="text" id="stOut" class="w-path" placeholder="the repaired LoRA's file (.safetensors)">
+                <button class="btn" id="stOutPick" title="Choose the folder to save into; the file name in the box is kept">Folder…</button>
                 <button class="btn btn-primary" id="stSave">Save repaired LoRA</button></div>
               <div id="stSaveMsg"></div>
+            </div>
+          </div>
+          <div class="section-card st-frank-save">
+            <div class="card-title">Save blend as a new base model</div>
+            <div class="card-content">
+              <div class="field-row"><span class="field-label">Save as:</span>
+                <input type="text" id="stFrankOut" class="w-path" placeholder="filled in once the mode has loaded: the model's own folder" title="Where the blend is written as a new base model (.safetensors), in the loaded model's own format: ComfyUI and Fizgig load it like the original">
+                <button class="btn" id="stFrankOutPick" title="Choose the folder to save into; the file name in the box is kept">Folder…</button>
+                <button class="btn btn-primary" id="stFrankExport" title="Writes the blend at the sliders as a whole new base model (about the size of the loaded one; a minute or two)">Save blend as a new base</button></div>
+              <div id="stFrankMsg"></div>
+              <div class="field-hint">The blend at the sliders, as a whole new base model (about 21 GB for H3 Image), in the loaded model's own format: ComfyUI and Fizgig load it like the original. The mix is recorded in its metadata.</div>
             </div>
           </div>
         </section>
@@ -1103,7 +1395,7 @@
             </div>
           </div>
           <div class="ry-tabs" id="ryTabs">
-            <button class="ry-tab ry-folder-only" data-ry="epochs">Epochs</button>
+            <button class="ry-tab" data-ry="epochs">Epochs</button>
             <button class="ry-tab" data-ry="seed">Seed travel</button>
             <button class="ry-tab" data-ry="prompt">Prompt travel</button>
             <button class="ry-tab" data-ry="strength">Strength travel</button>
@@ -1118,8 +1410,14 @@
                 <select id="ryH" class="w-combo st-small-select"><option>384</option><option>512</option><option>768</option><option>1024</option><option>1280</option><option>1536</option><option>2048</option></select>
                 <span class="field-hint">Max renders</span>
                 <select id="ryMax" class="w-combo st-small-select"><option>All</option><option>6</option><option>8</option>
-                  <option>10</option><option selected>12</option><option>16</option><option>20</option></select>
-                <span class="field-hint">how many epochs to render, spread across the run</span></div>
+                  <option>10</option><option selected>12</option><option>16</option><option>20</option>
+                  <option value="Starred" id="ryMaxStarred">Starred</option></select>
+                <span class="field-hint">how many epochs to render, spread across the run; Starred = the epochs whose preview you starred in the Samples gallery</span></div>
+              <div class="field-row"><span class="field-label">Epochs:</span>
+                <input type="text" id="ryFrom" class="w-num" placeholder="first" title="The first epoch to render. Empty: the start of the run.">
+                <span class="field-hint">to</span>
+                <input type="text" id="ryTo" class="w-num" placeholder="last" title="The last epoch to render. Empty: the end of the run.">
+                <span class="field-hint">render part of the run only, e.g. 75 to 90 around a good epoch; Max renders spreads its picks inside it. Empty: the whole run</span></div>
               <div class="field-row"><button class="btn btn-primary" id="ryRender">Render epochs</button>
                 <button class="btn" id="ryStop" disabled>Stop</button>
                 <button class="btn" id="ryUnload" title="Free the GPU: the model leaves the card (the next render loads it again).">Unload model</button><span class="field-hint" id="ryStatus">Pick a folder, set a
@@ -1302,14 +1600,15 @@
               the same seed across a row so only the LoRA changes. Saved as one labelled PNG.</div>
             <div class="card-content">
               <div class="field-hint pf-hint">Without / with LoRA: two columns on the current LoRA (Single LoRA, or the epoch on the
-                crossfade) - fill in Trigger so the no-LoRA column drops it. Every epoch: one column per epoch of the render at the
-                top (render it first); Epochs keeps it readable - blank = all, "every 4", or "4,8,12". Every cell is a fresh render, so 3
+                crossfade) - fill in Trigger so the no-LoRA column drops it. Every epoch: one column per epoch of the training folder
+                at the top; Epochs picks them - "4,8,12" (no render needed first), "every 4", "starred" (the epochs whose preview you starred in the Samples gallery), or blank for the epochs rendered at the top. Every cell is a fresh render, so 3
                 prompts across 5 epochs is 15 renders: keep the prompt list short the first time.</div>
               <div class="field-row"><span class="field-label">Prompts:</span><textarea id="ryCPrompts" rows="4" spellcheck="false"
                 placeholder="one per line - each becomes a row"></textarea></div>
               <div class="field-row"><span class="field-label">Columns:</span><select id="ryCMode" class="w-combo">
                 <option>Without / with LoRA</option><option>Every epoch</option></select>
                 <span class="field-hint">Epochs</span><input type="text" id="ryCEpochs" class="w-num" placeholder="all">
+                <button class="btn btn-sm" id="ryCStarred" title="A column for each epoch whose preview you starred in the Samples gallery">★ Starred</button>
                 <span class="field-hint">Trigger</span><input type="text" id="ryCTrigger" class="w-num"></div>
               <div class="field-row"><span class="field-label">Seed:</span><input type="text" id="ryCSeed" class="w-num" value="42">
                 <span class="field-hint">W</span><select id="ryCW" class="w-combo st-small-select"><option>384</option><option>512</option><option>768</option><option>1024</option><option>1280</option><option>1536</option><option>2048</option></select><span class="field-hint">H</span><select id="ryCH" class="w-combo st-small-select"><option>384</option><option>512</option><option>768</option><option>1024</option><option>1280</option><option>1536</option><option>2048</option></select>
@@ -1451,7 +1750,8 @@
                 <figure class="gallery-item st-pane"><img id="rmBaseImg" alt=""><video id="rmBaseVid" controls loop muted playsinline preload="auto" style="display:none"></video>
                   <figcaption id="rmBaseCap">No mod (base, same seed)</figcaption></figure>
               </div>
-              <div class="field-row" id="rmPlayBoth" style="display:none"><button class="btn btn-sm" id="rmPlayBothBtn">▶ Play together</button></div>
+              <div class="field-row" id="rmPlayBoth" style="display:none"><button class="btn btn-sm" id="rmPlayBothBtn">▶ Play together</button>
+                <span class="field-hint">Loop</span><select id="rmLoopMode" class="w-combo st-small-select clip-loop-mode" title="Repeat plays the clip again from its start. Ping-pong plays it forward then backward (its sound on the way out only)."><option value="repeat">Repeat</option><option value="pingpong">Ping-pong</option></select></div>
               <div id="rmSweepBox" style="display:none">
                 <div class="rm-sub">Sweep <span class="field-hint" id="rmSweepName"></span>
                   <button class="btn btn-sm" id="rmStrip">💾 Save strip</button></div>
@@ -1635,7 +1935,8 @@
           <div class="section-card" id="webQueueCard">
             <div class="card-title"><span>Queue</span><span class="run-badge" id="webQueueBadge"></span></div>
             <div class="card-desc">Runs lined up here, in order: <b>Add to queue</b> beside Start on the Training tab
-              puts one here, and so does Continue on a run below while another trains. Each starts when the one before
+              puts one here, and so does Continue on a run below while another trains. <b>Add to queue</b> on the
+              Captions tab puts an AI caption job here, to caption a folder before the run after it. Each starts when the one before
               it finishes; one that fails, is stopped or pauses holds the queue until you press Start queue.</div>
             <div class="card-content">
               <div class="field-hint" id="webQueueState"></div>
@@ -1647,7 +1948,23 @@
           </div>
           <div class="section-card">
             <div class="card-title"><span>Runs</span><button class="btn btn-sm" id="runsReload">Reload</button></div>
-            <div class="card-content"><div id="runsList" class="runs-list"></div></div>
+            <div class="card-content">
+              <div class="purge-box">
+              <div class="field-row" id="purgeRow">
+                <span class="field-label">Clear out runs that ended more than</span>
+                <input type="number" id="purgeDays" class="w-num" min="1" max="365" step="1" value="14"
+                  title="How far back the run history goes. A run is counted by the date it ended, so a run still training is never caught. 1-365 days.">
+                <span class="field-hint">days ago</span>
+                <label class="checkbox-label" title="Ticked, a purge also deletes what each run saved in its output folder: its LoRA files (the finished LoRA and every epoch's), saved states and previews. Unticked, only its line here goes and nothing on disk is touched. Training pictures are never touched either way."><input
+                  type="checkbox" id="purgeData"> Delete their LoRAs and saved files too</label>
+                <label class="checkbox-label" title="Ticked, a run you paused counts from the moment it paused. Unticked, paused runs stay on the list however long ago they paused."><input
+                  type="checkbox" id="purgePaused"> Include paused runs</label>
+                <button class="btn btn-sm btn-danger" id="purgeBtn">Purge…</button>
+              </div>
+              <div id="purgeSay" style="display:none"></div>
+              </div>
+              <div id="runsList" class="runs-list"></div>
+            </div>
           </div>
           <div class="section-card">
             <div class="card-title"><span>Saved files</span>
@@ -1924,6 +2241,30 @@
     </div>
   </div>
 
+  <div class="modal-backdrop" id="startupModal">
+    <div class="modal-window startup-window">
+      <div class="modal-header"><span id="startupTitle"></span>
+        <button class="btn" id="startupLater" title="Decide later: nothing starts, and the queue stays held">✕</button></div>
+      <div class="modal-body">
+        <div id="startupText"></div>
+        <div class="startup-choices" id="startupChoices"></div>
+        <div class="field-hint" id="startupNote"></div>
+      </div>
+    </div>
+  </div>
+  <div class="modal-backdrop" id="stqModal">
+    <div class="modal-window startup-window">
+      <div class="modal-header"><span>The Studio queue is paused</span>
+        <button class="btn" id="stqLater" title="Keep it paused">✕</button></div>
+      <div class="modal-body">
+        <div id="stqText"></div>
+        <div class="startup-choices">
+          <button class="startup-choice main" type="button" id="stqResume"><b>Resume the queue</b><span>The next job starts now (or as soon as the GPU is free).</span></button>
+          <button class="startup-choice" type="button" id="stqKeep"><b>Keep it paused</b><span>Nothing renders until you press Resume on the Studio queue card.</span></button>
+        </div>
+      </div>
+    </div>
+  </div>
   <div class="modal-backdrop" id="cropModal">
     <div class="modal-window crop-window">
       <div class="modal-header"><span id="cropTitle">Crop to the clip's shape</span>
@@ -1934,7 +2275,8 @@
         <canvas id="cropCanvas"></canvas>
         <div class="field-hint" id="cropSize"></div>
       </div>
-      <div class="modal-footer"><button class="btn" id="cropCentre">Centre</button>
+      <div class="modal-footer"><label class="checkbox-label" id="cropFreeBox" style="display:none" title="Unlocks the box's shape: drag a corner and the box snaps to the shapes the Width and Height lists can make, so what you see is the frame you get. Use this crop sets the clip to that size."><input type="checkbox" id="cropFree"> Free crop</label>
+        <button class="btn" id="cropCentre">Centre</button>
         <button class="btn" id="cropCancel">Cancel</button><button class="btn btn-primary" id="cropOk">Use this crop</button></div>
     </div>
   </div>
@@ -2008,6 +2350,37 @@
     </div>
   </div>
 
+  <!-- the job the tabs show (app.js jobPillShow): top right, clear of the app window's bar in the top middle -->
+  <div class="job-pill" id="jobPill" style="display:none">
+    <span class="job-pill-grip" id="jobPillGrip" aria-hidden="true" title="Drag to move it; double-click puts it back"><i></i><i></i><i></i><i></i><i></i><i></i></span>
+    <button class="job-pill-text" id="jobPillText" aria-haspopup="true"></button>
+    <div class="job-pill-menu" id="jobPillMenu" role="menu" hidden></div>
+  </div>
+  <div class="job-pill-shade" id="jobPillShade" hidden></div>
+
+  <!-- On Windows with an NVIDIA card: turn off CUDA Sysmem Fallback, once a launch until Don't show this again -->
+  <div class="modal-backdrop" id="sysmemModal">
+    <div class="modal-window sysmem-window">
+      <div class="modal-header"><span>For full training speed on Windows</span>
+        <button class="btn btn-sm" id="sysmemX" title="Close">✕</button></div>
+      <div class="modal-body sysmem-body">
+        <p>NVIDIA's driver can quietly move part of a training run into system RAM when the card fills up. Nothing
+          crashes, but training can run several times slower, and a driver or Windows update can switch it on.</p>
+        <p><b>To turn it off:</b> open <b>NVIDIA Control Panel</b> → <b>Manage 3D settings</b> → <b>Global Settings</b>,
+          set <b>CUDA - Sysmem Fallback Policy</b> to <b>Prefer No Sysmem Fallback</b>, click Apply, and restart
+          Fizgig.</p>
+        <p class="field-hint">Use Global Settings, not Program Settings: Fizgig's Python there is only a launcher, so a
+          per-program setting never reaches it. With it off, a run too big for your card stops with an out-of-memory
+          message instead of slowing down, and Fizgig retries it lighter by itself.
+          <a href="https://github.com/shootthesound/Fizgig/blob/master/docs/INSTALL.md#training-suddenly-several-times-slower-windows-shared-gpu-memory" target="_blank" rel="noopener">More in the install guide</a></p>
+      </div>
+      <div class="modal-footer">
+        <label class="checkbox-label"><input type="checkbox" id="sysmemNever"> Don't show this again</label>
+        <button class="btn btn-primary" id="sysmemClose">OK</button>
+      </div>
+    </div>
+  </div>
+
   <div class="modal-backdrop" id="loginModal">
     <div class="modal-window" style="width: 380px;">
       <div class="modal-header"><span>Log in</span></div>
@@ -2029,9 +2402,10 @@
   <div class="lightbox" id="lightbox" style="display:none">
     <button class="btn lightbox-close" id="lightboxClose" title="Close (Esc)">✕</button>
     <button class="btn lightbox-step" id="lightboxPrev" title="Previous (←). On previews: ← → the same prompt an epoch earlier or later, ↑ ↓ the other prompts at this epoch">‹</button>
-    <figure class="lightbox-figure"><div class="lightbox-mode" id="lightboxMode" style="display:none"></div><img id="lightboxImg" alt=""><figcaption id="lightboxName"></figcaption>
+    <figure class="lightbox-figure"><div class="lightbox-mode" id="lightboxMode" style="display:none"></div><div class="lightbox-zoom" id="lightboxZoom" style="display:none"></div><img id="lightboxImg" alt="" title="Scroll to zoom, drag to move around, double-click for fit / 1:1 pixels"><figcaption id="lightboxName"></figcaption>
       <div class="lightbox-cap" id="lightboxCap" style="display:none">
-        <textarea id="lightboxCapText" rows="3" spellcheck="true"></textarea>
+        <div id="lightboxCapText"></div><!-- app.js wireLightbox: the line editor (captionLines) -->
+
         <div class="lightbox-cap-row"><button class="btn btn-primary btn-sm" id="lightboxCapSave"
           title="Save the caption (Ctrl+Enter)">Save</button>
           <button class="btn btn-sm" id="lightboxCapRecap" title="Write this file's caption again with the model and task on the Captions tab">Re-caption</button>

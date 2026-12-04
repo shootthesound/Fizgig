@@ -36,7 +36,7 @@ def _preset(rank, epochs, clip_still=True, slider=False, lr=1e-6, optimizer="aut
         "H3_ADAPTER_RAMP": "Off", "H3_CAPTION_DROPOUT": "0.05 (default)", "H3_STRUCTURE": _STRUCTURE[0][0],
         "H3_LOWNOISE_PCT": "60", "H3_HIGHNOISE_LR_PCT": "100",
         "H3_BLOCKS": "all", "H3_TRAIN_REFINER": "", "H3_LIKENESS_MODE": "Default",
-        "H3_ADAPTER": "Circlestone — best for photos", "H3_TREAD": "1", "H3_CLIP_STILL": "1" if clip_still else "",
+        "H3_TREAD": "1", "H3_CLIP_STILL": "1" if clip_still else "",
         "H3_DISTILL": "",
     }
 
@@ -44,7 +44,10 @@ def _preset(rank, epochs, clip_still=True, slider=False, lr=1e-6, optimizer="aut
 PRESETS = (
     ("✨ MiniMax H3 Fast (LoRA 8, 50 epochs)", _preset(8, 50)),
     ("✨ MiniMax H3 (rank 16, 60 epochs)", _preset(16, 60)),
-    ("✨ MiniMax H3 Style (LoRA 8)", _preset(8, 50, clip_still=False)),
+    # Style on CAME at a fixed 5e-5 (Peter, 28 Nov 2026): A/B on a papercut set, epoch 20 - Automagic v3 left people
+    # nearly photographic and kept the no-LoRA letterboxing, CAME had both in the style, full frame
+    ("✨ MiniMax H3 Style (LoRA 8, 5e-5)", {**_preset(8, 50, clip_still=False, lr=5e-5, optimizer="came"),
+                                          "OPTIMIZER_ARGS": ""}),
     # Slider (3 Oct): rank 8 (Peter) at 2e-4 for ~160 steps; a prompt smile slider at push 2
     # was clear by epoch 5 of 10 (16 practice pictures an epoch)
     ("✨ MiniMax H3 Slider (rank 8, 2e-4)", _preset(8, 16, clip_still=False, slider=True, lr=2e-4,
@@ -61,6 +64,10 @@ OPTIONS = (
                  choice_values=tuple(c[2] for c in _STRUCTURE), choice_notes=tuple((c[0], c[3]) for c in _STRUCTURE),
                  setting="MINIMAX_LOWNOISE_PCT", hint_indent=7, pady=(8, 2), width=36),
     FamilyOption("H3_LOWNOISE_PCT", "Clean-end share", kind="entry", tokens="lownoise_pct={}", default="60", width=8, suffix="% of steps",
+                 hint="How much of training goes to nearly clean pictures (the less noisy half of the steps), where "
+                      "skin, eyes and fine detail are made. The rest goes to the noisier half, which sets movement, "
+                      "pose and layout. Higher: more detail and likeness. Lower: more movement and composition. "
+                      "Fizgig's presets use 60; MiniMax H3's own default is 8, weighted to movement.",
                  summary="low-noise {}%", setting="MINIMAX_LOWNOISE_PCT", requires="H3_STRUCTURE=Custom", pady=(2, 2)),
     FamilyOption("H3_HIGHNOISE_LR_PCT", "Medium to High Noise LR", kind="entry",
                  tokens="highnoise_lr_pct={}", default="100",
@@ -92,15 +99,9 @@ OPTIONS = (
             ("Off · hand-pick the blocks in Other Options", "The blocks are yours to pick, for experiments: Blocks to Train, in the Other Options section "
                                                    "further down this tab.")),
         summary="mode {}", setting="MINIMAX_LIKENESS_MODE", section="after", width=34, pady=(8, 2)),
-    FamilyOption("H3_ADAPTER", "Training adapter", choices=(
-        ("Circlestone — best for photos", "--training_adapter=pref:minimax_circlestone_adapter"),
-        ("Ostris — best for videos", f"--training_adapter={_OSTRIS}"),
-        ("Off", "")),
-        hint="De-distills the base while your LoRA learns: frozen at 1.0 for every training step, off for previews "
-             "and never in your saved file. Circlestone (one file for fl2va and ref2va) trains sharper LoRAs from "
-             "photos; Ostris learns a video look faster. For mixed datasets, choose by whether the photos or the videos are "
-             "the priority.",
-        setting="MINIMAX_ADAPTER", section="after", compact=True, width=46),
+    # the training adapter, always on, no control (Peter, 12 Nov 2026): Ostris's fl2va file on the fl2va base, his ref2va
+    # file on ref2va or a distillation run. It de-distills the base while the LoRA learns; off for previews, never saved.
+    FamilyOption("H3_ADAPTER", "", kind="fixed", tokens=f"--training_adapter={_OSTRIS}"),
     FamilyOption("H3_TREAD", "TREAD token routing — on clip steps, half the video tokens skip the middle blocks",
                  kind="check", tokens="tread=0.5@2-47", default="1",
                  hint="Faster clip steps: a random half of each clip's video tokens skips blocks 2-46 and rejoins "
@@ -161,7 +162,9 @@ OPTIONS = (
         ("22 frames with sound (~1s)", "preview_frames=22 preview_audio=1"),
         ("56 frames with sound (~2.3s)", "preview_frames=56 preview_audio=1"),
         ("124 frames with sound (~5s)", "preview_frames=124 preview_audio=1")), setting="SAMPLE_FRAMES",
-        default="56 frames with sound (~2.3s)"),
+        default="56 frames with sound (~2.3s)",
+        hint="On a card under 20 GB, or when the training plan swaps blocks, clip previews are made at 22 frames: "
+             "longer ones run out of memory there. The run's log says when this happens."),
     FamilyOption("H3_FT_SCOPE", "Train on", choices=(("All media", ""), ("Photos only", "ft_scope=photo")),
                  hint="A dataset FILTER, not a mode. All media fine-tunes on everything in the folder - photos, clips, "
                       "voice. Photos only skips the clips and voice of a mixed folder (with Training mode on Default "
@@ -195,7 +198,8 @@ MINIMAX = FamilyDescription(
                        "LoRA trains against the weights it will be deployed on, and its curve-table AdaLN is a target a "
                        "LoRA can actually use. The ~66 GB bf16 file also works. The pruned file KEEPS its int8 weights "
                        "(~21 GB on the GPU, what the reference trainer does); the bf16 file is quantized to NF4 at load "
-                       "(~11 GB, a little lossier).",
+                       "(~11 GB, a little lossier). A pruned bf16 or fp8 file (a fine-tune saved that way too) is "
+                       "converted to the same int8 as it loads.",
                   download_note="~21GB — Comfy-Org/MiniMax-H3 → diffusion_models/"
                                 "minimax_h3_fl2va_pruned_int8_convrot.safetensors (fl2va is the trainable variant; the "
                                 "66GB bf16 file works too)"),
@@ -222,10 +226,12 @@ MINIMAX = FamilyDescription(
                                 "conditioning to bf16 (validated), just a slower one-off load",
                   alt_repo=_H, alt_path="text_encoders/qwen3vl_32b_minimax_h3_bf16.safetensors", alt_label="bf16",
                   alt_note="~51.5GB bf16 — the full-precision original; loads faster, 3.3x the disk"),
-        ModelFile("minimax_vae", "Video VAE", True, _H, "vae/minimax_h3_video_vae_fp16.safetensors", 4.9, role="vae",
-                  hint="The H3 video VAE — encodes each training image to a 24-channel latent (used only during "
-                       "caching).",
-                  download_note="~4.9GB — Comfy-Org/MiniMax-H3 → vae/minimax_h3_video_vae_fp16.safetensors"),
+        ModelFile("minimax_vae", "Video VAE", True, _H, "vae/minimax_h3_video_vae_int8_convrot.safetensors", 2.8,
+                  role="vae",
+                  hint="The H3 video VAE — encodes each training image to a 24-channel latent while caching, and "
+                       "decodes previews and Studio clips. The int8 file decodes faster and takes half the VRAM; "
+                       "the fp16 file (minimax_h3_video_vae_fp16) works here too.",
+                  download_note="~2.8GB — Comfy-Org/MiniMax-H3 → vae/minimax_h3_video_vae_int8_convrot.safetensors"),
         ModelFile("minimax_audio_vae", "Audio VAE", False, _H, "vae/minimax_h3_audio_vae_fp32.safetensors", 0.61,
                   role="audio_vae", fetch_optional=False,
                   announce="Audio VAE (~605 MB) — train on the sound in video clips, and on voices",
@@ -245,31 +251,22 @@ MINIMAX = FamilyDescription(
                        "saved LoRA never contains it. Steps and strength are adjustable on the Samples tab.",
                   download_note="~780MB — larryvrh/MiniMax-H3-Turbo-Lora → minimax_h3_turbo_v4_step600.safetensors "
                                 "(you may already have it in ComfyUI's loras folder)"),
-        ModelFile("minimax_circlestone_adapter", "Training adapter (Circlestone)", False,
-                  "circlestone-labs/MiniMax-H3-Image-Training-Adapter", "minimax_h3_image_training_adapter.safetensors",
-                  0.62, role="training_adapter", fetch_optional=False,
-                  announce="Training adapter (Circlestone, ~620 MB) — sharper, higher likeness",
-                  hint="NEEDED when the Training adapter dropdown says Circlestone (the default) — one file for both "
-                       "bases (fl2va and ref2va). A frozen LoRA that de-distills the base while yours learns: sharper "
-                       "eyes, cleaner skin and better prompt-following than Ostris's on any dataset with stills. On for "
-                       "every training step, off for previews, never in your saved LoRA. The updater fetches it; so "
-                       "does the download button below.",
-                  download_note="~620MB — circlestone-labs/MiniMax-H3-Image-Training-Adapter → "
-                                "minimax_h3_image_training_adapter.safetensors"),
-        ModelFile("minimax_training_adapter", "Training adapter (Ostris fl2va)", False,
-                  "ostris/minimax_h3_training_adapter", "minimax_h3_training_adapter_v1.safetensors", 0.16,
+        ModelFile("minimax_training_adapter", "Training adapter (fl2va)", False,
+                  "ostris/minimax_h3_training_adapter", "minimax_h3_training_adapter_v3.safetensors", 0.31,
+                  role="training_adapter", fetch_optional=False,
+                  announce="Training adapter (Ostris, ~310 MB) — de-distills the base while your LoRA learns",
+                  hint="NEEDED for runs on the standard fl2va base. "
+                       "Ostris's frozen LoRA that de-distills the base while yours learns: on for every training step, "
+                       "off for previews, never in your saved LoRA. The updater fetches it; so does the download "
+                       "button below.",
+                  download_note="~310MB — ostris/minimax_h3_training_adapter → minimax_h3_training_adapter_v3.safetensors"),
+        ModelFile("minimax_ref_training_adapter", "Training adapter (ref2va)", False,
+                  "ostris/minimax_h3_training_adapter", "minimax_h3_ref2va_training_adapter_v3.safetensors", 0.31,
                   fetch_optional=False,
-                  hint="OPTIONAL — Ostris's adapter for the standard fl2va base, used when the Training tab's adapter "
-                       "dropdown says Ostris: it learns a video look faster than Circlestone when the dataset is clips "
-                       "only.",
-                  download_note="~155MB — ostris/minimax_h3_training_adapter → minimax_h3_training_adapter_v1.safetensors"),
-        ModelFile("minimax_ref_training_adapter", "Training adapter (Ostris ref2va)", False,
-                  "ostris/minimax_h3_training_adapter", "minimax_h3_ref2va_training_adapter_v1.safetensors", 0.16,
-                  fetch_optional=False,
-                  hint="OPTIONAL — Ostris's adapter for the Reference (ref2va) base: picked automatically when the "
-                       "dropdown says Ostris and the Training Base is ref2va or the run is a distillation run.",
-                  download_note="~155MB — ostris/minimax_h3_training_adapter → "
-                                "minimax_h3_ref2va_training_adapter_v1.safetensors"),
+                  hint="Ostris's adapter for the Reference (ref2va) base: used instead of the fl2va one when the "
+                       "Training Base is ref2va or the run is a distillation run.",
+                  download_note="~310MB — ostris/minimax_h3_training_adapter → "
+                                "minimax_h3_ref2va_training_adapter_v3.safetensors"),
     ),
     prefs_title="Model Paths (MiniMax H3)",
     prefs_intro="Image-only LoRA training for MiniMax's ~33B H3 omni DiT. Train on the pruned int8 DiT — the same file "
@@ -277,7 +274,7 @@ MINIMAX = FamilyDescription(
                 "encoder and the video VAE are only needed for the one-time caching pass; the compact nvfp4 TE is "
                 "recommended. Trains on stills, or on short video clips — and with the audio VAE set, on their sound "
                 "too.",
-    fetch_note="Fetches the DiT, text encoder, both VAEs, the Turbo LoRA and the three training adapters above, plus "
+    fetch_note="Fetches the DiT, text encoder, both VAEs, the Turbo LoRA and the two training adapters above, plus "
                "the Krea 2 Qwen3-VL captioning text encoder (~47 GB all in), and fills in these paths for you — plus "
                "the small helper models (Florence-2 captioner, face model for the Look Filter and likeness scoring, "
                "EN→ZH translator, Gizmo's Whisper transcriber — ~1.9 GB) so nothing stalls to download later and "
@@ -319,18 +316,22 @@ MINIMAX = FamilyDescription(
     multi_concept_hint="See the MiniMax section of the README.",
     int8_attention=True,              # workbench renders: comfy-kitchen's INT8 attention
     activation_cache=True,            # Reuse unchanged blocks: step-1 replay, identical to a full render
-    adaptive_lr=False,
+    # Adaptive LR and the per-image loss watch: on since 18 Nov 2026 (tested on H3 the night before: the watch's
+    # verdicts and per-image LR worked; Adaptive LR only steers AdamW-type runs - Automagic sets its own rate). A caption
+    # re-encoded mid-run goes into H3's own text cache (driver.save_text_cache). The presets are unchanged.
     not_offered={
-        "adaptive_lr": "retired for H3 by decision (its LR is set by the adapter ramp)",
-        "loss_watch": "off for H3 by decision (CLAUDE.md, Per-Image Loss Watch)",
         "training_maps": "clips: the maps draw on a still's latent grid (a clip's frames would need their own view)",
         "caption_dropout": "H3 has its own caption dropout option (H3_CAPTION_DROPOUT), not the shared row",
         "detail_crops": "a crop of a clip's frame isn't a clip",
         "resolution_stages": "clips train at their own size: not measured with stages",
     },
     slider_training=True,             # prompt pairs, photo pairs and clip pairs (driver: _slider_loss / predict)
-    loss_watch=False,
+    preview_keyframes=("first", "last"),   # clip previews can start / end on a picture (an i2v dataset, #376)
+    slider_min_side=768,              # H3 wants a side at 768 or more: the presets' 0.25 MP would practise at 496
+    #                                   (Peter, 19 Nov 2026)
+    multi_caption=False,              # H3 caches its text its own way (minimax/caching.py): one caption a clip
     training_maps=False,
+    lora_regularisation=False,        # clips: the regularisation dataset is for still-picture LoRAs
     batch_training=True,              # Batch size (Other Options): pictures packed (forward_packed); clips one a step
     own_plan=True,                    # the old trainer's planner (driver.plan_run): its own figures, not train_memory
     batch_gb=(0.2, 0.8),              # GB each extra picture takes: fixed, per MP (batch 2 vs 3: batch 1 runs without checkpointing)
@@ -358,7 +359,7 @@ MINIMAX = FamilyDescription(
                  ("56 frames (~2.3s)", 56), ("73 frames (~3s)", 73), ("90 frames (~3.8s)", 90),
                  ("107 frames (~4.5s)", 107), ("124 frames (~5.2s)", 124)),
         default_length="22 frames (~1s)",
-        sizes=(512, 640, 768, 960, 1024, 1152, 1280, 1536), default_size=(640, 768),
+        sizes=tuple(range(512, 1537, 64)), default_size=(640, 768),     # every 64 (the VAE's /32 grid, halved for Speed Boost)
         scales=(("Full", 1.0), ("⅔", 2.0 / 3.0), ("½", 0.5)),
         checkpoints=(VideoCheckpoint("First/last frame (fl2va) — standard", "dit"),
                      VideoCheckpoint("Reference (ref2va)", "ref_dit", references=True)),
@@ -368,7 +369,9 @@ MINIMAX = FamilyDescription(
                             VideoCheckpoint("First / Last Frame (fl2va)", "dit")),
         refmod_lengths=(("Still (1 frame)", 1), ("22 frames (~1s)", 22), ("39 frames (~1.6s)", 39),
                         ("56 frames (~2.3s)", 56), ("73 frames (~3s)", 73)),
-        refmod_size=(640, 768), sweep_frames=22, speed_boost=True),
+        # upscale: Studio's Upscale fold (minimax/upscale.py) is built and kept, but hidden until Peter is happy with
+        # it (18 Nov 2026) - True shows it
+        refmod_size=(640, 768), sweep_frames=22, speed_boost=True, pieces=124, upscale=False),
 
     latent_channels=24,
     spatial_factor=16,                # dataset/image_dataset.py LATENT_SPATIAL_FACTOR[minimaxh3]
@@ -398,7 +401,7 @@ MINIMAX = FamilyDescription(
     ema_default="0.98",               # the old H3 default (v5.4.1)
     ema_short_run=True,
     resumes_untagged_states=True,     # an old H3 pause: same files, same parameter order (blocks, qkv/out/fc1/fc2)
-    # the training adapter is the MINIMAX_ADAPTER option (Circlestone / Ostris per base / Off), not the generic tick
+    # the training adapter is the fixed H3_ADAPTER option (Ostris's, per base), not the generic tick
     # the checkpoint's own int8 ConvRot codes, or a 4-bit base (NF4, HQQ); Auto is the driver's plan_run (the old
     # planner), which streams blocks H2D rather than giving up the int8 base
     precisions=("int8", "nf4", "hqq"),

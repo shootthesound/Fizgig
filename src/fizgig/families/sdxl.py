@@ -30,6 +30,9 @@ def _preset(rank, lr=1e-4, adaptive=None, epochs=20, mp="1.0", alpha=None, slide
 
 SDXL = FamilyDescription(
     key="sdxl",
+    # no trigger-word map: its UNet's quarter-size grid is too coarse to show anything useful at training sizes (the
+    # driver's hooks work - trigger_key_positions / trigger_attention_hooks - for a later look at the half-size blocks)
+    trigger_attention=False,
     start_lr_bands=(("lora", 1.7e-5, 1.5e-4), ("finetune", 1e-6, 3e-5), ("slider", 1.7e-5, 1.5e-4)),
     masked_training=True,
     batch_training=True,              # Batch size (Other Options): training_loss_batch, exact per picture
@@ -187,6 +190,10 @@ SDXL = FamilyDescription(
         # 5e-5 for every SDXL preset (Peter, 5 Oct 2026: clearly better results than 1e-4 in his comparisons)
         ("✨ SDXL Strong (rank 32, alpha 16, 5e-5)", _preset(32, lr=5e-5, alpha=16, epochs=50)),      # the default (Peter)
         ("✨ SDXL Standard (rank 16, alpha 8, 5e-5)", _preset(16, lr=5e-5, alpha=8, epochs=50)),
+        # Style: Standard on CAME at a fixed 5e-5, the MOSS-Image Style recipe (Peter, 28 Nov 2026): on an 8-picture
+        # papercut set it had the style by epoch 20
+        ("✨ SDXL Style (rank 16, alpha 8, 5e-5)", {**_preset(16, lr=5e-5, alpha=8, epochs=50), "OPTIMIZER_TYPE": "came",
+                                                  "OPTIMIZER_ARGS": ""}),
         # Slider: the default's rank 32 / alpha 16 at 5e-5 (Peter, 5 Oct 2026). Not yet measured on SDXL.
         ("✨ SDXL Slider (rank 32, alpha 16, 5e-5)", _preset(32, lr=5e-5, alpha=16, epochs=30, slider=True)),
         # full fine-tune at the shared fine-tune rate (Peter), and at OneTrainer's

@@ -47,14 +47,67 @@ def _synchronize_device(device: torch.device):
 # Standalone weight-transfer helpers
 # ---------------------------------------------------------------------------
 
+def parked_ids(layer: nn.Module) -> set:
+    """ids of every module inside a frozen adapter parked on the CPU (FamilyLoRA.move_adapter: the preview's speed and
+    look LoRAs between previews). Block moves and swaps leave them where they are (#405)."""
+    out = set()
+    for m in layer.modules():
+        if getattr(m, "_fizgig_parked", False):
+            out.update(id(x) for x in m.modules())
+    return out
+
+
+def block_to(layer: nn.Module, device) -> nn.Module:
+    """layer.to(device), except that a parked adapter stays on the CPU. A plain .to() on a block put back on the card
+    (the training layout after a training-maps, DOP or masked-prior forward) carried the preview LoRAs parked inside
+    its Linears along: MOSS-Image's Turbo and look LoRAs, ~2.3 GB on a 10 GB card with 14 of 42 blocks swapped (#405)."""
+    skip = parked_ids(layer)
+    if not skip:
+        return layer.to(device)
+    for m in layer.modules():
+        if id(m) in skip:
+            continue
+        for p in m.parameters(recurse=False):
+            p.data = p.data.to(device)
+            if p.grad is not None:
+                p.grad.data = p.grad.data.to(device)
+        for k, b in m._buffers.items():
+            if b is not None:
+                m._buffers[k] = b.to(device)
+    return layer
+
+
 def _streamed_linears(layer: nn.Module):
     """{name: module} for the Linears a swap streams, keyed with LoRA wrappers' ".base" dropped, so a block whose
-    Linears carry a LoRA pairs with one whose don't (#199)."""
+    Linears carry a LoRA pairs with one whose don't (#199). A parked adapter's factors are left out: they stay on the
+    CPU wherever their block is (#405)."""
     out = {}
+    skip = parked_ids(layer)
     for name, m in layer.named_modules():
+        if id(m) in skip:
+            continue
         if hasattr(m, "weight") and m.weight is not None and m.__class__.__name__.endswith("Linear"):
             out[name[:-5] if name.endswith(".base") else name] = m
     return out
+
+
+def _swap_jobs(layer_to_cpu: nn.Module, layer_to_cuda: nn.Module, device: torch.device):
+    """(jobs, unpaired_to_cpu) for one swap: a job per Linear both blocks hold at the same shape and dtype
+    (to_cpu module, to_cuda module, its GPU tensor, the incoming CPU tensor); an incoming Linear with no partner goes to
+    the device here, and the outgoing ones with none (an injection block's cross-attention leaving for a plain block)
+    are returned to move off once the block's compute is done."""
+    jobs, paired = [], set()
+    modules_to_cpu = _streamed_linears(layer_to_cpu)
+    for name, module_to_cuda in _streamed_linears(layer_to_cuda).items():
+        module_to_cpu = modules_to_cpu.get(name, None)
+        if (module_to_cpu is not None and module_to_cpu.weight.shape == module_to_cuda.weight.shape
+                and module_to_cpu.weight.dtype == module_to_cuda.weight.dtype):
+            jobs.append((module_to_cpu, module_to_cuda, module_to_cpu.weight.data, module_to_cuda.weight.data))
+            paired.add(name)
+        elif module_to_cuda.weight.data.device.type != device.type:
+            module_to_cuda.weight.data = module_to_cuda.weight.data.to(device)
+    unpaired = [m for n, m in modules_to_cpu.items() if n not in paired and m.weight.data.device.type == device.type]
+    return jobs, unpaired
 
 
 def swap_weight_devices_no_cuda(device: torch.device, layer_to_cpu: nn.Module, layer_to_cuda: nn.Module):
@@ -85,8 +138,11 @@ def swap_weight_devices_no_cuda(device: torch.device, layer_to_cpu: nn.Module, l
 
 
 def weighs_to_device(layer: nn.Module, device: torch.device):
-    """Move all Linear weights (and fp8 scale_weight buffers) in *layer* to *device*."""
+    """Move all Linear weights (and fp8 scale_weight buffers) in *layer* to *device*, parked adapters aside (#405)."""
+    skip = parked_ids(layer)
     for module in layer.modules():
+        if id(module) in skip:
+            continue
         if hasattr(module, "weight") and module.weight is not None and module.__class__.__name__.endswith("Linear"):
             module.weight.data = module.weight.data.to(device, non_blocking=device.type != "cpu")
             if hasattr(module, "scale_weight"):
@@ -129,12 +185,27 @@ class Offloader:
 
         # Staging buffers for cuda offloading without large pinned memory.
         # Pinned memory buffers to speed up the transfer between CPU and GPU.
-        # One staging buffer per transfer direction (A: GPU->CPU, B: CPU->GPU).
-        self.staging_buffer_a = None
-        self.staging_buffer_b = None
+        # One staging buffer per transfer direction (A: GPU->CPU, B: CPU->GPU), kept per swap's set of weights
+        # (_job_key): blocks of one model need not hold the same Linears - Fibo 2's injection blocks carry a
+        # cross-attention the others don't - and buffers made for one pair, zipped against a longer pair's jobs,
+        # silently skipped the extra weights, which stayed on the CPU ("mat2 is on cpu" in _int_mm, issue #2).
+        self._staging = {}
 
-        # Pinned buffer for cuda offloading with pinned memory (one per layer transfer).
-        self.pinned_buffer = None
+        # Pinned buffer for cuda offloading with pinned memory (one per layer transfer), per set of weights too.
+        self._pinned = {}
+
+    @staticmethod
+    def _job_key(weight_swap_jobs):
+        """The shapes and dtypes a swap moves, in order: buffers made for one set fit only the same set."""
+        return tuple((tuple(v.shape), v.dtype) for _, _, v, _ in weight_swap_jobs)
+
+    def _staging_for(self, weight_swap_jobs, make):
+        """(A, B) staging buffers for exactly these jobs, made once per _job_key with make(tensor) -> buffer."""
+        k = self._job_key(weight_swap_jobs)
+        if k not in self._staging:
+            self._staging[k] = ([make(v) for _, _, v, _ in weight_swap_jobs],
+                                [make(v) for _, _, v, _ in weight_swap_jobs])
+        return self._staging[k]
 
     def swap_weight_devices_cuda(self, device: torch.device, layer_to_cpu: nn.Module, layer_to_cuda: nn.Module):
         assert layer_to_cpu.__class__ == layer_to_cuda.__class__
@@ -166,39 +237,25 @@ class Offloader:
         weight_swap_jobs = []
 
         with T.section("find modules"):
-            modules_to_cpu = _streamed_linears(layer_to_cpu)
-            for module_to_cuda_name, module_to_cuda in _streamed_linears(layer_to_cuda).items():
-                module_to_cpu = modules_to_cpu.get(module_to_cuda_name, None)
-                if module_to_cpu is not None and module_to_cpu.weight.shape == module_to_cuda.weight.shape:
-                    weight_swap_jobs.append(
-                        (module_to_cpu, module_to_cuda, module_to_cpu.weight.data, module_to_cuda.weight.data)
-                    )
-                else:
-                    if module_to_cuda.weight.data.device.type != device.type:
-                        module_to_cuda.weight.data = module_to_cuda.weight.data.to(device)
+            weight_swap_jobs, unpaired_to_cpu = _swap_jobs(layer_to_cpu, layer_to_cuda, device)
 
         with T.section("synchronize before swap"):
             # Ensures the offloading layer's computation is done before we touch its buffers
             torch.cuda.current_stream().synchronize()
+        for m in unpaired_to_cpu:
+            m.weight.data = m.weight.data.to("cpu")
 
         if not self.use_pinned_memory:
             # Minimize pinned memory usage for lower shared GPU RAM consumption
             stream = self.stream
             with torch.cuda.stream(stream):
-                if self.staging_buffer_a is None:
-                    self.staging_buffer_a = [
-                        torch.empty_like(cuda_data_view, device="cpu").pin_memory(device=device)
-                        for _, _, cuda_data_view, _ in weight_swap_jobs
-                    ]
-                    self.staging_buffer_b = [
-                        torch.empty_like(cuda_data_view, device="cpu").pin_memory(device=device)
-                        for _, _, cuda_data_view, _ in weight_swap_jobs
-                    ]
+                staging_a, staging_b = self._staging_for(
+                    weight_swap_jobs, lambda v: torch.empty_like(v, device="cpu").pin_memory(device=device))
 
                 # Copy weights to staging buffers and record events
                 event_b = None
                 for sbuf_a, sbuf_b, (module_to_cpu, module_to_cuda, cuda_data_view, cpu_data_view) in zip(
-                    self.staging_buffer_a, self.staging_buffer_b, weight_swap_jobs
+                    staging_a, staging_b, weight_swap_jobs
                 ):
                     # CUDA to staging buffer A, non-blocking copy
                     event_a = torch.cuda.Event()
@@ -230,7 +287,7 @@ class Offloader:
                         cpu_data_view.copy_(sbuf_a)  # BOTTLENECK
 
             for sbuf_a, sbuf_b, (module_to_cpu, module_to_cuda, cuda_data_view, cpu_data_view) in zip(
-                self.staging_buffer_a, self.staging_buffer_b, weight_swap_jobs
+                staging_a, staging_b, weight_swap_jobs
             ):
                 # Update references
                 module_to_cuda.weight.data = cuda_data_view
@@ -240,20 +297,22 @@ class Offloader:
 
         else:
             # Use pinned memory for faster transfer (requires more memory)
-            if self.pinned_buffer is None:
+            job_key = self._job_key(weight_swap_jobs)
+            if job_key not in self._pinned:
                 with torch.cuda.stream(self.stream):
-                    self.pinned_buffer = [
+                    self._pinned[job_key] = [
                         torch.empty_like(cuda_data_view, device="cpu").pin_memory(device=device)
                         for _, _, cuda_data_view, _ in weight_swap_jobs
                     ]
                 self.stream.synchronize()
+            pinned_buffer = self._pinned[job_key]
             released_pinned_buffer = []
 
             events = [torch.cuda.Event() for _ in weight_swap_jobs]
 
             # Copy weights to CPU
             for event, module_pin_buf, (module_to_cpu, module_to_cuda, cuda_data_view, cpu_data_view) in zip(
-                events, self.pinned_buffer, weight_swap_jobs
+                events, pinned_buffer, weight_swap_jobs
             ):
                 with torch.cuda.stream(self.stream):
                     with T.section("cuda to cpu"):
@@ -271,21 +330,21 @@ class Offloader:
 
             # Update references
             for module_pin_buf, (module_to_cpu, module_to_cuda, cuda_data_view, cpu_data_view) in zip(
-                self.pinned_buffer, weight_swap_jobs
+                pinned_buffer, weight_swap_jobs
             ):
                 module_to_cuda.weight.data = cuda_data_view
                 module_to_cpu.weight.data = module_pin_buf
                 released_pinned_buffer.append(cpu_data_view)
 
             # Reuse released pinned buffers
-            if not released_pinned_buffer[0].is_pinned():
+            if released_pinned_buffer and not released_pinned_buffer[0].is_pinned():
                 # First time: offloaded weights are not yet pinned, so allocate new buffers
                 with torch.cuda.stream(self.stream):
                     released_pinned_buffer = [
                         torch.empty_like(cuda_data_view, device="cpu").pin_memory(device=device)
                         for _, _, cuda_data_view, _ in weight_swap_jobs
                     ]
-            self.pinned_buffer = released_pinned_buffer
+            self._pinned[job_key] = released_pinned_buffer
 
             sync_event = self.stream.record_event()
 
@@ -395,6 +454,54 @@ class ModelOffloader(Offloader):
         self._bw_fired = 0
         self._trained_forward = False
         self._said_restore = False
+        # Several forwards, then one backward (Batch size above 1: a picture each, or a group per caption shape). The
+        # swap is written for one forward and one backward: each later forward needs the blocks back where a forward
+        # starts, and the backward unwinds the newest graph first, which leaves the last blocks on the CPU just when
+        # the graph before it starts at them ("mat2 is on cpu", #335). Both are put right a pair at a time, the block
+        # leaving the card first, so the card never holds more blocks than the swap allows
+        self._graphs = 1
+        if self.supports_backward and blocks_to_swap:
+            self.remove_handles.append(blocks[-1].register_forward_pre_hook(self._before_last_block))
+
+    @staticmethod
+    def _on_card(block: nn.Module) -> bool:
+        for m in _streamed_linears(block).values():
+            return m.weight.device.type != "cpu"
+        return True
+
+    def _relayout(self, to_end: bool) -> int:
+        """The blocks put where a forward starts (the first n-k on the card, the last k off it) or where it ends
+        (to_end: the last n-k on the card, where a backward starts). Each block on the card that shouldn't be swaps
+        with one off it that should be - the card always holds n-k, so they pair up exactly. Pairing by position
+        (early block i with late block n-k+i) left blocks out of place once more than half were swapped: the pairs
+        overlap there, and a batch above 1 then met "mat2 is on cpu" (found by the simulated-GPU checks). -> swaps."""
+        for idx in list(self.futures.keys()):
+            self._wait_blocks_move(idx)
+        n, k, moved = self.num_blocks, int(self.blocks_to_swap or 0), 0
+        want = set(range(k, n)) if to_end else set(range(n - k))
+        on = [self._on_card(b) for b in self._blocks]
+        leave = [i for i in range(n) if on[i] and i not in want]
+        come = [i for i in range(n) if not on[i] and i in want]
+        for i_cpu, i_card in zip(leave, come):
+            to_cpu, to_card = self._blocks[i_cpu], self._blocks[i_card]
+            event = self.swap_weight_devices(to_cpu, to_card)
+            if self.cuda_available and event is not None:
+                torch.cuda.current_stream().wait_event(event)
+            moved += 1
+        if moved:
+            _synchronize_device(self.device)
+        return moved
+
+    def _before_last_block(self, _module, _args):
+        """The last block is about to run. In a forward it was waited for, so it is on the card. Off the card, this
+        is a backward recomputing it for an earlier graph of the step, after a later graph's backward sent it away:
+        the blocks go back to where a backward starts."""
+        if self.forward_only or not self.blocks_to_swap:
+            return
+        for idx in list(self.futures.keys()):
+            self._wait_blocks_move(idx)
+        if not self._on_card(self._blocks[-1]):
+            self._relayout(to_end=True)
 
     def set_forward_only(self, forward_only: bool):
         # Switching must wait for all pending transfers
@@ -448,17 +555,18 @@ class ModelOffloader(Offloader):
         if self.blocks_to_swap is None or self.blocks_to_swap == 0:
             return
         self._trained_forward, self._bw_fired = False, 0
+        self._graphs = 1
 
         if self.debug:
             print(f"[{self.block_type}] Prepare block devices before forward")
 
         for b in blocks[0 : self.num_blocks - self.blocks_to_swap]:
-            b.to(self.device)
+            block_to(b, self.device)
             weighs_to_device(b, self.device)  # ensure weights are on device
 
         cpu_device = torch.device("cpu")
         for b in blocks[self.num_blocks - self.blocks_to_swap :]:
-            b.to(self.device)  # move block to device first (buffers/non-weights go to device)
+            block_to(b, self.device)  # move block to device first (buffers/non-weights go to device)
             weighs_to_device(b, cpu_device)  # then move weights back to cpu
 
         _synchronize_device(self.device)
@@ -467,7 +575,18 @@ class ModelOffloader(Offloader):
     def wait_for_block(self, block_idx: int):
         if self.blocks_to_swap is None or self.blocks_to_swap == 0:
             return
-        if block_idx == 0 and not self.forward_only and self._trained_forward:
+        if block_idx == 0 and not self.forward_only and self._trained_forward and self._bw_fired == 0:
+            # another forward of the same step, no backward yet: the blocks back to where a forward starts
+            self._relayout(to_end=False)
+            self._graphs += 1
+            self._trained_forward = False
+        elif block_idx == 0 and not self.forward_only and self._trained_forward and self._graphs > 1:
+            # the step before had several graphs and one backward: any pair it left out of place (a backward that
+            # stops early leaves some) goes back; after a full backward there is nothing to move
+            self._relayout(to_end=False)
+            self._graphs = 1
+            self._trained_forward, self._bw_fired = False, 0
+        elif block_idx == 0 and not self.forward_only and self._trained_forward:
             if self._bw_fired < self._bw_expected:
                 # the last backward stopped before reaching every hooked block: put each block where a fresh forward
                 # expects it (the moves already queued first)

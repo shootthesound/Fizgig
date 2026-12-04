@@ -32,6 +32,7 @@ ANIMA = FamilyDescription(
     trigger_attention=True,           # training maps' trigger-word map (an experiment)
     start_lr_bands=(("lora", 7e-6, 3e-4), ("finetune", 3e-7, 3e-5), ("slider", 7e-5, 6e-4)),
     masked_training=True,
+    background_thinning=True,         # Background kept: anima/driver.py _kept_loss
     batch_training=True,              # Batch size (Other Options): training_loss_batch, exact per picture
     not_offered={"activation_cache": "not built yet (6 Nov 2026 ability audit)"},
     batch_gb=(0.25, 0.65),          # GB each extra picture takes: fixed, per MP (batch 1 vs 3)

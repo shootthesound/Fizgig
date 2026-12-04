@@ -223,3 +223,34 @@ def test_zimage_kept_forward_and_loss(monkeypatch):
     for key in ("zimage", "zimage_base"):
         assert get_family(key).background_thinning
     _loss_parity(monkeypatch, drv, dit, torch.randn(1, 16, 32, 32), {"cap": torch.randn(1, 5, 24)}, _mask(32, 32))
+
+
+# ---- Anima and Anima 2.9B (the kept tokens run as a 1 x 1 x k grid; the blocks flatten the grid anyway) ---------------
+def test_anima_kept_forward_and_loss(monkeypatch):
+    from fizgig.anima import driver as D
+    from fizgig.anima.model import Anima
+    monkeypatch.setattr(D, "DTYPE", torch.float32)
+    torch.manual_seed(0)
+    dit = Anima(**{**D.DIT_CONFIG, "max_img_h": 64, "max_img_w": 64, "max_frames": 4, "model_channels": 64,
+                   "crossattn_emb_channels": 24, "adaln_lora_dim": 16, "num_blocks": 2, "num_heads": 4,
+                   "use_llm_adapter": False}).float().eval()
+    for prm in dit.parameters():                          # its final layer starts at zero: every output would match
+        if prm.dim() > 1 and float(prm.abs().sum()) == 0:
+            torch.nn.init.normal_(prm, std=0.05)
+    drv = get_family("anima").load_driver()
+    ctx = torch.randn(1, 7, 24)
+    monkeypatch.setattr(type(drv), "_context", staticmethod(lambda dit, cond, device: ctx))
+    x, t = torch.randn(1, 16, 1, 16, 16), torch.tensor([0.4])
+    pad = torch.zeros(1, 1, 16, 16)
+    with torch.no_grad():
+        full = dit.forward_mini_train_dit(x, t[:, None], ctx, padding_mask=pad)
+        rows = dit.forward_mini_train_dit(x, t[:, None], ctx, padding_mask=pad, token_keep=torch.arange(64))
+        assert torch.allclose(drv._rows(full, 2), rows.reshape(64, 4, 16), atol=1e-5)
+        # Anima's picture tokens carry positions among themselves only (the text is cross-attended), so a lone token
+        # can't show its place: the same content at token 5 and token 63, each beside token 0
+        x[..., 0:2, 10:12] = x[..., 14:16, 14:16]
+        a = dit.forward_mini_train_dit(x, t[:, None], ctx, padding_mask=pad, token_keep=torch.tensor([0, 5]))
+        b = dit.forward_mini_train_dit(x, t[:, None], ctx, padding_mask=pad, token_keep=torch.tensor([0, 63]))
+    assert not torch.allclose(a[0], b[0])
+    assert get_family("anima").background_thinning and get_family("anima_29b").background_thinning
+    _loss_parity(monkeypatch, drv, dit, torch.randn(1, 16, 32, 32), {}, _mask(32, 32))

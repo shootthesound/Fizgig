@@ -184,6 +184,39 @@ class AnimaDriver(FamilyDriver):
         mask = torch.zeros(x.shape[0], 1, x.shape[-2], x.shape[-1], device=x.device, dtype=DTYPE)
         return dit.forward_mini_train_dit(x.to(DTYPE), t.to(x.device, DTYPE)[:, None], ctx, padding_mask=mask)
 
+    @staticmethod
+    def _rows(x, p):
+        """(1, C, 1, H, W) -> (tokens, p * p, C): each patch's latent positions, in the DiT's own token order and
+        layout (model.unpatchify)."""
+        _, c, _, h, w = x.shape
+        return x[0, :, 0].view(c, h // p, p, w // p, p).permute(1, 3, 2, 4, 0).reshape(-1, p * p, c)
+
+    def _kept_loss(self, dit, xt, target, t, cond, mw, prior, frac, generator):
+        """training_loss with part of the background left out (Background kept, families/thinning.py): the kept
+        tokens' prediction against their own target, latent position by latent position, under their own mask weights
+        - the ordinary masked loss when every token is kept. None when nothing would be left out this step."""
+        import logging
+        from fizgig.families import thinning
+        p = dit.patch_spatial
+        keep = thinning.kept_tokens(self, logging.getLogger(__name__), mw, p, CONTEXT_LEN, generator, frac)
+        if keep is None:
+            return None
+        tgt = self._rows(target, p)[keep]                                                # (k, p * p, C)
+        w = self._rows(mw[:, :, None], p)[keep][..., 0].reshape(1, -1)                   # (1, k * p * p)
+        ctx = self._context(dit, cond, xt.device)
+        pad = torch.zeros(1, 1, xt.shape[-2], xt.shape[-1], device=xt.device, dtype=DTYPE)
+
+        def run():
+            rows = dit.forward_mini_train_dit(xt.to(DTYPE), t.to(xt.device, DTYPE)[:, None], ctx, padding_mask=pad,
+                                              token_keep=keep)
+            return rows.float().reshape(-1, p * p, tgt.shape[-1])
+        base = prior_base(prior, mw, run)
+        pred = run()
+        loss = weighted_loss((pred - tgt).pow(2).mean(dim=-1).reshape(1, -1), None, w)
+        if base is not None:
+            loss = with_prior(loss, prior, base, (pred - base).pow(2).mean(dim=-1).reshape(1, -1), w, None)
+        return loss, {"t": float(t.mean())}
+
     # ---- training -------------------------------------------------------------------------------
     def training_loss(self, dit, latents, cond, generator, *, min_t=0.0, max_t=1.0, refs=None, diff_ref=None,
                       diff_weight=0.0, loss_mask=None, prior=None):
@@ -196,6 +229,12 @@ class AnimaDriver(FamilyDriver):
         noise = torch.randn(x0.shape, generator=generator).to(x0.device)
         tb = t.view(-1, 1, 1, 1, 1)
         xt = (1 - tb) * x0 + tb * noise
+        from fizgig.families import thinning
+        frac = thinning.wanted(self, loss_mask, refs, diff_ref, n)
+        if frac is not None and x0.shape[2] == 1:                  # Background kept: part of the background left out
+            out = self._kept_loss(dit, xt, noise - x0, t, cond, loss_mask.float().to(x0.device), prior, frac, generator)
+            if out is not None:
+                return out
         base = prior_base(prior, loss_mask, lambda: self._velocity(dit, xt, t, cond))
         pred = self._velocity(dit, xt, t, cond).float()
         w = None

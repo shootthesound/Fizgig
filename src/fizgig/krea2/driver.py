@@ -241,20 +241,28 @@ class Krea2Driver(FamilyDriver):
             h, m = h[None], m[None]
         return gather_valid_text(h.to(device=device, dtype=DTYPE), m.to(device).bool())
 
-    def _forward(self, dit, noised, t, cond):
-        """The DiT's velocity for a noised latent (B, 16, h, w) at t (B,), image tokens only."""
+    def _forward(self, dit, noised, t, cond, keep=None):
+        """The DiT's velocity for a noised latent (B, 16, h, w) at t (B,), image tokens only. keep (Background kept,
+        one picture): the image-token indices to run - the others are left out of the sequence, each kept token with
+        its own position - and the result is those tokens' rows."""
         from fizgig.krea2.sampling import prepare
         device = noised.device
         txt, txtmask = self._text(cond, device)
         img, pos, mask = prepare(noised, txt.shape[1], dit.config.patch, txtmask)
+        if keep is not None:
+            n = img.shape[1]
+            img = img[:, keep]
+            pos = torch.cat((pos[:, :n][:, keep], pos[:, n:]), dim=1)
+            mask = torch.cat((mask[:, :n][:, keep], mask[:, n:]), dim=1)
         with torch.autocast(device_type=device.type, dtype=DTYPE):
             return dit(img=img, context=txt, t=t.to(DTYPE), pos=pos, mask=mask)
 
     def loss_at(self, dit, latents, noise, t, cond, *, diff_ref=None, diff_weight=0.0, loss_mask=None, prior=None,
-                per=False):
+                per=False, keep=None):
         """The training loss for a given latent, noise and t - the original compute_loss's arithmetic, in the same
         dtype order. training_loss draws noise and t; tests call this directly to compare with the original. per:
-        each picture's own loss, (B,) (training_loss_batch)."""
+        each picture's own loss, (B,) (training_loss_batch). keep (Background kept): the image tokens that run; the
+        loss is over those, under their own mask weights."""
         from fizgig.krea2.sampling import patchify_block
         patch = dit.config.patch
         latent = latents.to(dtype=DTYPE)
@@ -263,8 +271,10 @@ class Krea2Driver(FamilyDriver):
         t_ = t.view(-1, 1, 1, 1).to(DTYPE)
         noised = (1.0 - t_) * latent + t_ * noise
         target, _, _ = patchify_block(noise - latent, patch)
-        base = prior_base(prior, loss_mask, lambda: self._forward(dit, noised, t, cond))
-        pred = self._forward(dit, noised, t, cond)
+        if keep is not None:
+            target = target[:, keep]
+        base = prior_base(prior, loss_mask, lambda: self._forward(dit, noised, t, cond, keep))
+        pred = self._forward(dit, noised, t, cond, keep)
         w = None
         if diff_ref is not None and diff_weight > 0.0:
             d, _, _ = patchify_block((latent - diff_ref.to(device=latent.device, dtype=DTYPE)).abs(), patch)
@@ -277,6 +287,8 @@ class Krea2Driver(FamilyDriver):
         mw = None
         if loss_mask is not None:                                  # a token's weight: its patch's average
             mw = patchify_block(loss_mask.to(latent.device).float(), patch)[0].mean(dim=-1)
+            if keep is not None:
+                mw = mw[:, keep]
         if per:
             return picture_losses((pred.float() - target.float()).pow(2).mean(dim=-1), w, mw)
         if w is None and mw is None:
@@ -294,8 +306,15 @@ class Krea2Driver(FamilyDriver):
         n_tokens = (latents.shape[-2] // patch) * (latents.shape[-1] // patch)
         noise = torch.randn(latents.shape, generator=generator)
         t = self._sample_t(n_tokens, generator, min_t, max_t)
+        keep = None
+        from fizgig.families import thinning
+        frac = thinning.wanted(self, loss_mask, refs, diff_ref, latents.shape[0])
+        if frac is not None:                                       # Background kept: part of the background left out
+            text_len = int(cond["attention_mask"].bool().sum())
+            keep = thinning.kept_tokens(self, logging.getLogger(__name__), loss_mask.float().to(latents.device), patch,
+                                        text_len, generator, frac)
         loss = self.loss_at(dit, latents, noise, t, cond, diff_ref=diff_ref, diff_weight=diff_weight,
-                            loss_mask=loss_mask, prior=prior)
+                            loss_mask=loss_mask, prior=prior, keep=keep)
         return loss, {"t": float(t.mean())}
 
     def training_loss_batch(self, dit, latents, cond, generator, *, min_t=0.0, max_t=1.0, loss_mask=None):

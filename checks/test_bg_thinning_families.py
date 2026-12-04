@@ -80,3 +80,37 @@ def test_offered_only_with_masks_and_a_driver_that_honours_it():
         desc = get_family(key)
         if getattr(desc, "background_thinning", False):
             assert desc.masked_training, key
+
+
+# ---- Krea 2 (the driver gathers the tokens: its DiT takes them already patchified, with their positions) ----------
+def _tiny_krea(monkeypatch):
+    from fizgig.krea2 import driver as D
+    from fizgig.krea2.model import SingleMMDiTConfig, SingleStreamDiT
+    monkeypatch.setattr(D, "DTYPE", torch.float32)
+    torch.manual_seed(0)
+    cfg = SingleMMDiTConfig(features=64, tdim=32, txtdim=24, heads=4, kvheads=2, multiplier=2, layers=2, patch=2,
+                            channels=4, txtheads=2, txtkvheads=2, txtlayers=4)
+    return SingleStreamDiT(cfg).float().eval()
+
+
+def _krea_cond(n=6, dim=24, layers=None):
+    return {"hidden_states": torch.randn(1, n, dim) if layers is None else torch.randn(1, n, layers, dim),
+            "attention_mask": torch.ones(1, n, dtype=torch.bool)}
+
+
+def test_krea2_kept_forward_and_loss(monkeypatch):
+    dit = _tiny_krea(monkeypatch)
+    drv = get_family("krea2").load_driver()
+    cond = _krea_cond(layers=4)                                  # the encoder's stacked hidden layers, as cached
+    x, t = torch.randn(1, 4, 8, 12), torch.tensor([0.4])
+    with torch.no_grad():
+        full = drv._forward(dit, x, t, cond)
+        rows = drv._forward(dit, x, t, cond, keep=torch.arange(24))
+        assert torch.allclose(full, rows, atol=1e-5)
+        some = drv._forward(dit, x, t, cond, keep=torch.tensor([3, 17]))
+        assert some.shape[1] == 2
+        x[..., 0:2, 0:2] = x[..., 6:8, 10:12]                    # the same content at token 0 and token 23
+        a = drv._forward(dit, x, t, cond, keep=torch.tensor([0]))
+        b = drv._forward(dit, x, t, cond, keep=torch.tensor([23]))
+    assert not torch.allclose(a, b)
+    _loss_parity(monkeypatch, drv, dit, torch.randn(1, 4, 32, 32), cond, _mask(32, 32))

@@ -35,6 +35,7 @@ KREA2 = FamilyDescription(
     trigger_attention=True,           # training maps' trigger-word map (an experiment)
     start_lr_bands=(("lora", 3e-5, 3e-4), ("slider", 7e-5, 6e-4)),
     masked_training=True,
+    background_thinning=True,         # Background kept: krea2/driver.py training_loss (keep)
     batch_training=True,              # Batch size (Other Options): training_loss_batch, exact per picture
     batch_gb=(1.2, 2.0),            # GB each extra picture takes: fixed, per MP (batch 1 vs 3)
     arch_id="krea2drv",

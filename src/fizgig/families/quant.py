@@ -11,6 +11,7 @@ resident.
     nf4   4-bit weights dequantised per matmul - about a quarter, slowest, cannot block-swap
 """
 import gc
+import inspect
 import math
 import os
 import logging
@@ -154,7 +155,8 @@ def move(dit, device):
         move_nf4_to_device(dit, device)
 
 
-def load_base(driver, path, device, precision="bf16", blocks_to_swap=0, supports_backward=True, send_only=False):
+def load_base(driver, path, device, precision="bf16", blocks_to_swap=0, supports_backward=True, send_only=False,
+              ring_size=2):
     """The family's DiT at `precision`, optionally block-swapped. NF4 cannot swap (its weights are not .weight), so
     swap is dropped for it; a family whose driver has no block swap ignores the request. Returns (dit, swapped)."""
     swap = int(blocks_to_swap or 0)
@@ -183,7 +185,10 @@ def load_base(driver, path, device, precision="bf16", blocks_to_swap=0, supports
         quantize(dit, driver, precision, device, store_device="cpu" if swap else None)
     if swap:
         if send_only and getattr(driver, "send_only_block_swap", False):
-            driver.enable_block_swap(dit, swap, device, supports_backward, send_only=True)
+            rs = max(1, int(ring_size or 2))
+            sig = inspect.signature(driver.enable_block_swap)
+            kw = {"ring_size": rs} if "ring_size" in sig.parameters else {}
+            driver.enable_block_swap(dit, swap, device, supports_backward, send_only=True, **kw)
             off = getattr(dit, "offloader", None)
             if hasattr(off, "copier"):
                 logger.info(f"[block swap] {swap} blocks' worth swapped, send-only: {off.S} blocks stream host -> "

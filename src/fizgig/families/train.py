@@ -1198,7 +1198,7 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
                  resume_state_dir=None, adaptive_lr=False, adaptive_lr_min=1e-4, adaptive_lr_max=2e-4,
                  max_grad_norm=1.0, ema_decay=0.0, optimizer_type=None, optimizer_args="",
                  lr_scheduler="constant", lr_warmup_steps=0, lr_scheduler_num_cycles=1, lr_scheduler_power=1.0,
-                 gradient_accumulation_steps=1, compile_blocks="auto", gradient_checkpointing="auto", blocks_to_swap=0, network_type="lora", lokr_factor=8,
+                 gradient_accumulation_steps=1, compile_blocks="auto", gradient_checkpointing="auto", blocks_to_swap=0, block_swap_ring_size=2, network_type="lora", lokr_factor=8,
                  log_per_image_loss=False, per_image_lr=False, auto_recaption=False, warmup_look_outliers=False,
                  training_maps=False, training_maps_images=3,
                  trigger_word=None, trigger_position="start", recaption_triggers=None, recaption_instruction=None,
@@ -1899,7 +1899,8 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
             logger.info(f"[block swap] Faster block swap is off for this run: only {blocks_to_swap} blocks swapped (it helps from 4)")
         elif int(blocks_to_swap or 0) > 0:
             send_only = True
-    dit, swapped = quant.load_base(driver, dit_path, device, precision, blocks_to_swap, send_only=send_only)
+    dit, swapped = quant.load_base(driver, dit_path, device, precision, blocks_to_swap, send_only=send_only,
+                                   ring_size=block_swap_ring_size)
     if gradient_checkpointing:
         driver.enable_gradient_checkpointing(dit, True)
         dit.gc_off_blocks = gc_off_blocks       # the compiled blocks / H3's loop leave the last ones un-checkpointed
@@ -3561,6 +3562,8 @@ def setup_parser():
                    help="blocks streamed between CPU and GPU (not with nf4); -1 = as few as fit free VRAM")
     p.add_argument("--send_only_swap", action="store_true", default=False,
                    help="stream frozen base weights host -> device into a ring buffer without copying back")
+    p.add_argument("--block_swap_ring_size", type=int, default=2,
+                   help="GPU ring buffer slots for --send_only_swap (default 2; 3 prefetches 2 blocks ahead)")
     p.add_argument("--network_dim", type=int, default=32)
     p.add_argument("--network_type", default="lora", choices=("lora", "lokr"))
     p.add_argument("--preview_lora", default=None,
@@ -3781,7 +3784,7 @@ def main():
         prompts = [""]          # a reference alone: 'generate from this picture'
     train_family(
         a.family, a.dit, a.dataset_config, a.output_dir, a.output_name, precision=a.precision,
-        blocks_to_swap=a.blocks_to_swap, send_only_swap=a.send_only_swap, speed_lora_strength=a.speed_lora_strength, network_type=a.network_type, lokr_factor=a.lokr_factor,
+        blocks_to_swap=a.blocks_to_swap, send_only_swap=a.send_only_swap, block_swap_ring_size=a.block_swap_ring_size, speed_lora_strength=a.speed_lora_strength, network_type=a.network_type, lokr_factor=a.lokr_factor,
         log_per_image_loss=a.log_per_image_loss, per_image_lr=a.per_image_lr, auto_recaption=a.auto_recaption,
         training_maps=a.training_maps, training_maps_images=a.training_maps_images,
         warmup_look_outliers=a.warmup_look_outliers, trigger_word=a.trigger_word, trigger_position=a.trigger_position,

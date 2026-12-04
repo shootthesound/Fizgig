@@ -2149,6 +2149,11 @@ def start_problems(desc, inputs):
         if lr > 1e-3:
             out.append(f"Automagic v3 starts at the Learning Rate you give and finds its own rate: {lr:g} is an AdamW "
                        f"number. Use 1e-6 (its default) or at most 0.001.")
+    if not ft_on(desc, v):               # Optimizer Args it doesn't take would stop the run as it starts (#429)
+        from fizgig.training.optimizers import args_problem
+        why = args_problem(_s(v.get("OPTIMIZER_TYPE")), _s(v.get("OPTIMIZER_ARGS")))
+        if why:
+            out.append(why)
     out += checks.context_lora(v)
     raw_swap = str(v.get("blocks_swap") or "").strip()
     m = re.match(r"\d+", raw_swap)

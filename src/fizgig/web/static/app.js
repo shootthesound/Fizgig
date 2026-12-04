@@ -858,9 +858,10 @@ function blockPicker(r, wrap) {
   return wrap;
 }
 
-// Prodigy / Muon (#292) / Prodigy + Schedule-Free (#429): picking one fills its Optimizer Args (and Prodigy's
-// 1.0); leaving one puts back what
-// was there before it. Switching between the other optimizers is untouched.
+// Optimizer Args per optimizer (#429): picking an optimizer brings back the args last used with it - its own
+// defaults (OPT_ARGS) or none the first time - so one optimizer's settings never follow you to another, where they
+// stop the run. Kept with the model's form values as __opt_args (page-only: "__" keys never reach a run). Prodigy's
+// Learning Rate of 1.0 goes back to the earlier rate on leaving it.
 const OPT_ARGS = {
   prodigy: "decouple=True weight_decay=0.01 d_coef=1.0 use_bias_correction=True safeguard_warmup=True",
   muon: "adjust_lr_fn=match_rms_adamw weight_decay=0.01 momentum=0.95 nesterov=True ns_steps=5",
@@ -868,15 +869,14 @@ const OPT_ARGS = {
 const OPT_HELD = {};
 function optimizerPicked(prev, opt) {
   const touched = [];
-  if (OPT_ARGS[prev] && !OPT_ARGS[opt]) {                       // leaving Prodigy / Muon
-    if (String(S.values.OPTIMIZER_ARGS || "").trim() === OPT_ARGS[prev]) {
-      S.values.OPTIMIZER_ARGS = OPT_HELD.args || ""; touched.push("OPTIMIZER_ARGS");
-    }
-    if ((prev === "prodigy" || prev === "prodigyplus") && String(S.values.LEARNING_RATE) === "1.0" && OPT_HELD.lr) {
-      S.values.LEARNING_RATE = OPT_HELD.lr; touched.push("LEARNING_RATE");
-    }
-  } else if (OPT_ARGS[opt] && !OPT_ARGS[prev]) {                // arriving: keep what to put back
-    OPT_HELD.args = S.values.OPTIMIZER_ARGS || ""; OPT_HELD.lr = S.values.LEARNING_RATE;
+  const held = S.values.__opt_args = {...(S.values.__opt_args || {})};
+  if (prev) held[prev] = String(S.values.OPTIMIZER_ARGS || "");  // what the one you're leaving had
+  const next = opt in held ? held[opt] : (OPT_ARGS[opt] || "");
+  if (String(S.values.OPTIMIZER_ARGS || "") !== next) { S.values.OPTIMIZER_ARGS = next; touched.push("OPTIMIZER_ARGS"); }
+  const multiplier = (o) => o === "prodigy" || o === "prodigyplus";    // their Learning Rate is locked to 1.0
+  if (multiplier(opt) && !multiplier(prev)) OPT_HELD.lr = S.values.LEARNING_RATE;
+  else if (multiplier(prev) && !multiplier(opt) && String(S.values.LEARNING_RATE) === "1.0" && OPT_HELD.lr) {
+    S.values.LEARNING_RATE = OPT_HELD.lr; touched.push("LEARNING_RATE");
   }
   if (touched.length) syncInputs(touched);
 }

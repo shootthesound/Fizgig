@@ -26,6 +26,7 @@ import importlib
 import importlib.util
 import logging
 import math
+import os
 
 import torch
 
@@ -313,6 +314,83 @@ def owns_its_rate(optimizer) -> bool:
     schedulers and adaptive watchers that write the group rate have no effect on it and should stand down."""
     return optimizer is not None and optimizer.__class__.__name__ in ("Automagic3", "Automagic4", "Prodigy",
                                                                       "ProdigyPlusScheduleFree")
+
+
+# Where each catalog optimizer's class is written, so Start can read the arguments it takes from its source without
+# importing it (bitsandbytes loads its native library on import). Several entries: the arguments of all of them count
+# (Muon builds one of two classes; Automagic v4 hands what it doesn't take to v3).
+_ARG_SOURCES = {
+    "adamw8bit": (("bitsandbytes", "optim/adamw.py", "AdamW8bit"),),
+    "pagedadamw8bit": (("bitsandbytes", "optim/adamw.py", "PagedAdamW8bit"),),
+    "ademamix8bit": (("bitsandbytes", "optim/ademamix.py", "AdEMAMix8bit"),),
+    "pagedademamix8bit": (("bitsandbytes", "optim/ademamix.py", "PagedAdEMAMix8bit"),),
+    "lion8bit": (("bitsandbytes", "optim/lion.py", "Lion8bit"),),
+    "adamw": (("torch", "optim/adamw.py", "AdamW"),),
+    "adafactor": (("transformers", "optimization.py", "Adafactor"),),
+    "came": (("fizgig", "training/came.py", "CAME"),),
+    "automagic3": (("fizgig", "training/automagic3.py", "Automagic3"),),
+    "automagic4": (("fizgig", "training/automagic4.py", "Automagic4"), ("fizgig", "training/automagic3.py", "Automagic3")),
+    "prodigy": (("fizgig", "training/prodigy.py", "Prodigy"),),
+    "prodigyplus": (("fizgig", "training/prodigy_plus.py", "ProdigyPlusScheduleFree"),),
+    "muon": (("fizgig", "training/muon.py", "BatchedMuon"), ("fizgig", "training/muon.py", "Muon")),
+}
+_ARGS_READ = {}
+
+
+def _init_args(package, rel, cls):
+    """(argument names of cls.__init__, takes **kwargs) read from the package's source file, or None if it can't be
+    read. The package itself is never imported."""
+    key = (package, rel, cls)
+    if key not in _ARGS_READ:
+        found = None
+        try:
+            spec = importlib.util.find_spec(package)
+            path = os.path.join(os.path.dirname(spec.origin), *rel.split("/")) if spec and spec.origin else ""
+            with open(path, encoding="utf-8") as f:
+                tree = ast.parse(f.read())
+            for node in tree.body:
+                if isinstance(node, ast.ClassDef) and node.name == cls:
+                    for fn in node.body:
+                        if isinstance(fn, ast.FunctionDef) and fn.name == "__init__":
+                            a = fn.args
+                            found = ({x.arg for x in a.posonlyargs + a.args + a.kwonlyargs} - {"self", "params"},
+                                     a.kwarg is not None)
+        except (OSError, SyntaxError, ValueError, ImportError, AttributeError):
+            found = None
+        _ARGS_READ[key] = found
+    return _ARGS_READ[key]
+
+
+def args_problem(name: str, args_str: str) -> str:
+    """Start's check of the Optimizer Args box against the optimizer picked: "" when every argument is one it takes,
+    else what's wrong in plain words. An argument it doesn't take would stop the run after loading the model; one
+    optimizer's settings left in the box after picking another was the usual way to get there (#429). Another of
+    Fizgig's optimizers' own default arguments, exactly, pass: create_optimizer drops them. An optimizer given as
+    module.path.ClassName, or whose source can't be read, isn't checked."""
+    raw = (args_str or "").strip()
+    key = (name or DEFAULT_OPTIMIZER).strip().lower()
+    if not raw or (raw in OWN_ARGS.values() and raw != OWN_ARGS.get(key)):
+        return ""
+    try:
+        given = parse_optimizer_args(raw)
+    except ValueError as e:
+        return f"Optimizer Args: {e}. Write each one as name=value, separated by spaces."
+    sources = _ARG_SOURCES.get(key)
+    if not sources:
+        return ""
+    takes, open_ended = set(), False
+    for i, src in enumerate(sources):
+        read = _init_args(*src)
+        if read is None:
+            return ""
+        takes |= read[0]
+        open_ended = read[1] and i == len(sources) - 1       # an earlier class's **kwargs go to the next one listed
+    unknown = [k for k in given if k not in takes]
+    if not unknown or open_ended:
+        return ""
+    return (f"Optimizer Args: {', '.join(unknown)} {'is not a setting' if len(unknown) == 1 else 'are not settings'} "
+            f"of {name}, so the run would stop as it starts. Take {'it' if len(unknown) == 1 else 'them'} out, or "
+            f"clear the box for {name}'s own defaults. It takes: {', '.join(sorted(takes))}.")
 
 
 def describe(name: str) -> str:

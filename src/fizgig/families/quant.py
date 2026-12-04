@@ -252,7 +252,8 @@ TIGHT_MARGIN_GB = 0.5      # nf4 with no swap beats a swapped int8 base down to 
 # Optimizer state per trainable parameter, in bytes (fp32 adapter weights): 8-bit moments are a byte each, fp32 ones
 # four; AdEMAMix keeps three moments, Lion and Muon one; Prodigy four fp32 buffers. Unlisted: fp32 Adam's 8.
 _STATE_BYTES = {"adamw8bit": 2, "pagedadamw8bit": 2, "ademamix8bit": 3, "pagedademamix8bit": 3, "lion8bit": 1,
-                "adamw": 8, "adafactor": 1, "muon": 4, "prodigy": 16, "automagic3": 4, "automagic4": 4}
+                "adamw": 8, "adafactor": 1, "muon": 4, "prodigy": 16, "automagic3": 4, "automagic4": 4,
+                "prodigyplus": 5}     # Schedule-Free's z (fp32) + a factored second moment + 1/11 slices
 # What the description's train_memory figures already carry: a rank-16 LoRA on adamw8bit with EMA on (the form's
 # default), so a run that size or smaller adds nothing
 _FIGURE_RANK, _FIGURE_STATE, _FIGURE_EMA = 16, 2, True

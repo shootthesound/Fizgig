@@ -858,11 +858,13 @@ function blockPicker(r, wrap) {
   return wrap;
 }
 
-// Prodigy / Muon (#292): picking one fills its Optimizer Args (and Prodigy's 1.0); leaving one puts back what
+// Prodigy / Muon (#292) / Prodigy + Schedule-Free (#429): picking one fills its Optimizer Args (and Prodigy's
+// 1.0); leaving one puts back what
 // was there before it. Switching between the other optimizers is untouched.
 const OPT_ARGS = {
   prodigy: "decouple=True weight_decay=0.01 d_coef=1.0 use_bias_correction=True safeguard_warmup=True",
-  muon: "adjust_lr_fn=match_rms_adamw weight_decay=0.01 momentum=0.95 nesterov=True ns_steps=5"};
+  muon: "adjust_lr_fn=match_rms_adamw weight_decay=0.01 momentum=0.95 nesterov=True ns_steps=5",
+  prodigyplus: "d0=1e-5 weight_decay=0.01 use_bias_correction=True use_orthograd=True eps=None"};
 const OPT_HELD = {};
 function optimizerPicked(prev, opt) {
   const touched = [];
@@ -870,7 +872,7 @@ function optimizerPicked(prev, opt) {
     if (String(S.values.OPTIMIZER_ARGS || "").trim() === OPT_ARGS[prev]) {
       S.values.OPTIMIZER_ARGS = OPT_HELD.args || ""; touched.push("OPTIMIZER_ARGS");
     }
-    if (prev === "prodigy" && String(S.values.LEARNING_RATE) === "1.0" && OPT_HELD.lr) {
+    if ((prev === "prodigy" || prev === "prodigyplus") && String(S.values.LEARNING_RATE) === "1.0" && OPT_HELD.lr) {
       S.values.LEARNING_RATE = OPT_HELD.lr; touched.push("LEARNING_RATE");
     }
   } else if (OPT_ARGS[opt] && !OPT_ARGS[prev]) {                // arriving: keep what to put back

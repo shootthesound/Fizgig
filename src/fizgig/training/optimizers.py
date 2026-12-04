@@ -35,7 +35,15 @@ logger = logging.getLogger(__name__)
 # create_optimizer applies under anything typed there).
 PRODIGY_DEFAULT_ARGS = "decouple=True weight_decay=0.01 d_coef=1.0 use_bias_correction=True safeguard_warmup=True"
 MUON_DEFAULT_ARGS = "adjust_lr_fn=match_rms_adamw weight_decay=0.01 momentum=0.95 nesterov=True ns_steps=5"
-NEW_OPTIMIZERS = ("prodigy", "muon", "automagic4")    # added with #292; they never fall back to AdamW
+# Prodigy + Schedule-Free (#429): the recipe its requester trained with for a year - d0 1e-5 (the package's 1e-6 is
+# slow to start), bias correction, OrthoGrad, Adam-atan2 (eps=None, which also does the job of gradient clipping:
+# the trainer leaves clipping off for it) and weight decay scaled by the rate (the package's weight_decay_by_lr
+# default). Factored second moment, Schedule-Free and stochastic rounding are the package's defaults.
+PRODIGY_PLUS_DEFAULT_ARGS = "d0=1e-5 weight_decay=0.01 use_bias_correction=True use_orthograd=True eps=None"
+# the optimizers whose learning rate is a multiplier on the rate they find: the Learning Rate box is 1.0 for them
+RATE_MULTIPLIERS = ("prodigy", "prodigyplus")
+OWN_ARGS = {"prodigy": PRODIGY_DEFAULT_ARGS, "muon": MUON_DEFAULT_ARGS, "prodigyplus": PRODIGY_PLUS_DEFAULT_ARGS}
+NEW_OPTIMIZERS = ("prodigy", "muon", "automagic4", "prodigyplus")    # #292 / #429; they never fall back to AdamW
 AUTOMAGIC4_MAX_LR = 2.5e-4    # Automagic v4's rate never climbs past this unless Optimizer Args sets max_lr
 
 
@@ -74,6 +82,11 @@ _CATALOG = {
                                             "the LR box is its start, 1e-6 recommended. Experiment"),
     "prodigy":            (None,           "Prodigy — estimates the learning rate itself; the Learning Rate box is "
                                             "locked to 1.0 (a multiplier)"),
+    # Prodigy + Schedule-Free (#429), vendored (fizgig/training/prodigy_plus.py, Apache-2.0): Prodigy's own rate,
+    # with Schedule-Free's averaging in place of a schedule. Saves and previews use the average (eval_weights.py).
+    "prodigyplus":        (None,           "Prodigy + Schedule-Free - finds its own learning rate and averages "
+                                            "its weights instead of a schedule; the Learning Rate box is locked to "
+                                            "1.0 (a multiplier), EMA and gradient clipping are off"),
     "muon":               (None,           "Muon — orthogonalized momentum, step size matched to AdamW's, so AdamW's "
                                             "learning rates apply"),
     # Automagic v4 (fizgig/training/automagic4.py, MIT): v3 plus a per-weight brake on the most
@@ -129,7 +142,7 @@ def optimizer_lr(optimizer) -> float:
     group's "lr" is only the start); Prodigy applies d x lr; everyone else keeps it on the group."""
     if optimizer is None:
         return 0.0
-    if optimizer.__class__.__name__ == "Prodigy":
+    if optimizer.__class__.__name__ in ("Prodigy", "ProdigyPlusScheduleFree"):
         g = optimizer.param_groups[0]
         return float(g["lr"]) * float(g.get("d", 1.0))
     fn = getattr(optimizer, "get_avg_learning_rate", None)
@@ -294,9 +307,10 @@ def automagic4_detail(optimizer) -> str:
 
 
 def owns_its_rate(optimizer) -> bool:
-    """True for an optimizer that sets its own learning rate (Automagic v3 / v4, Prodigy): schedulers
-    and adaptive watchers that write the group rate have no effect on it and should stand down."""
-    return optimizer is not None and optimizer.__class__.__name__ in ("Automagic3", "Automagic4", "Prodigy")
+    """True for an optimizer that sets its own learning rate (Automagic v3 / v4, Prodigy, Prodigy + Schedule-Free):
+    schedulers and adaptive watchers that write the group rate have no effect on it and should stand down."""
+    return optimizer is not None and optimizer.__class__.__name__ in ("Automagic3", "Automagic4", "Prodigy",
+                                                                      "ProdigyPlusScheduleFree")
 
 
 def describe(name: str) -> str:
@@ -331,7 +345,7 @@ def _warn_lr(name: str, lr: float) -> None:
     if name == "lion8bit" and lr > 5e-5:
         logger.warning("[optimizer] Lion applies the SIGN of the update, so it needs roughly a "
                        "TENTH of an AdamW LR. %.2e will likely overbake — try %.2e.", lr, lr / 10)
-    elif name == "prodigy":
+    elif name in RATE_MULTIPLIERS:
         if lr < 0.5:
             logger.warning("[optimizer] Prodigy estimates the rate itself and takes lr=1.0 as a multiplier; "
                            "at %.2e it will barely train.", lr)
@@ -359,10 +373,11 @@ def create_optimizer(name: str, params, lr: float, args_str: str = "",
     MiniMax H3 workaround and every other family keeps the library default. See the note below.
     """
     name = (name or DEFAULT_OPTIMIZER).strip()
-    if name.lower() not in ("muon", "prodigy") and (args_str or "").strip() in (MUON_DEFAULT_ARGS, PRODIGY_DEFAULT_ARGS):
+    if (args_str or "").strip() in OWN_ARGS.values() and (args_str or "").strip() != OWN_ARGS.get(name.lower()):
         # Muon's / Prodigy's own default args left over from a preset (every picture preset is on Muon): they'd make
         # this optimizer fail to build and fall back to plain AdamW - they don't belong to it, so they're dropped
-        logger.info("[optimizer] %s: ignoring the Optimizer Args left from Muon / Prodigy (%s)", name, args_str.strip())
+        logger.info("[optimizer] %s: ignoring the Optimizer Args left from another optimizer (%s)", name,
+                    args_str.strip())
         args_str = ""
     kwargs = parse_optimizer_args(args_str)
     key = name.lower()
@@ -426,6 +441,11 @@ def create_optimizer(name: str, params, lr: float, args_str: str = "",
             for k, v in parse_optimizer_args(PRODIGY_DEFAULT_ARGS).items():
                 kwargs.setdefault(k, v)
             opt = Prodigy(params, lr=lr, **kwargs)
+        elif key == "prodigyplus":
+            from fizgig.training.prodigy_plus import ProdigyPlusScheduleFree   # the vendored copy only
+            for k, v in parse_optimizer_args(PRODIGY_PLUS_DEFAULT_ARGS).items():
+                kwargs.setdefault(k, v)
+            opt = ProdigyPlusScheduleFree(params, lr=lr, **kwargs)
         elif key == "muon":
             for k, v in parse_optimizer_args(MUON_DEFAULT_ARGS).items():
                 kwargs.setdefault(k, v)

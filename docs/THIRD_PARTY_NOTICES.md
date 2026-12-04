@@ -348,6 +348,20 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
+## Prodigy + Schedule-Free (`prodigy-plus-schedule-free`, Logan Booker) — Apache License 2.0
+
+Upstream: https://github.com/LoganBooker/prodigy-plus-schedule-free
+Copyright Logan Booker and contributors.
+
+`src/fizgig/training/prodigy_plus.py` is vendored from release v2.0.1 (`prodigyplus/core_optimiser.py` and
+`prodigyplus/prodigy_plus_schedulefree.py`, commit 338cf401f1d3). Modified: the two files are joined into one
+module, and the hook that patches another trainer's fused-backward module is left out.
+
+Licensed under the Apache License, Version 2.0:
+http://www.apache.org/licenses/LICENSE-2.0
+
+---
+
 ## CAME (Yang Luo) — MIT License
 
 Upstream: https://github.com/yangluo7/CAME

@@ -1885,7 +1885,8 @@ def dop_automagic_line(desc, st):
 
 
 def prodigy(inputs):
-    return _s(inputs.get("OPTIMIZER_TYPE")).lower() == "prodigy"
+    """Prodigy or Prodigy + Schedule-Free: the Learning Rate box is a multiplier on the rate it finds."""
+    return _s(inputs.get("OPTIMIZER_TYPE")).lower() in ("prodigy", "prodigyplus")
 
 
 def _dop_folders(st):

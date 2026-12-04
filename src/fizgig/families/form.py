@@ -1382,11 +1382,10 @@ def state(desc, values, image_folder="", captioner="", speed_file=False, checkpo
             hidden |= {"ADAPTIVE_LR_MIN", "ADAPTIVE_LR_MAX"}
         notes["OPTIMIZER_TYPE"] = f"{opt} sets its own learning rate: Adaptive LR, per-image LR and the look " \
                                   "warm-up are off."
-    elif opt in ("prodigy", "muon"):             # #292: its own Optimizer Args when the box is empty or the other's
-        from fizgig.training.optimizers import MUON_DEFAULT_ARGS, PRODIGY_DEFAULT_ARGS
-        mine, other = ((PRODIGY_DEFAULT_ARGS, MUON_DEFAULT_ARGS) if opt == "prodigy" else
-                       (MUON_DEFAULT_ARGS, PRODIGY_DEFAULT_ARGS))
-        if str(values.get("OPTIMIZER_ARGS") or "").strip() in ("", other):
+    elif opt in ("prodigy", "muon", "prodigyplus"):   # #292 / #429: its own Optimizer Args when the box is empty or
+        from fizgig.training.optimizers import OWN_ARGS  # holds another of these optimizers' own
+        mine = OWN_ARGS[opt]
+        if str(values.get("OPTIMIZER_ARGS") or "").strip() in ("", *(a for k, a in OWN_ARGS.items() if k != opt)):
             force["OPTIMIZER_ARGS"] = mine
         if opt == "muon":
             notes["OPTIMIZER_TYPE"] = "muon matches AdamW's step size: the usual learning rates and Adaptive LR apply."
@@ -1398,15 +1397,22 @@ def state(desc, values, image_folder="", captioner="", speed_file=False, checkpo
             hidden.discard("LEARNING_RATE")
             if str(values.get("LEARNING_RATE") or "").strip() != "1.0":
                 force["LEARNING_RATE"] = "1.0"
-            notes["OPTIMIZER_TYPE"] = ("prodigy finds its own learning rate: the Learning Rate box is a multiplier, "
+            notes["OPTIMIZER_TYPE"] = (f"{opt} finds its own learning rate: the Learning Rate box is a multiplier, "
                                        "locked to 1.0, and Adaptive LR and the look warm-up are off. Per-image LR "
                                        "still works, as a weight on each picture's loss.")
-    if kind != "finetune" and opt not in ("prodigy", "muon"):
+            if opt == "prodigyplus":
+                # Schedule-Free averages the weights itself (saves and previews use its average): no EMA on top
+                if "FAMILY_EMA" in values:
+                    disabled.add("FAMILY_EMA")
+                notes["OPTIMIZER_TYPE"] += (" It averages its own weights instead of following a schedule, so saves "
+                                            "and previews use that average and EMA is off; gradient clipping is "
+                                            "off too (it bounds its own steps).")
+    if kind != "finetune" and opt not in ("prodigy", "muon", "prodigyplus"):
         # switched away from Muon / Prodigy (every picture preset is on Muon): their default args left in the box made
         # AdamW / AdamW8bit fail to build and fall back to plain, unfused AdamW, with only a log warning. Exactly their
         # defaults are cleared; anything typed by hand stays.
-        from fizgig.training.optimizers import MUON_DEFAULT_ARGS, PRODIGY_DEFAULT_ARGS
-        if str(values.get("OPTIMIZER_ARGS") or "").strip() in (MUON_DEFAULT_ARGS, PRODIGY_DEFAULT_ARGS):
+        from fizgig.training.optimizers import OWN_ARGS
+        if str(values.get("OPTIMIZER_ARGS") or "").strip() in OWN_ARGS.values():
             force["OPTIMIZER_ARGS"] = ""
     hidden |= {s for s, k in (("edit", "edit"), ("slider", "slider"), ("finetune", "finetune")) if k != kind}
     if kind == "finetune":
@@ -1792,7 +1798,7 @@ def _lr_hint(desc, values, kind, image_folder):
     hint = getattr(desc, "lr_hint", (2e-4, 125))
     if not hint or kind != "standard" or not image_folder:
         return None
-    if str(values.get("OPTIMIZER_TYPE") or "") in ("prodigy", "automagic4"):    # they set their own rate
+    if str(values.get("OPTIMIZER_TYPE") or "") in ("prodigy", "prodigyplus", "automagic4"):   # their own rate
         return None
     adaptive = bool(values.get("ADAPTIVE_LR"))
     key = "ADAPTIVE_LR_MIN" if adaptive else "LEARNING_RATE"

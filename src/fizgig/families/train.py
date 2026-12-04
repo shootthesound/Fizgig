@@ -2085,7 +2085,8 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
     if owns_its_rate(optimizer):        # Automagic v3 sets its own rate: the watcher and schedulers stand down
         if adaptive_lr:
             logger.info("[adaptive_lr] ignored - the optimizer sets its own learning rate")
-        if optimizer.__class__.__name__ == "Prodigy":    # per-image LR stays: it weights each picture's loss
+        if optimizer.__class__.__name__ in ("Prodigy", "ProdigyPlusScheduleFree"):   # per-image LR stays: it
+            #                                                                          weights each picture's loss
             if warmup_look_outliers:
                 logger.info("[per-image LR] the look warm-up is off - the optimizer sets its own rate")
             adaptive_lr = warmup_look_outliers = False
@@ -2104,6 +2105,18 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
                     f"max_lr={adaptive_lr_max:.3e} (the Learning Rate box is ignored)")
     adaptive = (AdaptiveLR(adaptive_lr_min, adaptive_lr_max, clip_signal=desc.adaptive_lr_clip_signal)
                 if adaptive_lr else None)
+    from fizgig.training.eval_weights import eval_weights, schedule_free
+    if schedule_free(optimizer):
+        # Schedule-Free keeps its own average of the weights (saves and previews use it), so an EMA would average
+        # an average; and Adam-atan2 / its update scaling do the job of clipping, which would only throw its
+        # rate estimate off (the optimizer's own advice)
+        if ema_decay and str(ema_decay).lower() not in ("0", "0.0", "off"):
+            logger.info("[ema] off - Prodigy + Schedule-Free averages the weights itself; saves and previews use "
+                        "its average")
+            ema_decay = 0.0
+        if max_grad_norm:
+            logger.info("[optimizer] gradient clipping off - Prodigy + Schedule-Free bounds its own steps")
+            max_grad_norm = 0.0
     ema = None
     if str(ema_decay).lower().startswith("short"):
         # short-run mode (from H3): the normal ramp never reaches 0.98 on a short run, so the window is sized to the
@@ -2119,6 +2132,7 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
         ema = EMAWeights(net, float(ema_decay), on_cpu=ema_on_cpu)
         logger.info(f"[ema] ON at decay {float(ema_decay):g} - checkpoints and previews use the running average"
                     + (" (kept in system memory, averaged while the next step trains)" if ema.on_cpu else ""))
+    evw = eval_weights(optimizer, ema)  # what every save, preview and training map uses (training/eval_weights.py)
 
     start_epoch = global_step = 0
     if resume_state_dir:
@@ -2337,13 +2351,13 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
         if ftr is not None:
             ftr.save(path, epoch)
             return
-        if ema is not None:
-            ema.swap_in()
+        if evw is not None:
+            evw.swap_in()
         try:
             net.save(path, metadata(epoch))
         finally:
-            if ema is not None:
-                ema.swap_out()
+            if evw is not None:
+                evw.swap_out()
         logger.info(f"[save] {path}")
 
     previews_off = [False]
@@ -2480,13 +2494,13 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
                 rd = os.path.join(output_dir, HELPER_ROUNDS, f"{epoch:06d}")
                 try:
                     os.makedirs(rd, exist_ok=True)
-                    if ema is not None:
-                        ema.swap_in()
+                    if evw is not None:
+                        evw.swap_in()
                     try:
                         net.save(os.path.join(rd, "lora.safetensors"), dtype=torch.bfloat16)   # as the checkpoint takes it
                     finally:
-                        if ema is not None:
-                            ema.swap_out()
+                        if evw is not None:
+                            evw.swap_out()
                     cpu = lambda x: ({k: cpu(v) for k, v in x.items()} if isinstance(x, dict) else
                                      [cpu(v) for v in x] if isinstance(x, (list, tuple)) else
                                      x.detach().cpu() if torch.is_tensor(x) else x)
@@ -2530,7 +2544,7 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
                     # the asked CFG, not the checkpoint's own: _render_previews reads CFG 1 as "the recipe's"
                     speed=speed_desc.settings if turbo_ck else dataclasses.replace(ck, cfg=ck_cfg),
                     swapped=bool(swp), refs=ref_latents)
-            ckpt_previews.render(dit, net, ema, _ck_render)
+            ckpt_previews.render(dit, net, evw, _ck_render)
             write_mode({"model": os.path.basename(ckpt_previews.path), "steps": ck_steps, "cfg": ck_cfg,
                         "turbo": speed_desc.name if turbo_ck else "", "strength": strength_now if turbo_ck else 0},
                        epoch)
@@ -2550,15 +2564,15 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
             rd = os.path.join(output_dir, HELPER_ROUNDS, f"{epoch:06d}")
             try:
                 os.makedirs(rd, exist_ok=True)
-                if ema is not None:
-                    ema.swap_in()
+                if evw is not None:
+                    evw.swap_in()
                 try:
                     # exactly what trains; half the size (bf16) for a helper on a slow link (the lead measures it)
                     net.save(os.path.join(rd, "lora.safetensors"),
                              dtype=torch.bfloat16 if hp.get("dtype") == "bf16" else torch.float32)
                 finally:
-                    if ema is not None:
-                        ema.swap_out()
+                    if evw is not None:
+                        evw.swap_out()
                 # the encoded prompts too: the helper needs no text encoder, and conditions exactly as here
                 cpu = lambda x: ({k: cpu(v) for k, v in x.items()} if isinstance(x, dict) else
                                  [cpu(v) for v in x] if isinstance(x, (list, tuple)) else
@@ -2612,7 +2626,7 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
                 shutil.rmtree(rd, ignore_errors=True)
         local = _render_previews(driver, dit, net, vae, conds, sample_dir, epoch, output_name=output_name,
                          steps=steps_now, cfg=cfg_now, neg=neg, width=w, height=h,
-                         seed=sd, ema=ema,
+                         seed=sd, ema=evw,
                          speed=speed_now, lowmem=lowmem,
                          swapped=bool(swapped), refs=ref_latents, slider=slider,
                          strengths=sample_strengths if epoch > 0 else (),   # before training the LoRA is all zero
@@ -3095,8 +3109,9 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
     def _share_ok():
         # gradient_checkpointing off (or partly): a big card planned this run without it, and a helper trains with it - the halves
         # would differ, so no share (set a helper to share before the run starts and it keeps checkpointing)
+        # Schedule-Free: a helper's half loaded into the weights would leave its average behind
         return (not (slider or ftr is not None or dop_cond) and watch.watch is None and optimizer is not None
-                and gradient_checkpointing and not gc_off_blocks)
+                and gradient_checkpointing and not gc_off_blocks and not schedule_free(optimizer))
 
     def _worker_epochs():
         """--share_worker: each epoch the lead hands over (its job file: the start LoRA, the share, the LR), in turn;
@@ -3159,7 +3174,7 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
             if maps.keys:
                 maps.start(resume=bool(resume_state_dir))
                 if not resume_state_dir:
-                    maps.capture(0, driver, dit, net, device, swapped=bool(swapped), ema=ema)
+                    maps.capture(0, driver, dit, net, device, swapped=bool(swapped), ema=evw)
             else:
                 logger.info("[maps] training maps: no picture could be read from the cache - off for this run")
                 maps = None
@@ -3500,7 +3515,7 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
                 if own:
                     refresh_checkpoint_thumbnail(os.path.join(output_dir, f"{output_name}-{done:06d}.safetensors"), own)
         if maps is not None:           # epoch-end work: already left out of the bar's s/it (between)
-            maps.capture(done, driver, dit, net, device, swapped=bool(swapped), ema=ema)
+            maps.capture(done, driver, dit, net, device, swapped=bool(swapped), ema=evw)
         if (os.path.exists(pause_flag) and done < max_train_epochs
                 and not (share_now[0] is not None and done < share_now[0]["last"])):   # a share round ends first
             if state_saved:

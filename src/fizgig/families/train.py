@@ -1631,6 +1631,10 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
         else:
             # the figures are a rank-16 LoRA's: a bigger adapter (LoKR, fp32 Adam, EMA) is counted on top (#337)
             adapter_gb = quant.adapter_extra_gb(driver, run_plan) if not finetune else 0.0
+            if quant.thinning_extra_gb(bg_kept):        # Background kept on Windows: spare blocks it holds
+                adapter_gb += quant.thinning_extra_gb(bg_kept)
+                logger.info(f"[precision] Background kept on Windows: {quant.THINNING_WINDOWS_GB:g} GB more counted "
+                            "for the spare memory a changing token count holds")
             plain = quant.plan(desc, driver, precision, blocks_to_swap, megapixels=mp, pictures=bsz,
                                dit_path=dit_path)
             counted = quant.plan(desc, driver, precision, blocks_to_swap, megapixels=mp, pictures=bsz,

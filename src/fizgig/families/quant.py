@@ -14,6 +14,7 @@ import gc
 import math
 import os
 import logging
+import sys
 
 import torch
 
@@ -288,6 +289,23 @@ def adapter_ema(run: dict) -> bool:
         return float(run.get("ema_decay") or 0) > 0
     except (TypeError, ValueError):
         return bool(run.get("ema_decay"))
+
+
+# Background kept below all, on Windows: the picture's token count changes every step, and with no expandable
+# segments there (Linux has them) PyTorch keeps spare blocks of each size. Measured on a 5090 at 1 MP (4 Dec 2026):
+# Krea 2 held up to 1 GB more while the memory in use went down; Z-Image none. Counted so a card near its limit
+# swaps one more block instead of Windows spilling into system memory, which crawls.
+THINNING_WINDOWS_GB = 1.0
+
+
+def thinning_extra_gb(kept, platform=None) -> float:
+    """What the Auto plan adds for Background kept: THINNING_WINDOWS_GB when part of the background is left out
+    (0 < kept < 1) on Windows, else 0."""
+    try:
+        part = 0.0 < float(kept) < 1.0
+    except (TypeError, ValueError):
+        part = False
+    return THINNING_WINDOWS_GB if part and (platform or sys.platform) == "win32" else 0.0
 
 
 def adapter_extra_gb(driver, run: dict) -> float:

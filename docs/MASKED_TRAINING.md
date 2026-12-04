@@ -87,6 +87,7 @@ Each step takes longer: one extra pass through the model, without the LoRA. In o
 
 - Your subject, and a narrow ring around it, always go through. Of the rest, a fresh random share is drawn every step, so over a run the subject still sees the whole scene it sits in (its light and colour).
 - **Off** trains on the whole picture every step, as before. **Auto** uses the share measured fastest with the same look on your kind of GPU: a quarter for MOSS-Image on AMD Strix Halo, all of it everywhere else until it has been measured there.
+- On Windows the memory plan counts about 1 GB more with To half or To a quarter: the changing number of tokens makes PyTorch hold some spare memory there. A card near its limit swaps one more block rather than spilling into system memory.
 - It works one picture at a time (Batch size 1). A slider, an edit LoRA's steps and a picture without a mask train on the whole picture.
 - Models: MOSS-Image, Krea 2, Klein, Flux 3, Qwen Image, Z-Image (Turbo and Base), Anima (both), Fibo 2 and MiniMax H3 Image. Not SDXL (its model works on the whole picture at once) and not the video models yet.
 

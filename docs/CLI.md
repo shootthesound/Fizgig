@@ -870,6 +870,7 @@ Every picture family. A mask is a black-and-white picture beside its photo, `pho
 | `--masked_training` | turn it on |
 | `--mask_floor 0.1` | how much outside the mask counts: 0 = nothing, 1 = as much as inside (default 0.1) |
 | `--mask_prior W` | prior preservation outside the mask: keep the LoRA to the model's own prediction there, at weight W (0 = off; the GUI offers 0.5, 1 and 2). One extra forward a step |
+| `--background_kept S` | the share of the background sent through the model each step, re-drawn every step: `1` = all (the default), `0.5`, `0.25`; `auto` = the share measured for this GPU, else all. The subject and a ring around it always run. Batch size 1; not SDXL or the video models |
 
 The saved LoRA records `ss_masked_training`, `ss_mask_floor` and how many pictures had a mask. The GUI's Image Prep tab makes masks (a person finder, or SAM 3.1 from words) and edits them by hand. Guide: [Masked training](MASKED_TRAINING.md).
 

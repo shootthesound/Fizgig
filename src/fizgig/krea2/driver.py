@@ -48,6 +48,10 @@ class Krea2Driver(FamilyDriver):
                       stream_base_gb=3.2,      # measured 30 Sep: 2.7 GB worst window (12 GB card) + 0.5 slack
                       calib_mp=0.25, act_gb_per_mp=3.2)   # 0.25 -> 0.98 MP measured +2.2 GB (3.0 GB/MP)
 
+    def enable_native_gqa(self, dit, enabled: bool = True):
+        from fizgig.krea2 import attention as _attn
+        _attn.NATIVE_GQA = bool(enabled)
+
     def compile_targets(self, dit):
         return dit.blocks
 

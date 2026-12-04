@@ -1,5 +1,6 @@
 """Optimizer Args and the optimizer picked (#429): each optimizer keeps its own args on the Training tab, and Start names
 an argument the picked optimizer doesn't take instead of the run stopping as it starts."""
+import importlib.util
 import json
 import os
 import re
@@ -27,7 +28,9 @@ def test_every_optimizer_takes_its_own_defaults():
 def test_an_argument_it_doesnt_take_is_named():
     why = O.args_problem("prodigyplus", "d0=1e-5 momentum=0.95 nesterov=True")
     assert "momentum, nesterov are not settings of prodigyplus" in why and "use_orthograd" in why
-    assert "weight_decay2 is not a setting of adamw8bit" in O.args_problem("adamw8bit", "weight_decay2=0.1")
+    assert "weight_decay2 is not a setting of came" in O.args_problem("came", "weight_decay2=0.1")
+    if importlib.util.find_spec("bitsandbytes"):                            # not installed on the CPU checks runner
+        assert "weight_decay2 is not a setting of adamw8bit" in O.args_problem("adamw8bit", "weight_decay2=0.1")
     assert "name=value" in O.args_problem("adamw", "weight_decay")
 
 

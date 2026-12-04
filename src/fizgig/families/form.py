@@ -248,6 +248,25 @@ def slider_sources(desc):
 
 
 CONCEPT_COUNTS = ("2 subjects", "3 subjects", "4 subjects")
+# What belongs to one training's dataset, back to its defaults for every model when a different training folder is
+# picked on Start: the Subjects card (one subject, an ordinary LoRA) and the regularisation sets. A new training
+# doesn't start with the last run's other subjects, Isolation and regularisation folder (Peter, 4 Dec 2026: a run
+# trained two old subject folders and a regularisation set nobody could see on the closed cards). Subject 1's
+# trigger word and class stay: they describe the training folder. web/static/app.js holds the same list.
+FOLDER_KEYS = ("FAMILY_SUBJECTS", "FAMILY_MULTICONCEPT", "FAMILY_CONCEPT_COUNT", "FAMILY_CONCEPT_DIR",
+                "FAMILY_CONCEPT_DIR3", "FAMILY_CONCEPT_DIR4", "FAMILY_CONCEPT_BALANCE", "FAMILY_SUBJECT_KIND2",
+                "FAMILY_SUBJECT_KIND3", "FAMILY_SUBJECT_KIND4", "FAMILY_DOP_TRIGGER2", "FAMILY_DOP_CLASS2",
+                "FAMILY_DOP_TRIGGER3", "FAMILY_DOP_CLASS3", "FAMILY_DOP_TRIGGER4", "FAMILY_DOP_CLASS4",
+                "FAMILY_PEOPLE_MODE", "FAMILY_DOP", "FAMILY_MULTI_PERSON", "FAMILY_MP_MANUAL",
+                "FAMILY_MP_FACECROPS_FIRST", "FAMILY_REG_ON", "FAMILY_REG_DIR", "FAMILY_REG_CAPTION",
+                "FAMILY_REG_MULT", "FAMILY_REG_USE", "FAMILY_FT_REG_DIR", "FAMILY_FT_REG_MULT")
+
+
+def fresh_training(saved):
+    """Every model's saved settings ({family: values}) with FOLDER_KEYS left out, so each comes back at its
+    defaults. A new dict; anything that isn't a model's settings is passed through."""
+    return {fam: ({k: v for k, v in vals.items() if k not in FOLDER_KEYS} if isinstance(vals, dict) else vals)
+            for fam, vals in (saved or {}).items()}
 SUBJECT_COUNTS = ("1 subject",) + CONCEPT_COUNTS
 # the Subjects card's "Your subject and other people": off / DOP / Fizgig LoRA Isolation (DOP + multi-person, the measured recipe)
 PEOPLE_MODES = ("Off - a normal LoRA", "Leave the rest of the model alone",

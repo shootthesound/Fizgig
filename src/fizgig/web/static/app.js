@@ -6573,6 +6573,26 @@ function prepTest() {
 }
 
 // ---- the Look Filter ----
+// A different training folder picked on Start: its subjects (one subject, an ordinary LoRA) and regularisation
+// sets start over for every model, instead of the last run's carrying into a new training (Peter, 4 Dec 2026). The
+// same list as families/form.py's FOLDER_KEYS; the server clears every model's saved copy too.
+const FOLDER_KEYS = ["FAMILY_SUBJECTS", "FAMILY_MULTICONCEPT", "FAMILY_CONCEPT_COUNT", "FAMILY_CONCEPT_DIR",
+  "FAMILY_CONCEPT_DIR3", "FAMILY_CONCEPT_DIR4", "FAMILY_CONCEPT_BALANCE", "FAMILY_SUBJECT_KIND2",
+  "FAMILY_SUBJECT_KIND3", "FAMILY_SUBJECT_KIND4", "FAMILY_DOP_TRIGGER2", "FAMILY_DOP_CLASS2",
+  "FAMILY_DOP_TRIGGER3", "FAMILY_DOP_CLASS3", "FAMILY_DOP_TRIGGER4", "FAMILY_DOP_CLASS4",
+  "FAMILY_PEOPLE_MODE", "FAMILY_DOP", "FAMILY_MULTI_PERSON", "FAMILY_MP_MANUAL",
+  "FAMILY_MP_FACECROPS_FIRST", "FAMILY_REG_ON", "FAMILY_REG_DIR", "FAMILY_REG_CAPTION",
+  "FAMILY_REG_MULT", "FAMILY_REG_USE", "FAMILY_FT_REG_DIR", "FAMILY_FT_REG_MULT"];
+function trainingFresh() {
+  if (ctxKind() !== "draft") return;                // another job on show: your own setup is left as it was
+  for (const vals of Object.values(S.all || {})) if (vals) for (const k of FOLDER_KEYS) delete vals[k];
+  const d = S.fam ? defaults() : {};
+  for (const k of FOLDER_KEYS) { if (k in d) S.values[k] = d[k]; else delete S.values[k]; }
+  S.all[S.family] = S.values;
+  api("/api/state", {fresh_training: true, family: S.family, image_folder: S.imageFolder,
+    model_values: {family: S.family, values: S.values}}).catch(() => {});
+}
+
 function lookForget() {
   // a new training folder starts with no baselines or marks (#218); its own last scan, if any, comes back with the poll
   Object.assign(S.prep, {bases: [], marked: new Set(), page: 0, picking: false});
@@ -13370,7 +13390,9 @@ function wire() {
   const folder = $("imageFolder");
   const setFolder = () => {
     const was = S.imageFolder;
-    S.imageFolder = folder.value.trim(); loadTrigger(); refreshStateSoon(); saveStateSoon();
+    S.imageFolder = folder.value.trim();
+    if (S.imageFolder !== was) trainingFresh();       // before the save: it carries the reset model's values
+    loadTrigger(); refreshStateSoon(); saveStateSoon();
     if (S.imageFolder !== was) { lookForget(); folderNameFollow(was); }
   };
   folder.addEventListener("change", setFolder);

@@ -5185,6 +5185,13 @@ class Handler(BaseHTTPRequestHandler):
                         _lan_announce(_LAN_PORT[0])
                 return self.json({"ok": True})
             if path == "/api/state":
+                if b.get("fresh_training"):               # a different training folder: its subjects and
+                    from fizgig.families.form import fresh_training   # regularisation start over, every model
+                    with _lock:
+                        st = load_state()
+                        if isinstance(st.get("values"), dict):
+                            st["values"] = fresh_training(st["values"])
+                            _write_json(STATE_FILE, st)
                 one = b.get("model_values")
                 if isinstance(one, dict) and one.get("family") and isinstance(one.get("values"), dict):
                     with _lock:                         # one model's settings, merged into the saved ones

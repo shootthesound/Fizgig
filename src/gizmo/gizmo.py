@@ -4929,7 +4929,7 @@ class Gizmo:
             self._audio_refresh_queue_box()
 
     def _audio_clear_queue(self):
-        self.audio_queue = [j for j in self.audio_queue if j["done"]]
+        self.audio_queue = []                   # the whole list, as the video queue's (#439); written files stay
         self._audio_refresh_queue_box()
 
     def audio_export_queue(self):
@@ -5359,9 +5359,10 @@ class Gizmo:
         self._refresh_planned_name()
 
     def clear_queue(self):
+        """Empty the list: clips not exported yet and the rows of ones already written (their files stay) (#439)."""
         if self._busy:
             return
-        self.queue = [j for j in self.queue if j["done"]]
+        self.queue = []
         self._refresh_queue_box()
         self._refresh_planned_name()
 

@@ -363,7 +363,7 @@ MOSS_IMAGE = FamilyDescription(
         # runs, PR #195), so the floor is the 1e-4 that suits it (Peter's runs) and the run starts at ~1.4e-4
         # Fast first, so a first visit applies it (Peter, 27 Oct 2026)
         ("✨ MOSS-Image Fast (rank 16, 0.25 MP)", _preset(16, adaptive=("1e-4", "2e-4"), epochs=70, mp="0.25")),
-        ("✨ MOSS-Image Standard (rank 32, 1e-4)", _preset(32, adaptive=("1e-4", "2e-4"), epochs=70, face=True)),
+        ("✨ MOSS-Image Standard (rank 32, 1e-4 to 2e-4)", _preset(32, adaptive=("1e-4", "2e-4"), epochs=70, face=True)),
         # Style on CAME (#416, Peter 28 Nov 2026): on an 8-picture papercut set Muon at 5e-5 learned no style in 50
         # epochs; CAME at 5e-5 had it by epoch 20, and still beat Muon at 5.5e-4, which moved the model as far
         ("✨ MOSS-Image Style (rank 16, 5e-5)", {**_preset(16, lr=5e-5, epochs=50), "FAMILY_EMA": "Off",

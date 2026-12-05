@@ -1,7 +1,9 @@
 """A 4-bit base that streams blocks (MiniMax H3 Image's NF4 ring: train_memory has a GB-per-block figure for it) gets
 the blocks it needs from Auto, instead of a plan past the card's memory with none (#354: a 12 GB card planned NF4
 with no swap, 12.8 GB, and trained at 40 s/step on Windows; 16 blocks swapped trained at 4.1). Every other family's
-4-bit base still never swaps, and out-of-memory recovery raises block swap only where the base streams."""
+4-bit base still never swaps, and out-of-memory recovery raises block swap only where the base streams. The refusal
+is at the load and not only the plan, because a hand-picked precision with a hand-picked swap number — which is
+what a user who distrusts Auto gets — never reaches the planner at all."""
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -73,6 +75,47 @@ def test_other_families_4bit_never_swaps():
             if p == "nf4":
                 assert n == 0, (desc.key, free, why)
             assert quant.plan(desc, drv, "nf4", -1, free_gb=free, megapixels=1.0)[1] == 0, desc.key
+
+
+def test_load_base_refuses_a_manual_4bit_swap(monkeypatch):
+    """A hand-picked precision with a hand-picked swap number skips the planner (train.py:1604 runs Auto only when
+    the precision is auto or the swap is negative), so `quant.load_base` has to refuse the combination itself.
+    The shared mover pairs a block by its `.weight`, and a 4-bit base's packed bytes are not one: with the refusal
+    removed, a hand-picked 4-bit + swap built a classic mover, copied the empty weight shells, left every packed
+    weight on the host, and died at step 0 on "mat2 is on cpu" — while returning the swap as if it were live.
+    A family whose own figures do stream (a measured GB per swapped block) keeps exactly what it asked for."""
+    import torch.nn as nn
+
+    class FakeDriver:
+        send_only_block_swap = False
+        loads_quantized = False
+
+        def __init__(self, streams):
+            self.description = SimpleNamespace(streams_blocks=streams)
+            self.swapped = None
+
+        def load_planned(self, path, device, precision, swap):
+            return None
+
+        def load_dit(self, path, device):
+            return nn.Linear(8, 8)
+
+        def max_blocks_to_swap(self, dit=None):
+            return 2
+
+        def quant_target_names(self, dit):
+            return []
+
+        def enable_block_swap(self, dit, num_blocks, device, supports_backward=True):
+            self.swapped = num_blocks
+
+    monkeypatch.setattr(quant, "quantize", lambda *a, **k: 0)     # the refusal is under test, not the quantiser
+    drv = FakeDriver(lambda p: p != "nf4")                        # every family but MiniMax H3 Image
+    _, swapped = quant.load_base(drv, "f.safetensors", "cpu", "nf4", 2)
+    assert swapped == 0 and drv.swapped is None, (swapped, drv.swapped)
+    drv = FakeDriver(lambda p: True)                              # H3 Image: a measured figure backs the swap
+    _, swapped = quant.load_base(drv, "f.safetensors", "cpu", "nf4", 2)
+    assert swapped == 2 and drv.swapped == 2, (swapped, drv.swapped)
 
 
 def test_out_of_memory_recovery_swaps_a_streaming_4bit_base():

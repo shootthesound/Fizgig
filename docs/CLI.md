@@ -44,6 +44,7 @@ Every script supports `--help` for the full argument list. This document covers 
 - [SDXL training](#sdxl-training)
 - [Anima training](#anima-training)
 - [ACE-Step training (songs)](#ace-step-training-songs)
+- [SenseNova U1.6 training](#sensenova-u16-training)
 - [Masked training](#masked-training)
 - [Start at a smaller size](#start-at-a-smaller-size)
 - [Batch size](#batch-size)
@@ -188,13 +189,27 @@ Headless, there is no Preferences tab: **model locations are passed as flags on 
 | VAE `ace_1.5_vae.safetensors` | vae/ | `--vae` (cache step: `--model`) |
 | Text encoder `qwen_0.6b_ace15.safetensors` | text_encoders/ | `--text_encoder` (cache step: `--model`) |
 
+**SenseNova U1.6** (`--family sensenova_u16`, from [Comfy-Org/SenseNova-U1](https://huggingface.co/Comfy-Org/SenseNova-U1)):
+
+| File | Download | Used for |
+|---|---|---|
+| Checkpoint `sensenova_u1.6_8b_mot_int8_convrot.safetensors` (17.6 GB) | checkpoints/ | training (`--dit`) — the only build this family's loader takes |
+| Autoencoder | — none: the model is pixel-space | the latent cache writes pixel tensors, not VAE latents |
+| Text encoder | — inside the checkpoint | there is no separate `--text_encoder` file |
+
+One file carries the model: the understanding copy, the generation copy and the tokenizer are all inside the
+checkpoint, so both cache stages pass it as `--model` and no command here takes a `--vae`. The tokenizer's
+small files (`added_tokens.json`, `merges.txt`, `special_tokens_map.json`, the vocab) come from the vendor
+repo [sensenova/SenseNova-U1.6-8B-MoT](https://huggingface.co/sensenova/SenseNova-U1.6-8B-MoT), which the
+fetcher caches so a run works with the Hub switched off.
+
 The quickest way to get every file is the fetcher the Preferences download button runs — `python -m fizgig.scripts.fetch_models --family qwen_image21 --include-optional` (from the repo root with `src` on `PYTHONPATH`). It also caches the tokenizer files so training works offline.
 
 ---
 
 ## What's family-specific at a glance
 
-Every family trains through the same two scripts — `src/fizgig/families/cache.py` and `src/fizgig/families/train.py`, selected with `--family` (`klein`, `flux3`, `fibo2`, `moss_image`, `ideogram46`, `krea2`, `minimax`, `minimax_image`, `qwen_image21`, `zimage`, `zimage_base`, `sdxl`, `anima`, `acestep15xl`) — and shares the dataset format, pause/resume, Context LoRA, LoKR, sliders, fine-tuning and the memory planner. What differs:
+Every family trains through the same two scripts — `src/fizgig/families/cache.py` and `src/fizgig/families/train.py`, selected with `--family` (`klein`, `flux3`, `fibo2`, `moss_image`, `ideogram46`, `krea2`, `minimax`, `minimax_image`, `qwen_image21`, `zimage`, `zimage_base`, `sdxl`, `anima`, `acestep15xl`, `sensenova_u16`) — and shares the dataset format, pause/resume, Context LoRA, LoKR, sliders, fine-tuning and the memory planner. What differs:
 
 | Feature | Klein 9B | Flux 3 Image Klein | MiniMax H3 | Krea 2 | Qwen Image 2.1 |
 |---|---|---|---|---|---|
@@ -579,7 +594,7 @@ The non-obvious flags (`--help` lists them all):
 **Core**
 
 - `--precision auto|int8|nf4|bf16` — the frozen base. `auto` reads free VRAM at launch and your training resolution and picks INT8 where it fits, else NF4, and logs the choice as an `Auto plan` line; bf16 is a manual choice. INT8 is the fastest and ~7× more accurate than NF4 in forward error; NF4 (~5.6 GB base) fits 10-12 GB cards. The CLI default is `bf16`, so pass `auto` to get the GUI's behaviour.
-- `--blocks_to_swap N` — blocks streamed between CPU and GPU; `-1` plans the fewest that fit. **Swapping is the slow path** (4.4× the time, 4× the CPU): Auto quantises first and only swaps when even NF4 will not fit. NF4 cannot swap.
+- `--blocks_to_swap N` — blocks streamed between CPU and GPU; `-1` plans the fewest that fit. **Swapping is the slow path** (4.4× the time, 4× the CPU): Auto quantises first and only swaps when even NF4 will not fit. A 4-bit base streams only where the family has a measured per-block figure for it.
 - **Krea 2's text cache** is stored compact: only a caption's real tokens, padded back at load (old full-length caches load as they are). `FIZGIG_COMPACT_TEXT=0` writes full-length files.
 - **A saved LoRA's metadata** carries the kohya `ss_*` training keys (`ss_seed`, `ss_batch_size_per_device`, `ss_num_epochs`, `ss_steps`, `ss_lr_scheduler`, `ss_resolution`, `ss_bucket_info`, `ss_sd_model_name`, `ss_dataset_dirs` with anonymous dataset keys…) and one `fizgig_training_config` JSON: the family, rank and alpha, optimizer, learning rate and Adaptive LR range, timesteps, precision, block swap and the training features on. Names only - no paths, captions or tags; a key Fizgig already writes is never replaced.
 - `--send_only_swap` — LoRA runs with block swap: each swapped block is only copied to the card, never back, through a 2-slot GPU ring taken out of the resident blocks (same VRAM, same results). The GUI's **Faster block swap (send-only)** tick in Preferences → Speed-ups for your graphics card. It stands down, with a log line, for fine-tunes, NF4, runs without gradient checkpointing and fewer than 4 blocks swapped. `FIZGIG_PIN_SWAP=1` keeps the swapped blocks in pinned RAM (only with their size plus 4 GB free; the GUI's **Keep swapped blocks in pinned RAM** tick).
@@ -740,7 +755,7 @@ The other two presets change only a few flags. **Standard** is `--network_dim 16
 **Memory and precision**
 
 - `--precision auto|bf16|int8|nf4` — the base precision. `auto` reads free VRAM at launch and your training resolution, picks the most precise base that fits without block swap (bf16, then INT8, then NF4), and logs the choice as an `Auto plan` line. The CLI default is `bf16`, so pass `auto` to get the GUI's behaviour.
-- `--blocks_to_swap N` — blocks streamed between CPU and GPU; `-1` plans the fewest that fit. Auto quantises before it swaps, because swapping costs far more speed. NF4 cannot swap.
+- `--blocks_to_swap N` — blocks streamed between CPU and GPU; `-1` plans the fewest that fit. Auto quantises before it swaps, because swapping costs far more speed. A 4-bit base streams only where the family has a measured per-block figure for it.
 
 **The recipe**
 
@@ -885,6 +900,45 @@ python src/fizgig/families/train.py \
 ```
 
 To train on the SFT model, pass its DiT as `--dit` with `--family_option base=sft`; its previews take 30 guided steps. Masked training, caption dropout and Start at a smaller size don't apply to songs.
+
+---
+
+## SenseNova U1.6 training
+
+`--family sensenova_u16` trains a LoRA over the generation expert of the 8B MoT checkpoint. It is the one
+family here with no VAE and no separate text encoder: its "latents" are pixel images on a merged 32-patch
+token grid, and the understanding copy that conditions every step lives inside the same file. Both cache
+stages therefore take the checkpoint as `--model`, and the trainer takes it as `--dit`. The GUI's preset is
+rank 32 / alpha 32 on Muon at a flat 1e-4 for 30 epochs, every one saved.
+
+```bash
+python src/fizgig/families/cache.py --family sensenova_u16 --stage latents --dataset_config my_dataset.toml --model /models/sensenova_u1.6_8b_mot_int8_convrot.safetensors
+python src/fizgig/families/cache.py --family sensenova_u16 --stage text    --dataset_config my_dataset.toml --model /models/sensenova_u1.6_8b_mot_int8_convrot.safetensors
+
+python src/fizgig/families/train.py \
+  --family sensenova_u16 \
+  --dataset_config my_dataset.toml \
+  --dit /models/sensenova_u1.6_8b_mot_int8_convrot.safetensors \
+  --output_dir ./output_loras/my_subject \
+  --output_name my_subject \
+  --network_dim 32 --network_alpha 32 \
+  --optimizer_type muon --learning_rate 1e-4 \
+  --max_train_epochs 30 --save_every_n_epochs 1 --seed 42 \
+  --save_state --save_state_on_train_end --keep_last_n_states 2 \
+  --precision int8 \
+  --sample_prompts sample_prompts.txt --sample_every_n_epochs 1 \
+  --sample_width 1024 --sample_height 1024 --sample_seed 1234
+```
+
+`--precision int8` is the build the released checkpoint ships, and the family offers `nf4` beside it
+(`precisions`, sensenova_u16.py:292), so `auto` has a ladder and walks it: on a simulated 12 GiB card the
+plan is `nf4, block swap 0`, measuring 10,699 MiB, and from 16 GiB up it takes `int8, block swap 0`. With
+previews on — the way a normal run goes — a step peaks at 12.0 GiB at 0.25 MP and 12.7 GiB at 1.0 MP on the
+int8 form, and 10.3 GiB at 1.0 MP on the NF4 one (whole-card readings on an RTX PRO 6000 Blackwell). 12 GB
+is the floor and it is measured: the caption-cache stage that sets it needs 11,259 MiB, which a 12 GiB card
+covers; see [VRAM guidance](#vram-guidance-block-swap).
+torch.compile is off for this family (never measured), and so are sliders, edit LoRAs, masked training and
+fine-tuning; each has its reason in [the guide](SENSENOVA_U16.md).
 
 ---
 

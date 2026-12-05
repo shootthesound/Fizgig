@@ -228,6 +228,36 @@ with a header saying so:
   (`comfy/text_encoders/sam3_clip.py`) and the detect and refine steps
   (`comfy_extras/nodes_sam3.py`).
 
+Fizgig's SenseNova U1.6 support includes code derived from ComfyUI's SenseNova U1.6
+implementation at commit 84cae5763. These files are **GPL-3.0**; they are not relicensed under
+Apache-2.0, and each carries a header saying so:
+
+- `src/fizgig/sensenova/model.py` — the generation-side DiT (42 blocks, width 4096), ported from
+  `comfy/ldm/sensenova/model.py` (`SenseNovaU15`, the `_mot_gen` expert half). ComfyUI's MoT /
+  `_mot_und` paths, `share_modulation`, the `CombinedLinear` fusions and `_text_gen_branch` are not
+  carried over; `comfy.utils.resize_to_batch_size` is ported in as `_resize_to_batch_size`.
+- `src/fizgig/sensenova/text_model.py` — the understanding branch, ported from
+  `comfy/ldm/sensenova/model.py` (`SenseNovaTextModel`, its `LanguageModel` / `LanguageBackbone` /
+  `DecoderLayer` / `Attention` and the prefix path they build), with the mask rule from
+  `comfy/ldm/sensenova/conditioning.py` (`block_causal_mask`).
+- `src/fizgig/sensenova/sampling.py` — the sigma schedule and the noise-scale and timestep
+  arithmetic, ported from `comfy/ldm/sensenova/sampling.py` (`time_snr_shift`,
+  `inverse_time_snr_shift`, `upstream_timesteps`, `upstream_sigmas`, `resolution_noise_scale`, the
+  sigma-to-timestep pair its sampling class uses, and `noise_scaling`) and the velocity rule at
+  `comfy/ldm/sensenova/model.py:774-775`.
+- `src/fizgig/sensenova/prompts.py` — `SYSTEM_MESSAGE` copied byte-exact and the two prompt forms,
+  transcribed from `comfy/text_encoders/sensenova.py` (`SYSTEM_MESSAGE`, `_generation_prompt_parts`,
+  `build_generation_prompt`, `build_unconditional_prompt`, and the tokenisation rules of
+  `SenseNovaTokenizer.tokenize_with_weights`), with the tokenizer default from
+  `comfy/sd1_clip.py:545`.
+- `src/fizgig/sensenova/branches.py` — the branch predicate, verbatim from
+  `comfy/checkpoint_convert.py:4-17`, including the negative substring test. The three name maps
+  beside it are Fizgig's own.
+
+`src/fizgig/sensenova/loader.py` and `src/fizgig/sensenova/driver.py` are **not** derived: the
+first reads the published INT8 file format through Fizgig's own reader, the second cites ComfyUI
+for the shape of its answer. Both are Apache-2.0.
+
 These files are free software: you may redistribute and/or modify them under
 the terms of the GNU General Public License v3.0. A copy of the GPL-3.0 text is
 in `LICENSES/GPL-3.0.txt` in this repository (also at

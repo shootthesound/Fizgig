@@ -27,7 +27,7 @@ is not an nn.Linear (the LoRA scan would skip it), keeps scale/zero in a plain d
 `Module.to()` never sees, and overrides `.to()`/`.cpu()` as no-ops — so the preview park,
 `restore_parked_dit`, and the loader's block parking would all silently leave tensors behind.
 Holding the packed codes and the two group vectors as ordinary buffers makes every existing
-move path work unchanged, and the ring streamer (h3_hqq_h2d_offload.py) rebinds three named
+move path work unchanged, and the ring streamer (modules/offloading.py, HQQRingOffloader) rebinds three named
 buffers per module. The quantization itself IS hqq's (`Quantizer.quantize` — the proximal
 optimizer is the whole win) and the dequant is hqq's too, so what trains here is exactly what
 rintic-13 measured.

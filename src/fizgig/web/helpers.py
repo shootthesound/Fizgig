@@ -336,8 +336,15 @@ def status(jid):
     return {"state": "gone"}
 
 
+def preview_file(name):
+    """A picture, clip or sound a helper's round made: a plain file name, never a path. Named after the LoRA, so it
+    may hold what a LoRA name may (spaces, brackets, #436)."""
+    name = str(name or "")
+    return bool(_SAFE_FILE.match(name)) and name.endswith((".png", ".mp4", ".wav"))
+
+
 def file_path(jid, name):
-    if not (_SAFE.match(jid or "") and _SAFE.match(name or "")):
+    if not (_SAFE.match(jid or "") and preview_file(name)):
         raise ValueError("Bad name.")
     return _dir("out", jid, name)
 
@@ -1194,7 +1201,7 @@ def _send_round(h, lv, rd, out_dir, run):
     os.makedirs(sample_dir, exist_ok=True)
     got = []
     for name in st.get("files") or []:
-        if not _SAFE.match(str(name)) or not name.endswith((".png", ".mp4", ".wav")):
+        if not preview_file(name):
             continue                         # a plain preview file name (a clip's still, clip, sound), never a path
         data = c.call(f"/api/helper/file?job={jid}&name={urllib.parse.quote(name)}", timeout=120)
         tmp = os.path.join(sample_dir, name + ".part")
@@ -1308,7 +1315,7 @@ def lora_file(name, offset=0, n=PIECE, which="lora"):
 def deliver(name, picture, data):
     """A picture the helper made for a round, into the run's samples folder."""
     out_dir, rd = _round_dir(name)
-    if not _SAFE.match(picture or "") or not picture.endswith(".png"):
+    if not preview_file(picture) or not picture.endswith(".png"):
         raise ValueError("Bad picture name.")
     compare = (_read(os.path.join(rd, "round.json"), {}) or {}).get("compare")
     sd = os.path.join(rd, "theirs") if compare else os.path.join(out_dir, "sample")

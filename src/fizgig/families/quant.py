@@ -64,11 +64,6 @@ def _int8_kind(driver, precision):
 def _quantize_one(m, driver, precision, compute_device, store_device=None):
     """One block-map Linear to `precision` ("int8" or "nf4"), in place - the step quantize() takes for each."""
     from fizgig.modules.nf4 import _dequantize_source_weight
-    if getattr(m, "_is_convrot", False):
-        raise ValueError(
-            f"{type(m).__name__} holds ConvRot codes in the file's rotated basis; re-quantising "
-            f"them with a fresh per-row absmax would put unrotated codes under a rotating kernel. "
-            f"Keep the module as stored instead")
     if precision == "int8":
         from fizgig.modules.int8_train import int8_train_forward
         w = _dequantize_source_weight(m).to(compute_device)

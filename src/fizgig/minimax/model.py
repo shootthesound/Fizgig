@@ -709,15 +709,15 @@ class MiniMaxH3DiT(nn.Module):
         in system RAM and one PCIe round-trip per pass.
 
         h2d_only=True streams the frozen tensors host→device through a ring buffer on a
-        copy stream instead — no writeback, the prefetch overlaps compute. The ring class
-        is picked by MODULE TYPE in the swapped tail: ConvRot int8 → H3Int8H2DOffloader
-        (#73 @rintic-13); bnb Linear4bit (NF4) → H3NF4H2DOffloader (@mabseyuk) — type,
-        not residency, so a bare re-entry after a full CPU park can't mis-dispatch. Ring
-        construction failure falls back to classic parking with a warning rather than
-        killing the run. h2d_only=None KEEPS the previously requested mode: the
-        preview-decode path parks the whole DiT and re-calls this bare, and it must come back
-        in the mode it left, with the stale offloader rebuilt (a whole-model .to() replaces
-        every tensor storage this machinery caches)."""
+        copy stream instead — no writeback, the prefetch overlaps compute. The shared
+        layer picks the ring by MODULE TYPE in the swapped tail
+        (modules/offloading.create_ring_offloader) — type, not residency, so a bare
+        re-entry after a full CPU park can't mis-dispatch. Ring construction failure
+        falls back to classic parking with a warning rather than killing the run.
+        h2d_only=None KEEPS the previously requested mode: the preview-decode path
+        parks the whole DiT and re-calls this bare, and it must come back in the mode
+        it left, with the stale offloader rebuilt (a whole-model .to() replaces every
+        tensor storage this machinery caches)."""
         if h2d_only is None:
             h2d_only = getattr(self, "_h2d_requested", False)
         self._h2d_requested = bool(h2d_only)
@@ -745,37 +745,10 @@ class MiniMaxH3DiT(nn.Module):
             # Dispatch by module TYPE in the swapped tail, not residency: after a full
             # park every tensor is CPU-resident, and the bare re-entry from
             # restore_parked_dit must still find the same ring class it left.
-            _tail_types = {m.__class__.__name__
-                           for i in range(self._swap_from, len(self.blocks))
-                           for m in self.blocks[i].modules()}
             try:
-                if "ConvRotInt8Linear" in _tail_types:
-                    from .h3_h2d_offload import H3Int8H2DOffloader
-                    _cls = H3Int8H2DOffloader
-                    dev = next((m.qdata.device for b in self.blocks for m in b.modules()
-                                if m.__class__.__name__ == "ConvRotInt8Linear"
-                                and m.qdata.is_cuda), None) or torch.device("cuda")
-                elif "Linear4bit" in _tail_types:
-                    from .h3_nf4_h2d_offload import H3NF4H2DOffloader
-                    _cls = H3NF4H2DOffloader
-                    # Derive the device from the resident head rather than assuming
-                    # device 0 (the int8 branch derives from live qdata for the same
-                    # reason) — a non-default CUDA index would otherwise put the ring
-                    # slots and copy stream on the wrong card.
-                    dev = next((p.device for p in self.blocks[0].parameters()
-                                if p.is_cuda), None) or torch.device("cuda")
-                elif "HQQ4bitLinear" in _tail_types:
-                    from .h3_hqq_h2d_offload import H3HQQH2DOffloader
-                    _cls = H3HQQH2DOffloader
-                    dev = next((m.W_q.device for b in self.blocks for m in b.modules()
-                                if m.__class__.__name__ == "HQQ4bitLinear"
-                                and m.W_q.is_cuda), None) or torch.device("cuda")
-                else:
-                    raise RuntimeError(
-                        f"no ring-streamable modules in the swapped tail "
-                        f"(saw {sorted(_tail_types)[:6]}...)")
-                self._h2d_offloader = _cls(self.blocks, self._swap_from,
-                                           device=dev, ring_size=ring_size)
+                from fizgig.modules.offloading import create_ring_offloader
+                self._h2d_offloader = create_ring_offloader(self.blocks, self._swap_from,
+                                                            ring_size=ring_size)
                 self._h2d_offloader.move_static_weights_to_gpu()
                 self._h2d_offloader.prepare()
                 for blk in self.blocks:

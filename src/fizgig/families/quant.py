@@ -8,7 +8,8 @@ resident.
 
     bf16  the model as shipped
     int8  8-bit weights + int8 matmuls (forward int8, backward bf16) - about half the bf16 size, fastest
-    nf4   4-bit weights dequantised per matmul - about a quarter, slowest, cannot block-swap
+    nf4   4-bit weights dequantised per matmul - about a quarter, slowest; the bytes park until their block runs
+          where the family's own figures say the base streams
 """
 import gc
 import math
@@ -30,9 +31,10 @@ def _targets(dit, driver):
 
 @torch.no_grad()
 def quantize(dit, driver, precision, compute_device, store_device=None):
-    """Quantise the block map's Linears in place. Returns the number quantised (0 for bf16). INT8 weights are
-    quantised on `compute_device` and kept on `store_device` when given (the CPU, for a block-swapped base: the swap
-    streams them in, where a fully resident INT8 base would have to fit before swapping could start)."""
+    """Quantise the block map's Linears in place. Returns the number quantised (0 for bf16). Weights are quantised
+    on `compute_device` and kept on `store_device` when given (the CPU, for a block-swapped base: the swap streams
+    them in — a 4-bit base's packed bytes and quant state with them — where a fully resident base would have to fit
+    before swapping could start)."""
     if precision == "bf16":
         return 0
     if precision not in PRECISIONS:
@@ -81,10 +83,15 @@ def _quantize_one(m, driver, precision, compute_device, store_device=None):
         del w
     else:
         from bitsandbytes.functional import quantize_nf4
-        from fizgig.modules.nf4 import nf4_linear_forward_patch
+        from fizgig.modules.nf4 import nf4_linear_forward_patch, move_nf4_to_device
         packed, state = quantize_nf4(_dequantize_source_weight(m).to(compute_device).contiguous())
         m._nf4_packed, m._nf4_state, m._is_nf4 = packed, state, True
-        m.weight.data = torch.empty(0, device=compute_device, dtype=torch.bfloat16)
+        if store_device is not None:
+            # the packed weight and its quant state park on the host until their block runs, as an INT8 weight's
+            # do — the family's block move brings them back with this same mover (nn.Module.to() cannot see them),
+            # and that is what lets a 4-bit base stream.
+            move_nf4_to_device(m, store_device)
+        m.weight.data = torch.empty(0, device=store_device or compute_device, dtype=torch.bfloat16)
         m.weight.requires_grad_(False)
         m.forward = nf4_linear_forward_patch.__get__(m, type(m))
 
@@ -156,16 +163,23 @@ def move(dit, device):
 
 
 def load_base(driver, path, device, precision="bf16", blocks_to_swap=0, supports_backward=True, send_only=False):
-    """The family's DiT at `precision`, optionally block-swapped. NF4 cannot swap (its weights are not .weight), so
-    swap is dropped for it; a family whose driver has no block swap ignores the request. Returns (dit, swapped)."""
+    """The family's DiT at `precision`, optionally block-swapped. A 4-bit base streams only where the family's own
+    figures say it does (`description.streams_blocks`), because the shared mover pairs a block by its `.weight` and
+    a 4-bit base's packed bytes are not one; a family whose driver has no block swap ignores the request.
+    Returns (dit, swapped)."""
     swap = int(blocks_to_swap or 0)
     own = driver.load_planned(path, device, precision, swap)
     if own is not None:                               # the driver loads its own tiers (H3: ConvRot int8 / NF4 / HQQ rings)
         return own
-    if swap and precision == "nf4":
-        logger.info("[block swap] off: NF4 weights cannot stream (the 4-bit base is small enough not to need it)")
-        swap = 0
     if swap:
+        # A hand-picked precision with a hand-picked swap number never reaches the planner (train.py:1604), so the
+        # refusal lives here: the mover pairs a block by its .weight, which a 4-bit base's packed bytes are not.
+        # The description opts a family in only on a measured GB saved per swapped block (streams_blocks, #354).
+        streams = getattr(getattr(driver, "description", None), "streams_blocks", None) or (lambda p: p != "nf4")
+        if not streams(precision):
+            logger.info(f"[block swap] off: {precision} weights cannot stream (the base is small enough not to need it)")
+            swap = 0
+    if swap:                                          # still wanted: clamp it to what the family can swap
         cap = driver.max_blocks_to_swap()
         if cap <= 0:
             logger.info("[block swap] this family has no block swap; loading without it")

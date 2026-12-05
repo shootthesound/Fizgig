@@ -266,7 +266,7 @@ class H3FTBackend:
         ring-aware park/restore defrag) at every rotation - see minimax/trainer.py for the field history."""
         if not self.stream:
             return
-        from fizgig.minimax.h3_nf4_h2d_offload import H3NF4H2DOffloader, bind_block_packed_to
+        from fizgig.modules.offloading import NF4RingOffloader, bind_block_packed_to
         from fizgig.minimax.common import format_block_spec, park_dit_to_cpu
         dit, device = self.dit, self.device
         old = self._ring
@@ -285,7 +285,7 @@ class H3FTBackend:
                     child.to(device)
         resident = self.resident_blocks(spec)
         streamed = [i for i in range(len(dit.blocks)) if i not in resident]
-        ring = H3NF4H2DOffloader(dit.blocks, streamed, device)
+        ring = NF4RingOffloader(dit.blocks, streamed, device)
         ring.move_static_weights_to_gpu()
         ring.prepare()
         gc.collect()

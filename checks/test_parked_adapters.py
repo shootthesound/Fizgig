@@ -12,6 +12,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from simgpu import on_card, simulated_gpu  # noqa: E402
 from test_simgpu_families import FAMILIES  # noqa: E402
 
+from fizgig.families.driver import FamilyDriver  # noqa: E402
 from fizgig.families.lora import FamilyLoRA  # noqa: E402
 from fizgig.families.registry import get as get_family  # noqa: E402
 
@@ -25,6 +26,14 @@ def test_parked_adapter_stays_off_the_card(key, monkeypatch, tmp_path):
     built = FAMILIES[key](monkeypatch)
     if len(built) > 2:
         pytest.skip("its model sets its own swap up")
+    # The reproduction's forward is noise_latents + predict; a driver that hasn't taken them up gets the
+    # base's NotImplementedError (families/driver.py:365), so the step cannot run at all. SenseNova U1.6
+    # declines the pair deliberately — its description turns DOP, slider training and training maps off on
+    # that ground (families/sensenova_u16.py:407, pinned at checks/test_sensenova_driver.py:164) — and it
+    # has no adapter for a preview to park: model_files is dit, vae and text encoder only (:160), with the
+    # vendor's 8-step LoRA kept out of speed_loras on purpose (:75).
+    if type(drv).noise_latents is FamilyDriver.noise_latents:
+        pytest.skip("its driver implements no noise_latents / predict forward")
     dit, item = built[0], built[1]
     dit.requires_grad_(False)
     g = torch.Generator().manual_seed(1)

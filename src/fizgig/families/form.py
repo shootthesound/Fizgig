@@ -1964,7 +1964,7 @@ def refmod_form(h3, ref_dit_set=False):
             _row("MINIMAX_REFMOD_GRID", "Grid", "choice", "", rm.REFMOD_GRID_OPTIONS, rm.REFMOD_GRID_OPTIONS[0]),
             _row("MINIMAX_REFMOD_REFS", "References", "combo", "", rm.REFMOD_REFS_OPTIONS,
                  rm.REFMOD_DEFAULTS["MINIMAX_REFMOD_REFS"]),
-            _row("REFMOD_TOKENS", "", "note"),
+            _row("REFMOD_TOKENS", "", "note", note_info=True),   # neutral under the cap, a warning over it
             _row("MINIMAX_REFMOD_STEPS", "Steps", "combo", "", rm.REFMOD_STEP_OPTIONS,
                  rm.REFMOD_DEFAULTS["MINIMAX_REFMOD_STEPS"]),
             _row("DATASET_MEGAPIXELS", "Target MP", "choice", "", rm.REFMOD_MP_OPTIONS, "0.25"),

@@ -1,6 +1,6 @@
-# Driver excerpts: Qwen Image 2.1 and MiniMax H3
+# Driver excerpts: Qwen Image 2.1, MiniMax H3 and SenseNova U1.6
 
-Real code from two shipped drivers, at the places new drivers most often go wrong. Qwen Image 2.1 (`qwen_image21/driver.py`) is the reference for a stills model; MiniMax H3 (`minimax/driver.py`) for a model that trains on clips and sound. Read them beside [STILLS.md](STILLS.md) and [VIDEO.md](VIDEO.md).
+Real code from three shipped drivers, at the places new drivers most often go wrong. Qwen Image 2.1 (`qwen_image21/driver.py`) is the reference for a stills model; MiniMax H3 (`minimax/driver.py`) for a model that trains on clips and sound; SenseNova U1.6 (`sensenova/driver.py`) for the shapes a stills driver doesn't cover, like a model with no VAE at all. Read them beside [STILLS.md](STILLS.md) and [VIDEO.md](VIDEO.md).
 
 Every block below is copied from the source by `src/fizgig/families/doc_excerpts.py`, and `--check` fails if one no longer matches, so what you read here is what Fizgig runs.
 
@@ -298,4 +298,34 @@ def save_preview(self, result, path):
             pass
     result["image"].save(path)
     return out + [path]
+```
+
+## SenseNova U1.6: a model with no VAE at all
+
+U1.6 generates straight in pixel space, so there is no autoencoder to load and no path to
+honour: the family's VAE row sits `inside` the DiT's own file and is never fetched. Returning
+`None` from `load_vae` is wrong here even though the guide offers it for models that don't use
+one, because the shared layer's picture paths are written against a module, and this family may
+not edit them. The answer is an identity module, which is also what ComfyUI does for a
+pixel-space model. It keeps the latent cache honest: the cache's entries are the training
+pictures in [-1, 1], exactly what the DiT is conditioned on and generated its output in, so
+nothing is encoded away and nothing has to be recovered.
+
+<!-- excerpt: sensenova/driver.py SenseNovaU16Driver.load_vae -->
+```python
+def load_vae(self, path: str, device):
+    """The identity (``PixelSpaceIdentityVAE``) — and ``path`` is not looked at.
+
+    There is no VAE file for this model, so there is no path to honour: the description's vae
+    row is optional and sits ``inside`` the DiT's own file, and a card that never downloads a
+    second file still gets pictures. The identity is built on ``device`` like any other VAE so
+    the ``next(vae.parameters())`` reads in ``decode`` behave as they do everywhere else.
+
+    Why the identity and not ``None`` is on the class: the shared layer's picture paths are
+    written against a module, this family may not edit them, and an identity is what ComfyUI
+    itself does for a pixel-space model. It also makes the cache honest — the latent cache's
+    entries are the training pictures in [-1,1], which is exactly what the DiT is conditioned
+    on and generated its output in, so nothing is encoded away and nothing has to be recovered.
+    """
+    return PixelSpaceIdentityVAE().to(device).eval()
 ```

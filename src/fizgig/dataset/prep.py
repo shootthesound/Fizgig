@@ -21,7 +21,7 @@ from fizgig.utils.upright import open_upright, upright_size
 
 from fizgig.dataset.masks import is_mask_file
 
-IMAGE_EXTENSIONS = {'.jpg', '.jpeg', '.png', '.gif', '.bmp', '.webp', '.tiff', '.tif'}
+IMAGE_EXTENSIONS = {'.jpg', '.jpeg', '.png', '.gif', '.bmp', '.webp', '.tiff', '.tif', '.avif'}
 LOOK_EXTS = ('.png', '.jpg', '.jpeg', '.webp', '.bmp')
 MODES = ("Auto Prep (Face Crops)", "Resize Only", "Face Crop Only", "Detail Crops (Style)")
 FACE_MODES = ("Auto Prep (Face Crops)", "Face Crop Only")

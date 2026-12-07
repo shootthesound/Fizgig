@@ -95,11 +95,21 @@ def note(desc, one, many, batch):
     return text
 
 
-def _run(key, family, req, env, run=None):
+def _ring_for(desc, values, send_only=False):
+    if not (send_only and getattr(desc, "swap_ring_size", False)):
+        return 2
+    from fizgig.families import launch
+    return launch.swap_ring_size((values or {}).get("SWAP_RING_SIZE"))
+
+
+def _run(key, family, req, env, run=None, ring_size=2):
     precision, swap, mp, batch = req
     try:
-        r = subprocess.run([sys.executable, "-m", "fizgig.web.batch_plan", family, precision, str(swap), str(mp),
-                            str(batch)] + ([json.dumps(run)] if run else []), capture_output=True, text=True, timeout=120, cwd=BASE_DIR, env=env,
+        cmd = [sys.executable, "-m", "fizgig.web.batch_plan", family, precision, str(swap), str(mp),
+               str(batch)] + ([json.dumps(run)] if run else [])
+        if int(ring_size or 2) > 2:
+            cmd += ["--ring_size", str(int(ring_size))]
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=120, cwd=BASE_DIR, env=env,
                            **({"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}))
         got = json.loads((r.stdout.strip().splitlines() or ["null"])[-1])
     except (OSError, ValueError, subprocess.SubprocessError):
@@ -108,19 +118,20 @@ def _run(key, family, req, env, run=None):
         _cache[key] = (time.time(), got)
 
 
-def line(desc, values, env, busy=False, files=None):
+def line(desc, values, env, busy=False, files=None, send_only=False):
     """(note or "", pending) for the Batch size row. busy: a run is training on this card now, so its free memory
     says nothing about an empty card's - no note. files: models(desc, ...), for an own_plan family."""
     req = None if busy else request(desc, values)
     run = run_for(desc, values, files) if req else None
     if req is None or (desc.own_plan and run is None):
         return "", False
-    key = (desc.key,) + req + ((json.dumps(run, sort_keys=True),) if run else ())
+    ring = _ring_for(desc, values, send_only)
+    key = (desc.key,) + req + ((ring,) if ring > 2 else ()) + ((json.dumps(run, sort_keys=True),) if run else ())
     with _lock:
         at, got = _cache.get(key, (0, "new"))
         if got == "new" or (got != "running" and time.time() - at > KEEP_S):
             _cache[key] = (time.time(), "running")
-            threading.Thread(target=_run, args=(key, desc.key, req, env, run), daemon=True).start()
+            threading.Thread(target=_run, args=(key, desc.key, req, env, run, ring), daemon=True).start()
             if got == "new":
                 got = "running"
     if got == "running":
@@ -130,7 +141,7 @@ def line(desc, values, env, busy=False, files=None):
     return note(desc, tuple(got[0]), tuple(got[1]), req[3]), False
 
 
-def fit(desc, values, env, files=None):
+def fit(desc, values, env, files=None, send_only=False):
     """The largest Batch size this card trains the run at with no more block swap than batch 1 and the same
     precision (a run moved to a pod that batches: worked out there, on its own card), 1 when none does or Auto
     plans nothing here. files: models(desc, ...), for an own_plan family. Blocks up to two minutes (the
@@ -149,9 +160,13 @@ def fit(desc, values, env, files=None):
     run = run_for(desc, values, files)
     if desc.own_plan and run is None:
         return 1
+    ring = _ring_for(desc, values, send_only)
     try:
-        r = subprocess.run([sys.executable, "-m", "fizgig.web.batch_plan", "fit", desc.key, precision, str(swap),
-                            str(mp)] + ([json.dumps(run)] if run else []), capture_output=True, text=True,
+        cmd = [sys.executable, "-m", "fizgig.web.batch_plan", "fit", desc.key, precision, str(swap),
+               str(mp)] + ([json.dumps(run)] if run else [])
+        if ring > 2:
+            cmd += ["--ring_size", str(ring)]
+        r = subprocess.run(cmd, capture_output=True, text=True,
                            timeout=120, cwd=BASE_DIR, env=env,
                            **({"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}))
         return max(1, int(json.loads((r.stdout.strip().splitlines() or ["1"])[-1]) or 1))
@@ -206,9 +221,17 @@ if __name__ == "__main__":        # the subprocess: [family, precision, blocks_t
     import torch                  # or ["fit", family, precision, blocks_to_swap, megapixels, run?]: the largest batch
     from fizgig.families import launch, quant
     from fizgig.families.registry import get
-    fitting = sys.argv[1] == "fit"
-    fam, precision, swap, mp, batch = (sys.argv[2:6] + ["1"]) if fitting else sys.argv[1:6]
-    run = json.loads(sys.argv[6]) if len(sys.argv) > 6 else None      # an own_plan family's run_for()
+    argv = list(sys.argv[1:])
+    ring = 2
+    if "--ring_size" in argv:
+        ri = argv.index("--ring_size")
+        if ri + 1 < len(argv):
+            ring = max(1, int(argv[ri + 1]))
+            del argv[ri : ri + 2]
+    fitting = argv[0] == "fit"
+    fam, precision, swap, mp, batch = (argv[1:5] + ["1"]) if fitting else argv[:5]
+    tail = argv[5:] if fitting else argv[5:]
+    run = json.loads(tail[0]) if tail else None      # an own_plan family's run_for()
     if not torch.cuda.is_available():
         print("null")
         raise SystemExit
@@ -220,14 +243,14 @@ if __name__ == "__main__":        # the subprocess: [family, precision, blocks_t
         if run is not None:
             return tuple(driver.plan_pictures(precision, int(swap), megapixels=float(mp), pictures=n, run=run))
         return tuple(quant.plan(desc, driver, precision, int(swap), free_gb=free, megapixels=float(mp),
-                                pictures=n)[:2])
+                                pictures=n, ring_size=ring)[:2])
 
     if fitting:
         p1, s1 = plan(1)
         best = 1
         for n in (int(b) for b in launch.BATCH_SIZES[1:]):
             pn, sn = plan(n)
-            if pn == p1 and sn <= s1 and quant.fits(desc, pn, sn, free, float(mp), n):
+            if pn == p1 and sn <= s1 and quant.fits(desc, pn, sn, free, float(mp), n, ring_size=ring):
                 best = n
         print(json.dumps(best))
         raise SystemExit

@@ -563,6 +563,8 @@ class FamilyDescription:
     # the model's attention can run each picture's own token count, unpadded, on SDPA's grouped-query path
     # (driver.enable_native_gqa): the Training tab's tick for it
     native_gqa: bool = False
+    # the driver's send-only block swap takes a ring_size of blocks held on the card (Krea 2's LoRAStreamOffloader)
+    swap_ring_size: bool = False
     # the same figures for a card under 20 GB, where the trainer parks the model for each preview's decode and caps the
     # preview at 768 px (train._small_card_previews) - so train_memory's big-card preview peak doesn't apply there.
     # Measured on a small card, or training's own peak without the preview. {} = train_memory everywhere.

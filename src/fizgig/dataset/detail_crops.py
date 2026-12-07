@@ -23,7 +23,7 @@ MANIFEST = ".crops.json"               # per size folder: each crop's source pic
 DELETED = ".deleted.json"               # in DIR: the crops you deleted, {picture stem: the size folder it went from}
 REMOVED = "removed"                     # in a size folder: crops taken out (the Captions tab's Remove; never deleted)
 MASTERS = "detail_masters"              # Train on the crops only: the full pictures, kept here and not trained
-PICS = (".png", ".jpg", ".jpeg", ".webp", ".bmp")
+PICS = (".png", ".jpg", ".jpeg", ".webp", ".bmp", ".avif")
 RULE = 4                                # the spot rule's version: a crop made by an older one is made again
                                         # (4: a see-through picture's crops keep its alpha; the spot is unchanged)
 FLAT = 0.4                              # a spot with under 40% of the detail of the picture's busiest spot counts as flat

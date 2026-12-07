@@ -9173,6 +9173,16 @@ function refStrength(t) { const x = Number(String(t).trim()); return String(t).t
 // a seed box: its number (0 is a seed too), 42 when it holds none
 function seedOf(id) { const n = parseInt($(id).value, 10); return Number.isFinite(n) ? n : 42; }
 
+// All blocks + / − (#441): every block that isn't locked, 0.05 stronger or weaker on the primary. The sliders
+// themselves move, so the preview and Save repaired show the same thing. Blocks the LoRA has nothing in (greyed)
+// stay as they are; a block switched off moves too, so it matches the rest when it's back on. On the sliders'
+// 0.05 grid, within -3..3
+function stNudge(blocks, locks, touched, step) {
+  for (const [id, b] of Object.entries(blocks))
+    if (!locks.has(id) && (!touched || touched.has(id)))
+      b.ps = Math.max(-3, Math.min(3, Math.round((Number(b.ps) + step) * 20) / 20)) || 0;
+}
+
 function studioBulk(kind) {
   const L = S.st.layout;
   // Min / Max as the desktop reads them: within the sliders' -3..3, a box that isn't a number its default, in order
@@ -9188,6 +9198,11 @@ function studioBulk(kind) {
     (kind === "detail" ? tail : main).forEach((id, i) => {
       if (S.st.blocks[id] && !S.st.locks.has(id)) S.st.blocks[id].pe = kind === "detail" ? on : i % 2 === 0;
     });
+    studioSync(); studioCommit(); studioSchedule(); stRemember();
+    return;
+  }
+  if (kind === "up" || kind === "down") {
+    stNudge(S.st.blocks, S.st.locks, S.st.ready ? S.st.primaryBlocks : null, kind === "up" ? 0.05 : -0.05);
     studioSync(); studioCommit(); studioSchedule(); stRemember();
     return;
   }

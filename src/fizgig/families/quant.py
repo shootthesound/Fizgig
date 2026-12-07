@@ -11,6 +11,7 @@ resident.
     nf4   4-bit weights dequantised per matmul - about a quarter, slowest, cannot block-swap
 """
 import gc
+import inspect
 import math
 import os
 import logging
@@ -155,7 +156,8 @@ def move(dit, device):
         move_nf4_to_device(dit, device)
 
 
-def load_base(driver, path, device, precision="bf16", blocks_to_swap=0, supports_backward=True, send_only=False):
+def load_base(driver, path, device, precision="bf16", blocks_to_swap=0, supports_backward=True, send_only=False,
+              ring_size=2):
     """The family's DiT at `precision`, optionally block-swapped. NF4 cannot swap (its weights are not .weight), so
     swap is dropped for it; a family whose driver has no block swap ignores the request. Returns (dit, swapped)."""
     swap = int(blocks_to_swap or 0)
@@ -184,7 +186,10 @@ def load_base(driver, path, device, precision="bf16", blocks_to_swap=0, supports
         quantize(dit, driver, precision, device, store_device="cpu" if swap else None)
     if swap:
         if send_only and getattr(driver, "send_only_block_swap", False):
-            driver.enable_block_swap(dit, swap, device, supports_backward, send_only=True)
+            rs = max(1, int(ring_size or 2))
+            sig = inspect.signature(driver.enable_block_swap)
+            kw = {"ring_size": rs} if "ring_size" in sig.parameters else {}
+            driver.enable_block_swap(dit, swap, device, supports_backward, send_only=True, **kw)
             off = getattr(dit, "offloader", None)
             if hasattr(off, "copier"):
                 logger.info(f"[block swap] {swap} blocks' worth swapped, send-only: {off.S} blocks stream host -> "
@@ -215,17 +220,25 @@ def _peak(entry, megapixels):
     return y0 + (y1 - y0) * (megapixels - x0) / (x1 - x0)
 
 
-def swap_saved_gb(desc, per_block, blocks_to_swap):
+def _extra_ring_slots(ring_size) -> int:
+    """Ring slots above 2 each hold one more streamed block on the card; 2 is already in the baseline figures."""
+    return max(0, int(ring_size or 2) - 2)
+
+
+def swap_saved_gb(desc, per_block, blocks_to_swap, ring_size=2):
     """Card GB `blocks_to_swap` swapped blocks free, at `per_block` GB each - past an H2D ring's card slots
-    (desc.swap_ring_slots), which hold streamed blocks and so free nothing: a ring of 2 frees nothing at 1 or 2."""
-    return max(0, int(blocks_to_swap) - int(getattr(desc, "swap_ring_slots", 0) or 0)) * float(per_block)
+    (desc.swap_ring_slots) and any send-only ring slots above 2, which hold streamed blocks and so free nothing:
+    a ring of 2 changes nothing."""
+    slots = int(getattr(desc, "swap_ring_slots", 0) or 0) + _extra_ring_slots(ring_size)
+    return max(0, int(blocks_to_swap) - slots) * float(per_block)
 
 
-def swap_blocks_for(desc, per_block, short_gb):
+def swap_blocks_for(desc, per_block, short_gb, ring_size=2):
     """The fewest swapped blocks that free `short_gb` (0 when nothing is short): a ring's slots first, then the rest."""
     if short_gb <= 0:
         return 0
-    return int(getattr(desc, "swap_ring_slots", 0) or 0) + math.ceil(short_gb / per_block)
+    slots = int(getattr(desc, "swap_ring_slots", 0) or 0) + _extra_ring_slots(ring_size)
+    return slots + math.ceil(short_gb / per_block)
 
 
 def pin_swap_ok(pinned_gb, available_gb=None):
@@ -346,7 +359,7 @@ def small_card_figures(desc) -> bool:
 
 
 def plan(desc, driver, precision="auto", blocks_to_swap=-1, free_gb=None, margin_gb=1.5, megapixels=1.0, pictures=1,
-         adapter_gb=0.0, dit_path=None):
+         adapter_gb=0.0, dit_path=None, ring_size=2):
     """Resolve 'auto' precision and/or block swap (-1) from free VRAM and the description's measured training
     memory (desc.train_memory: {precision: (peak GB at no swap, GB saved per swapped block)}).
 
@@ -382,7 +395,7 @@ def plan(desc, driver, precision="auto", blocks_to_swap=-1, free_gb=None, margin
         need, per_block = mem[p]
         if need <= budget or per_block <= 0 or cap <= 0:
             return 0
-        return min(cap, swap_blocks_for(desc, per_block, need - budget))
+        return min(cap, swap_blocks_for(desc, per_block, need - budget, ring_size=ring_size))
 
     if precision == "auto":
         if not mem:
@@ -397,13 +410,13 @@ def plan(desc, driver, precision="auto", blocks_to_swap=-1, free_gb=None, margin
         if swappable and cap > 0:
             p = swappable[0]
             n = swap_for(p)
-            if mem[p][0] - swap_saved_gb(desc, mem[p][1], n) <= budget:
+            if mem[p][0] - swap_saved_gb(desc, mem[p][1], n, ring_size=ring_size) <= budget:
                 return p, n if blocks_to_swap < 0 else blocks_to_swap, f"{p} + {n} swapped blocks fit {free_gb:.1f} GB"
         p = "nf4" if "nf4" in offered else offered[-1]
         # a 4-bit base that streams (MiniMax H3 Image's NF4 ring) takes the blocks it needs: with none, a 12 GB card
         # planned 12.8 GB, spilled into system memory on Windows and trained at 40 s/step; 16 swapped ran 4.1 (#354)
         n = swap_for(p)
-        if n and mem[p][0] - swap_saved_gb(desc, mem[p][1], n) <= budget:
+        if n and mem[p][0] - swap_saved_gb(desc, mem[p][1], n, ring_size=ring_size) <= budget:
             return p, n if blocks_to_swap < 0 else blocks_to_swap, f"{p} + {n} swapped blocks fit {free_gb:.1f} GB"
         return (p, n if blocks_to_swap < 0 else (blocks_to_swap if n else 0),
                 f"nothing fits {free_gb:.1f} GB comfortably: {p}, the smallest base"
@@ -423,17 +436,18 @@ def batch_extra(desc, megapixels=1.0, pictures=1):
     return max(0, int(pictures) - 1) * (float(fixed) + float(per_mp) * float(megapixels))
 
 
-def fits(desc, precision, blocks_to_swap, free_gb, megapixels=1.0, pictures=1, margin_gb=1.5):
+def fits(desc, precision, blocks_to_swap, free_gb, megapixels=1.0, pictures=1, margin_gb=1.5, ring_size=2):
     """Whether `precision` with `blocks_to_swap` swapped fits free_gb by the description's figures (as plan() weighs
     them); True when there is no figure for it."""
     if precision not in (desc.train_memory or {}):
         return True
     v = desc.train_memory[precision]
     extra = batch_extra(desc, megapixels, pictures)
-    return _peak(v, megapixels) + extra - swap_saved_gb(desc, v[1], max(0, blocks_to_swap)) <= free_gb - margin_gb
+    return (_peak(v, megapixels) + extra - swap_saved_gb(desc, v[1], max(0, blocks_to_swap), ring_size=ring_size)
+            <= free_gb - margin_gb)
 
 
-def share_shortfall(desc, driver, precision, blocks_to_swap, megapixels, free_gb=None, margin_gb=0.5):
+def share_shortfall(desc, driver, precision, blocks_to_swap, megapixels, free_gb=None, margin_gb=0.5, ring_size=2):
     """Why `precision` with `blocks_to_swap` swapped won't fit this card ("needs ~X GB, Y GB free"), or "" when it
     does or the description has no figure for it - read from the same train_memory figures Auto plans with."""
     if precision not in (desc.train_memory or {}):
@@ -441,7 +455,7 @@ def share_shortfall(desc, driver, precision, blocks_to_swap, megapixels, free_gb
     need, per_block = _peak(desc.train_memory[precision], megapixels), desc.train_memory[precision][1]
     if free_gb is None:
         free_gb = free_vram_gb()
-    left = need - swap_saved_gb(desc, per_block, max(0, blocks_to_swap))
+    left = need - swap_saved_gb(desc, per_block, max(0, blocks_to_swap), ring_size=ring_size)
     if left <= free_gb - margin_gb:
         return ""
     return (f"needs ~{left:.1f} GB with {max(0, blocks_to_swap)} blocks swapped at {megapixels:.2f} MP, "

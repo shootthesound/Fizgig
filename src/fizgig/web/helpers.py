@@ -4319,7 +4319,8 @@ def move_in(body):
                 for f in desc.model_files if f.role == role and paths.get(st)}     # the files the run came with
         rec["batch"] = batch_plan.fit(desc, v, s.gpu_env(dict(os.environ, PYTHONPATH=os.path.join(s.BASE_DIR, "src")),
                                                          prefs),
-                                      files=batch_plan.models(desc, lambda k: sent.get(k) or s.pref_path(prefs, k)))
+                                      files=batch_plan.models(desc, lambda k: sent.get(k) or s.pref_path(prefs, k)),
+                                      send_only=str(prefs.get("send_only_block_swap", "0")).strip() in ("1", "True", "true"))
         if rec["batch"] > 1 and desc.batch_auto:
             # a model with a measured fastest batch (Batch size Auto's) takes that, not the largest that fits: past it
             # a picture trains no faster and the memory is better spent going without checkpointing

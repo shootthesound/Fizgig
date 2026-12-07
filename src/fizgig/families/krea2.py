@@ -116,6 +116,7 @@ KREA2 = FamilyDescription(
     auto_precisions=("int8", "nf4"),
     compiles=True,
     native_gqa=True,
+    swap_ring_size=True,
     compile_hint=(
     "Auto (recommended) turns torch.compile on only when this run is long enough to repay it. "
     "It fuses the per-matmul quantise/dequantise work that bounds the INT8 and NF4 paths — "

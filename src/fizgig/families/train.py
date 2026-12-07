@@ -1199,7 +1199,7 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
                  native_gqa=False,
                  max_grad_norm=1.0, ema_decay=0.0, optimizer_type=None, optimizer_args="",
                  lr_scheduler="constant", lr_warmup_steps=0, lr_scheduler_num_cycles=1, lr_scheduler_power=1.0,
-                 gradient_accumulation_steps=1, compile_blocks="auto", gradient_checkpointing="auto", blocks_to_swap=0, network_type="lora", lokr_factor=8,
+                 gradient_accumulation_steps=1, compile_blocks="auto", gradient_checkpointing="auto", blocks_to_swap=0, block_swap_ring_size=2, network_type="lora", lokr_factor=8,
                  log_per_image_loss=False, per_image_lr=False, auto_recaption=False, warmup_look_outliers=False,
                  training_maps=False, training_maps_images=3,
                  trigger_word=None, trigger_position="start", recaption_triggers=None, recaption_instruction=None,
@@ -1635,10 +1635,15 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
                 adapter_gb += quant.thinning_extra_gb(bg_kept)
                 logger.info(f"[precision] Background kept on Windows: {quant.THINNING_WINDOWS_GB:g} GB more counted "
                             "for the spare memory a changing token count holds")
+            _ring_for_plan = (int(block_swap_ring_size or 2)
+                              if (getattr(desc, "swap_ring_size", False) and send_only_swap
+                                  and getattr(driver, "send_only_block_swap", False)
+                                  and not finetune and gradient_checkpointing is not False)
+                              else 2)
             plain = quant.plan(desc, driver, precision, blocks_to_swap, megapixels=mp, pictures=bsz,
-                               dit_path=dit_path)
+                               dit_path=dit_path, ring_size=_ring_for_plan)
             counted = quant.plan(desc, driver, precision, blocks_to_swap, megapixels=mp, pictures=bsz,
-                                 adapter_gb=adapter_gb, dit_path=dit_path) if adapter_gb >= 0.1 else plain
+                                 adapter_gb=adapter_gb, dit_path=dit_path, ring_size=_ring_for_plan) if adapter_gb >= 0.1 else plain
             precision, blocks_to_swap, why = counted
             kept = counted[:2] != plain[:2] and plain[:2] == ("nf4", 0)
             if kept:
@@ -1677,7 +1682,8 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
             if share_worker is not None:
                 # a helper's share trains at the lead's precision (the same base numbers): say so plainly, before the
                 # model loads, when this card can't hold it even with the most blocks swapped (the lead trains on)
-                short = quant.share_shortfall(desc, driver, precision, blocks_to_swap, mp)
+                short = quant.share_shortfall(desc, driver, precision, blocks_to_swap, mp,
+                                              ring_size=_ring_for_plan if int(blocks_to_swap or 0) >= 4 else 2)
                 if short:
                     raise SystemExit(f"[share] This GPU can't train the lead's {desc.precision_labels.get(precision, precision)} "
                                      f"base: {short}. The lead trains every image itself. To share with this GPU, "
@@ -1919,7 +1925,8 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
             logger.info(f"[block swap] Faster block swap is off for this run: only {blocks_to_swap} blocks swapped (it helps from 4)")
         elif int(blocks_to_swap or 0) > 0:
             send_only = True
-    dit, swapped = quant.load_base(driver, dit_path, device, precision, blocks_to_swap, send_only=send_only)
+    dit, swapped = quant.load_base(driver, dit_path, device, precision, blocks_to_swap, send_only=send_only,
+                                   ring_size=block_swap_ring_size)
     if gradient_checkpointing:
         driver.enable_gradient_checkpointing(dit, True)
         dit.gc_off_blocks = gc_off_blocks       # the compiled blocks / H3's loop leave the last ones un-checkpointed
@@ -3601,6 +3608,8 @@ def setup_parser():
                    help="blocks streamed between CPU and GPU (not with nf4); -1 = as few as fit free VRAM")
     p.add_argument("--send_only_swap", action="store_true", default=False,
                    help="stream frozen base weights host -> device into a ring buffer without copying back")
+    p.add_argument("--block_swap_ring_size", type=int, default=2,
+                   help="GPU ring buffer slots for --send_only_swap (default 2; 3 holds 1 more block on the card)")
     p.add_argument("--network_dim", type=int, default=32)
     p.add_argument("--network_type", default="lora", choices=("lora", "lokr"))
     p.add_argument("--preview_lora", default=None,
@@ -3828,7 +3837,7 @@ def main():
         prompts = [""]          # a reference alone: 'generate from this picture'
     train_family(
         a.family, a.dit, a.dataset_config, a.output_dir, a.output_name, precision=a.precision,
-        blocks_to_swap=a.blocks_to_swap, send_only_swap=a.send_only_swap, speed_lora_strength=a.speed_lora_strength, network_type=a.network_type, lokr_factor=a.lokr_factor,
+        blocks_to_swap=a.blocks_to_swap, send_only_swap=a.send_only_swap, block_swap_ring_size=a.block_swap_ring_size, speed_lora_strength=a.speed_lora_strength, network_type=a.network_type, lokr_factor=a.lokr_factor,
         log_per_image_loss=a.log_per_image_loss, per_image_lr=a.per_image_lr, auto_recaption=a.auto_recaption,
         native_gqa=a.native_gqa,
         training_maps=a.training_maps, training_maps_images=a.training_maps_images,

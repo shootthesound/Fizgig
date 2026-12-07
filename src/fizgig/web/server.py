@@ -4753,7 +4753,8 @@ class Handler(BaseHTTPRequestHandler):
                         busy = _run["proc"] is not None and _run["proc"].poll() is None
                     bn, bpend = batch_plan.line(desc, vals, gpu_env(dict(os.environ, PYTHONPATH=os.path.join(
                         BASE_DIR, "src")), prefs), busy=busy,
-                        files=batch_plan.models(desc, lambda k: pref_path(prefs, k)))
+                        files=batch_plan.models(desc, lambda k: pref_path(prefs, k)),
+                        send_only=str(prefs.get("send_only_block_swap", "0")).strip() in ("1", "True", "true"))
                     if bn:
                         st["notes"]["BATCH_SIZE"] = bn
                     st["pending"] = st.get("pending") or bpend

@@ -1337,6 +1337,9 @@ def train_command(desc, inputs, plan):
         cmd += ["--blocks_to_swap", str(swap)]       # -1: the trainer sizes it for the precision that runs
     if st.get("send_only_swap"):
         cmd += ["--send_only_swap"]
+        rs = swap_ring_size(st.get("block_swap_ring_size"))
+        if swap and desc.swap_ring_size and rs != 2:
+            cmd += ["--block_swap_ring_size", str(rs)]
     if desc.ema_default:
         ema = str(st.get("FAMILY_EMA", "") or desc.ema_default).split(" ")[0]
         if ema != "Off":
@@ -1686,6 +1689,12 @@ def swap_blocks(text):
         return -1
     m = re.match(r"\d+", raw)
     return int(m.group()) if m else 0
+
+
+def swap_ring_size(val):
+    """The trainer's --block_swap_ring_size for SWAP_RING_SIZE (default 2)."""
+    m = re.search(r"\d+", _s(val))
+    return max(1, int(m.group(0))) if m else 2
 
 
 def train_side(mp):

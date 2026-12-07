@@ -193,7 +193,7 @@ def load_base(driver, path, device, precision="bf16", blocks_to_swap=0, supports
             off = getattr(dit, "offloader", None)
             if hasattr(off, "copier"):
                 logger.info(f"[block swap] {swap} blocks' worth swapped, send-only: {off.S} blocks stream host -> "
-                            f"device through a {off.B}-slot GPU ring (same VRAM), nothing copied back")
+                            f"device through a {off.B}-slot GPU ring, nothing copied back")
             else:
                 logger.info(f"[block swap] {swap} blocks stream between CPU and GPU (classic: send-only declined)")
         else:
@@ -220,8 +220,14 @@ def _peak(entry, megapixels):
     return y0 + (y1 - y0) * (megapixels - x0) / (x1 - x0)
 
 
-def _extra_ring_slots(ring_size) -> int:
-    """Ring slots above 2 each hold one more streamed block on the card; 2 is already in the baseline figures."""
+SEND_ONLY_MIN_BLOCKS = 4    # send-only swap engages from this many swapped blocks; below it a run swaps the classic way
+
+
+def _extra_ring_slots(ring_size, blocks_to_swap=None) -> int:
+    """Ring slots above 2 each hold one more streamed block on the card; 2 is already in the baseline figures. None
+    with fewer than SEND_ONLY_MIN_BLOCKS swapped: that run swaps the classic way, with no ring to hold them."""
+    if blocks_to_swap is not None and int(blocks_to_swap) < SEND_ONLY_MIN_BLOCKS:
+        return 0
     return max(0, int(ring_size or 2) - 2)
 
 
@@ -229,7 +235,7 @@ def swap_saved_gb(desc, per_block, blocks_to_swap, ring_size=2):
     """Card GB `blocks_to_swap` swapped blocks free, at `per_block` GB each - past an H2D ring's card slots
     (desc.swap_ring_slots) and any send-only ring slots above 2, which hold streamed blocks and so free nothing:
     a ring of 2 changes nothing."""
-    slots = int(getattr(desc, "swap_ring_slots", 0) or 0) + _extra_ring_slots(ring_size)
+    slots = int(getattr(desc, "swap_ring_slots", 0) or 0) + _extra_ring_slots(ring_size, blocks_to_swap)
     return max(0, int(blocks_to_swap) - slots) * float(per_block)
 
 
@@ -237,8 +243,9 @@ def swap_blocks_for(desc, per_block, short_gb, ring_size=2):
     """The fewest swapped blocks that free `short_gb` (0 when nothing is short): a ring's slots first, then the rest."""
     if short_gb <= 0:
         return 0
-    slots = int(getattr(desc, "swap_ring_slots", 0) or 0) + _extra_ring_slots(ring_size)
-    return slots + math.ceil(short_gb / per_block)
+    base = int(getattr(desc, "swap_ring_slots", 0) or 0) + math.ceil(short_gb / per_block)
+    n = base + _extra_ring_slots(ring_size)
+    return n if n >= SEND_ONLY_MIN_BLOCKS else base     # too few for send-only: classic swap, no ring slots to pay
 
 
 def pin_swap_ok(pinned_gb, available_gb=None):

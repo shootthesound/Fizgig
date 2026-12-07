@@ -1682,8 +1682,7 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
             if share_worker is not None:
                 # a helper's share trains at the lead's precision (the same base numbers): say so plainly, before the
                 # model loads, when this card can't hold it even with the most blocks swapped (the lead trains on)
-                short = quant.share_shortfall(desc, driver, precision, blocks_to_swap, mp,
-                                              ring_size=_ring_for_plan if int(blocks_to_swap or 0) >= 4 else 2)
+                short = quant.share_shortfall(desc, driver, precision, blocks_to_swap, mp, ring_size=_ring_for_plan)
                 if short:
                     raise SystemExit(f"[share] This GPU can't train the lead's {desc.precision_labels.get(precision, precision)} "
                                      f"base: {short}. The lead trains every image itself. To share with this GPU, "
@@ -1921,7 +1920,7 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
             logger.info("[block swap] send-only off: gradient checkpointing is off this run - classic swap")
         elif gc_off_blocks:
             logger.info(f"[block swap] send-only off: {gc_off_blocks} block(s) run un-checkpointed - classic swap")
-        elif 0 < int(blocks_to_swap or 0) < 4:
+        elif 0 < int(blocks_to_swap or 0) < quant.SEND_ONLY_MIN_BLOCKS:
             logger.info(f"[block swap] Faster block swap is off for this run: only {blocks_to_swap} blocks swapped (it helps from 4)")
         elif int(blocks_to_swap or 0) > 0:
             send_only = True

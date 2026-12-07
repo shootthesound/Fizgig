@@ -4733,7 +4733,8 @@ class Handler(BaseHTTPRequestHandler):
                                 checkpoint_file=bool(ckf and os.path.isfile(ckf)),
                                 base_file=pref_path(prefs, dit) if dit else "",
                                 checkpoint_path=ckf if ckf and os.path.isfile(ckf) else "",
-                                look_file=bool(lkf and os.path.isfile(lkf)), look_fetch=_look_fetch(desc, vals, lkf))
+                                look_file=bool(lkf and os.path.isfile(lkf)), look_fetch=_look_fetch(desc, vals, lkf),
+                                send_only=str(prefs.get("send_only_block_swap", "0")).strip() in ("1", "True", "true"))
                 if getattr(desc, "preview_small_card_option", 0):   # Faster, smaller previews: cards under 20 GB
                     vt = _stats["vram"][1]
                     if vt and vt / 1e9 >= 20.0 and "FAMILY_PREVIEW_SMALL" not in st["hidden"]:

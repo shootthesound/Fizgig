@@ -116,6 +116,23 @@ class TestSwapRingSize(unittest.TestCase):
         self.assertEqual(quant.share_shortfall(desc, drv, "bf16", 26, 1.0, free_gb=7.6, ring_size=2), "")
         self.assertIn("needs ~", quant.share_shortfall(desc, drv, "bf16", 26, 1.0, free_gb=7.6, ring_size=3))
 
+    def test_small_plans_swap_classically_with_no_ring_slots(self):
+        # Below quant.SEND_ONLY_MIN_BLOCKS swapped the run swaps the classic way, so a bigger ring holds nothing there
+        desc, per = get("krea2"), 0.84
+        self.assertEqual(quant.SEND_ONLY_MIN_BLOCKS, 4)
+        for short, ring2, ring3, ring4 in ((0.5, 1, 1, 1), (1.5, 2, 2, 4), (2.4, 3, 4, 5), (3.0, 4, 5, 6)):
+            self.assertEqual([quant.swap_blocks_for(desc, per, short, ring_size=r) for r in (2, 3, 4)],
+                             [ring2, ring3, ring4], short)
+            for r in (2, 3, 4):                      # whatever it plans frees the shortfall
+                n = quant.swap_blocks_for(desc, per, short, ring_size=r)
+                self.assertGreaterEqual(quant.swap_saved_gb(desc, per, n, ring_size=r) + 1e-9, short, (short, r))
+        self.assertEqual(quant.swap_saved_gb(desc, per, 3, ring_size=4), quant.swap_saved_gb(desc, per, 3))
+
+    def test_row_shows_only_with_faster_block_swap_on(self):
+        desc = get("krea2")
+        self.assertIn("SWAP_RING_SIZE", form.state(desc, dict(form.DEFAULTS))["hidden"])
+        self.assertNotIn("SWAP_RING_SIZE", form.state(desc, dict(form.DEFAULTS), send_only=True)["hidden"])
+
     def test_quant_load_base_forwards_ring_size_only_when_supported(self):
         seen = []
 

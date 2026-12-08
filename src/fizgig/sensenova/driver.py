@@ -28,8 +28,9 @@ the size side.
 Everything the port defers is deferred in the description's ``not_offered`` with its reason, and this
 file stays inside that list: no block swap (the base's 0), no fine-tune spec, no workbench engine,
 no park-for-preview, no reference-image (edit) conditioning, no slider weights, no loss mask. The
-batched loss is not on the list: ``stack_conds`` and ``training_loss_batch`` implement it, and what
-keeps ``batch_training`` off is the unmeasured cost of the extra pictures, not a missing path.
+batched loss is not on the list: ``stack_conds`` and ``training_loss_batch`` implement it, the
+description offers ``batch_training`` against a measured ``batch_gb``, and what keeps Auto on one
+picture a step is that a second picture's speed is unmeasured, not a missing path.
 """
 from __future__ import annotations
 
@@ -55,6 +56,12 @@ logger = logging.getLogger(__name__)
 # input path in PR 1). ``text_model.py``'s header carries the reasons; anything else the tree lacks
 # is a name-map disagreement and a hard refusal, exactly as ``loader.fill_dit`` refuses one.
 _UNBUILT = ("language_model.model.norm.", "language_model.lm_head", "vision_model.")
+
+# The two prefix tensors whose stack carries the batch *inside* it — (layers, batch, kv, tokens,
+# head), the layout the DiT indexes by block. Every path that re-axes or re-batches the
+# conditioning has to know this pair, and a third prefix tensor joining it means all of them move
+# together — hence one name (``batch_cond``, ``_dit_cond`` and ``stack_conds`` below).
+_PREFIX_KV = ("prefix_keys", "prefix_values")
 
 
 class PixelSpaceIdentityVAE(nn.Module):
@@ -343,6 +350,25 @@ class SenseNovaU16Driver(FamilyDriver):
         # both timestep embedders, norm and head stay on the host and step 0 meets a CPU Conv2d.
         dit.move_to_device_except_swap_blocks(device)
 
+    def block_swap_mode(self, dit, inference: bool) -> None:
+        """Put the blocks where the next forward starts, in whichever mode the caller is entering.
+
+        The shared offloader swaps block 0 out to bring block 4 in and only a backward undoes that, so the
+        placement is needed on both entries: a training-maps / DOP / masked-prior preview followed by the
+        real step met 'mat2 is on cpu' with its activations on the card (the simulated-card parked-adapter
+        check), and the mirror — the step's own layout entering the maps' forward with 10 blocks swapped on
+        hardware — met 'found at least two devices, cuda:0 and cpu' inside the maps' first epoch (the card
+        run-list's arm B, 7 Dec 2026). Krea 2 switches its model both ways (krea2/driver.py:157); this model
+        has no switch, so the driver makes the two calls its switch makes: forward-only on the offloader for
+        the direction, then the placement.
+        """
+        if not dit.blocks_to_swap:
+            return
+        set_forward_only = getattr(dit.offloader, "set_forward_only", None)
+        if set_forward_only is not None:
+            set_forward_only(bool(inference))
+        dit.prepare_block_swap_before_forward()
+
     def dit_gb(self, path: str) -> float:
         """The DiT as ``load_dit`` builds it, in GB: the decoded size, not the file's.
 
@@ -470,16 +496,29 @@ class SenseNovaU16Driver(FamilyDriver):
         samples that prefix conditions (``model.py:505``). The loader's stack puts a second batch axis
         in front of it, and the DiT reads 42 as the prefix batch, then conditions every block on the
         wrong axis — no shape error anywhere, just different pictures. One item per bucket is the only
-        case this family runs (``batch_training`` is off and the trainer refuses a batch of more than
-        one, ``train.py:1503``), so taking the first row back is exact rather than a guess.
+        case this family runs (Auto plans a single picture a step; a second picture is offered rather
+        than planned), so taking the first row back is exact rather than a guess.
         """
         cond = {}
         for key, value in batch.items():
             if not key.startswith("cond__"):
                 continue
             name = key[len("cond__"):]
-            cond[name] = (value[0] if name in ("prefix_keys", "prefix_values") else value).to(device)
+            cond[name] = (value[0] if name in _PREFIX_KV else value).to(device)
         return cond
+
+    @staticmethod
+    def _dit_cond(cond):
+        """DOP and caption-dropout cache files pass through the shared loader, which adds a batch axis
+        in front of every cached value. This family's prefix already carries the batch *inside* its
+        block stack, (layers, batch, kv, tokens, head), and the DiT indexes dim 0 as the block. The
+        extra axis handed it a 5-D prefix against a 4-D attention key on the first DOP step of the
+        7 Dec 2026 card run ('Tensors must have same number of dimensions: got 5 and 4'). The normal
+        cache path has batch_cond take that axis off already, so a 6-D prefix here is only the DOP
+        loader's; keep the fix in the one place every cond reaches the DiT rather than in train.py.
+        """
+        return {k: (v[0] if k in _PREFIX_KV and v.ndim == 6 else v)
+                for k, v in cond.items()}
 
     # ---- training --------------------------------------------------------------------------------
     @staticmethod
@@ -529,7 +568,18 @@ class SenseNovaU16Driver(FamilyDriver):
         else:
             timesteps = torch.as_tensor([1.0 - float(s) for s in t], device=device,
                                         dtype=torch.float32)
-        return dit(xt.to(device, torch.bfloat16), timesteps, **cond).float()
+        return dit(xt.to(device, torch.bfloat16), timesteps, **self._dit_cond(cond)).float()
+
+    def noise_latents(self, latents, generator, *, min_t: float = 0.0, max_t: float = 1.0) -> dict:
+        """A noised training input for latents (1, C, h, w), drawn by the family's own timestep rule."""
+        x0 = latents.float()
+        t = self._sample_t(generator, min_t, max_t)
+        noise = torch.randn(x0.shape, generator=generator).to(x0.device)
+        return {"t": t, "xt": sampling.noise_scaling(torch.as_tensor(t), noise, x0)}
+
+    def predict(self, dit, state: dict, cond: dict):
+        """The model's prediction at a ``noise_latents`` state for this conditioning (batched dict)."""
+        return self._velocity(dit, state["xt"], state["t"], cond)
 
     def training_loss(self, dit, latents, cond: dict, generator, *, min_t: float = 0.0,
                       max_t: float = 1.0, refs=None, diff_ref=None, diff_weight: float = 0.0,
@@ -552,13 +602,10 @@ class SenseNovaU16Driver(FamilyDriver):
         if loss_mask is not None or prior is not None:
             raise RuntimeError("SenseNova U1.6 takes no loss mask, and no prior outside one "
                                "(not_offered: masked_training)")
-        x0 = latents.float()
-        t = self._sample_t(generator, min_t, max_t)
-        noise = torch.randn(x0.shape, generator=generator).to(x0.device)
-        xt = sampling.noise_scaling(torch.as_tensor(t), noise, x0)
-        pred = self._velocity(dit, xt, t, cond)
-        target = self.map_target(x0, {"t": t, "xt": xt})
-        return F.mse_loss(pred, target), {"t": t}
+        state = self.noise_latents(latents, generator, min_t=min_t, max_t=max_t)
+        pred = self.predict(dit, state, cond)
+        target = self.map_target(latents.float(), state)
+        return F.mse_loss(pred, target), {"t": state["t"]}
 
     def stack_conds(self, conds: list):
         """B pictures' batch_cond dicts (each batch 1) -> one dict with a batch of B, or None when
@@ -591,7 +638,7 @@ class SenseNovaU16Driver(FamilyDriver):
             vs = [c[k] for c in conds]
             if not all(torch.is_tensor(v) and v.shape == vs[0].shape for v in vs):
                 return None
-            if k in ("prefix_keys", "prefix_values"):
+            if k in _PREFIX_KV:
                 out[k] = torch.cat(vs, dim=1)                    # the batch axis inside the layer stack
             elif k == "prefix_time":
                 out[k] = torch.cat([v.reshape(1) for v in vs])   # one value a picture -> (batch,)
@@ -620,18 +667,14 @@ class SenseNovaU16Driver(FamilyDriver):
             raise RuntimeError("SenseNova U1.6 takes no loss mask, and no prior outside one "
                                "(not_offered: masked_training)")
         n = latents.shape[0]
-        x0s, xts, ts = [], [], []
-        for i in range(n):
-            x0 = latents[i:i + 1].float()
-            t = self._sample_t(generator, min_t, max_t)
-            noise = torch.randn(x0.shape, generator=generator).to(x0.device)
-            x0s.append(x0)
-            xts.append(sampling.noise_scaling(torch.as_tensor(t), noise, x0))
-            ts.append(t)
-        pred = self._velocity(dit, torch.cat(xts), ts, cond)
+        states = [self.noise_latents(latents[i:i + 1], generator, min_t=min_t, max_t=max_t)
+                  for i in range(n)]
+        pred = self.predict(dit, {"xt": torch.cat([s["xt"] for s in states]),
+                                  "t": [s["t"] for s in states]}, cond)
         per = torch.stack([F.mse_loss(pred[i:i + 1].float(),
-                                      self.map_target(x0s[i], {"t": ts[i], "xt": xts[i]}))
+                                      self.map_target(latents[i:i + 1].float(), states[i]))
                            for i in range(n)])
+        ts = [s["t"] for s in states]
         return per.sum() / n, {"t": sum(ts) / n, "per": per, "ts": ts}
 
     def map_target(self, latents, state: dict):
@@ -652,6 +695,26 @@ class SenseNovaU16Driver(FamilyDriver):
         return torch.randn((1, 3, height, width),
                            generator=torch.Generator().manual_seed(seed))
 
+    @staticmethod
+    def _home_speed_lora(dit, device):
+        """Put the preview speed LoRA on the device this render runs on.
+
+        The trainer parks it on the host between preview rounds and re-homes it before rendering,
+        taking the device from the DiT's first parameter. On the resident int8 build that parameter
+        IS the parked adapter: the ConvRot weights are buffers, so block 0's ``q_proj`` adapter
+        leads the parameter list from the host. Measured on the published file with the vendor's
+        8-step adapter loaded — first parameter ``cpu``, the render ``cuda:0``, and the first
+        preview of every epoch dying in ``F.linear`` with the adapter still on the host. The family
+        already keeps its own answer to where the DiT runs (``_compute_device``, above); the
+        adapter now takes the same answer as the sample does, so the move and the render cannot
+        disagree about where the render is.
+        """
+        from fizgig.families.train import SPEED          # a driver reaching shared internals: minimax/driver.py:336
+        for m in dit.modules():
+            adapters = getattr(m, "adapters", None)
+            if isinstance(adapters, nn.ModuleDict) and SPEED in adapters:
+                adapters[SPEED].to(device)
+
     @torch.no_grad()
     def generate(self, dit, cond: dict, width: int, height: int, *, steps: int, seed: int,
                  cfg: float = 1.0, neg_cond=None, sigmas=None, options=(), noise=None,
@@ -668,11 +731,16 @@ class SenseNovaU16Driver(FamilyDriver):
 
         CFG is two forwards and a blend, not a doubled batch: the prefix conditioning is one
         caption's, and batching the guidance pair would need the negative's prefix resized to the
-        positive's token count — padding, which is exactly what ``encode_text`` refuses. The
-        sample itself is kept in float32 and cast per call (``_velocity``) and costs nothing at three
-        channels. It is drawn on the CPU — ``initial_noise``'s house convention — and moves to the card
-        once, before the loop: the velocity that updates it every step comes back there, and the update
-        is ``x = x + (sigma_next - sigma) * v``.
+        positive's token count — padding, which is exactly what ``encode_text`` refuses.
+
+        The sample is drawn on the CPU — ``initial_noise``'s house convention, the same numbers the
+        parity check pins — and is carried in the model's own precision from there: cast to bf16 once
+        before the loop, and every update stays there. That is the reference's path (its
+        ``prepare_noise_inner`` draws float32 and casts to the latent's dtype before sampling), and it
+        is the configuration the parity figures measure: at matched dtype the two implementations sit
+        0.4 % apart on one prediction and about 5 % apart after a full 50-step loop, while each sits
+        4.7 % from its own float32 run. Carrying the state in float32 instead left the live pair in neither case, which
+        is why the same seed gave two different pictures. The update is ``x = x + (sigma_next - sigma) * v``.
         """
         if refs:
             raise RuntimeError("SenseNova U1.6 has no edit (reference-image) conditioning in this port")
@@ -695,18 +763,20 @@ class SenseNovaU16Driver(FamilyDriver):
         shape = (1, 3, height, width)
         if noise is None:
             noise = self.initial_noise(seed, width, height)
-        x = sampling.noise_scaling(schedule[0], noise.float(), torch.zeros(shape)).float()
-        x = x.to(_compute_device(dit, x.device))
+        x = sampling.noise_scaling(schedule[0], noise, torch.zeros(shape)).to(torch.bfloat16)
+        device = _compute_device(dit, x.device)
+        self._home_speed_lora(dit, device)
+        x = x.to(device)
         for i in range(steps):
             if on_step is not None:
                 on_step(i, steps)
             sigma, nxt = float(schedule[i]), float(schedule[i + 1])
-            v = self._velocity(dit, x, sigma, cond)
+            v = self._velocity(dit, x, sigma, cond).to(torch.bfloat16)
             if cfg != 1.0:
                 if neg_cond is None:
                     raise ValueError("SenseNova U1.6 samples with CFG against an encoded negative (the "
                                      "empty prompt's conditioning by default); none was given")
-                v_neg = self._velocity(dit, x, sigma, neg_cond)
+                v_neg = self._velocity(dit, x, sigma, neg_cond).to(torch.bfloat16)
                 v = v_neg + cfg * (v - v_neg)
             x = x + (nxt - sigma) * v
         return x

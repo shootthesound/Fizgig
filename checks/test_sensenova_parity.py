@@ -1,6 +1,8 @@
 """SenseNova U1.6 (fizgig/sensenova): the four parity points, each measured against the reference
 implementation running in this process - token ids, one model prediction, the sigma schedule and the
-resolution-dependent noise scale. CPU, synthetic inputs, no model files and no tokenizer files.
+resolution-dependent noise scale. CPU, synthetic inputs, no model files; the two token flows are also
+replayed over the vendor's own vocabulary, read from the local Hugging Face cache where it is present
+and never downloaded.
 
 The rule this file exists to satisfy is the CHECKLIST's (docs/drivers/CHECKLIST.md:29 and :129):
 "Compare stage by stage (text conditioning, one model prediction, the sigma schedule) from identical
@@ -30,19 +32,15 @@ applies the norm the way the reference wires it - and the prediction now matches
 
 What this file does NOT settle, and why - everything parity-related that this box cannot close:
 
-  * **The vendor vocabulary.** The token comparison pins the two *flows* - the same parts, the same
-    escape pair, the same segmentation, the same `add_special_tokens` and the same per-part
-    `split_special_tokens` - over one synthetic tokenizer, because neither a SenseNova nor a Qwen2
-    tokenizer exists on this box (nothing under ~/.cache/huggingface, and nothing may be downloaded).
-    The ids the two flows produce are the synthetic tokenizer's ids, not the vendor's, so this file
-    must not be read as "the port maps 'cat' to 3610". To close it for real: load the vendor
-    tokenizer (its 293 added ids run 151643-151936) and diff `prompts.prompt_input_ids(tok, caption)`
-    against `SenseNovaTokenizer.tokenize_with_weights(clip, caption)` on the same captions. ComfyUI's
-    own bundled `qwen25_tokenizer` is not a substitute - it carries no `added_tokens.json`, which is
-    why the reference injects 13 named extras and 254 fake pads in code
-    (comfy/text_encoders/sensenova.py:87-110) while the vendor repo ships them as vocabulary.
   * **The render.** Same noise, same prompt, same steps and CFG in both; the picture-level diff.
     Needs the card.
+
+The vendor vocabulary is settled where the machine carries it: the last test in section 1 replays both
+flows over the cached snapshot of the vendor repo (its 293 added ids run 151643-151936), which is the
+step the synthetic tokenizer can only imitate. ComfyUI's bundled `qwen25_tokenizer` is not a
+substitute - it carries no `added_tokens.json`, which is why the reference injects 13 named extras
+and 254 fake pads in code (comfy/text_encoders/sensenova.py:87-110) while the vendor repo ships them
+as vocabulary, and why the port loads the vendor repo. Where the cache is absent, that test skips.
 """
 
 import os
@@ -311,7 +309,8 @@ def test_both_flows_tokenise_a_plain_caption_to_the_same_ids():
         assert port_ids == ref_ids, (
             "prompt_input_ids({!r}) disagrees with the reference's tokenize_with_weights at index {}"
             .format(caption, _first_mismatch(port_ids, ref_ids)))
-        assert len(port_ids) > 100, "the card alone should dominate this stream"
+        assert len(port_ids) > 50 * len(tokenizer.encode(caption)), \
+            "the card alone should dominate this stream"
 
 
 def test_both_flows_tokenise_the_empty_caption_to_the_same_ids():
@@ -406,6 +405,60 @@ def test_the_important_token_escape_pair_is_the_reference_s():
     assert port_ids == ref_ids, (
         "a caption with escaped parentheses tokenises differently from the reference at index {}"
         .format(_first_mismatch(port_ids, ref_ids)))
+
+
+def _vendor_tokenizer():
+    """The vendor tokenizer, read from the local Hugging Face cache - never from the Hub.
+
+    The tests above pin the two flows over a synthetic vocabulary, so no id they produce is the
+    vendor's; this is the step that closes that gap. The cached snapshot's own folder is used rather
+    than the repo id: `from_pretrained(repo_id)` phones the Hub for an etag on every call, and since
+    transformers 4.57 a large-vocabulary Qwen loader asks the Hub whether the repo is a Mistral model
+    unless the source is a local directory - so a cached Qwen tokenizer still failed offline (#174).
+    No check may download anything, so where the machine carries no such cache this skips, which is
+    the `_reference_root` shape: the flows stay pinned synthetically rather than the file dying.
+    """
+    from fizgig.utils.hf_cache import cached_snapshot_dir
+    from transformers import Qwen2Tokenizer
+    folder = cached_snapshot_dir("sensenova/SenseNova-U1.6-8B-MoT")
+    if folder is None:
+        pytest.skip("no cached vendor tokenizer (sensenova/SenseNova-U1.6-8B-MoT) under the Hugging Face "
+                    "cache - the two flows are pinned over the synthetic vocabulary above; this arm "
+                    "replays them on the vendor's own")
+    return Qwen2Tokenizer.from_pretrained(folder)
+
+
+def test_the_vendor_tokenizer_maps_the_flows_to_the_same_ids():
+    """The port's flow and the reference's, over the vocabulary the family actually conditions on.
+
+    Four captions: a plain one, the empty caption (the unconditional prompt - one part, not three),
+    one that types a protocol tag, and a long one that runs the card's BPE merges well past the first
+    hundred tokens. Exact equality, as everywhere in this file - these ids are what every conditioning
+    is built from.
+
+    What the vendor vocabulary adds over the synthetic one is named here rather than pinned in an
+    assertion, because a check's literals are inputs (checks/AGENTS.md): the per-call
+    `split_special_tokens` splits specials into pieces, so a typed "<img>" in the user part reaches
+    the model as BPE characters, while the card's own "<img>" - a part the reference never splits -
+    stays a single added-token id. Both flows make the identical calls, so they agree either way;
+    the measured numbers are written up in the pull request.
+    """
+    tokenizer = _vendor_tokenizer()
+    identifier = _reference_embedding_identifier()
+    plain = "a cat"
+    long_caption = ("A portrait photograph of a weathered fisherman in a yellow raincoat, standing on "
+                    "the bow of a small boat at dawn, gulls wheeling behind him, soft morning light.")
+    for caption in (plain, "", "a <img> cat", long_caption):
+        port_ids = prompts.prompt_input_ids(tokenizer, caption)
+        ref_ids = _reference_ids(tokenizer, caption, identifier)
+        assert port_ids == ref_ids, (
+            "prompt_input_ids({!r}) disagrees with the reference's tokenize_with_weights at index {} "
+            "over the vendor vocabulary".format(caption, _first_mismatch(port_ids, ref_ids)))
+    # the card dominates the plain caption's stream, and a longer caption adds to it rather than
+    # replacing it - so none of the equalities above is comparing three tokens.
+    assert len(prompts.prompt_input_ids(tokenizer, plain)) > 50 * len(tokenizer.encode(plain))
+    assert (len(prompts.prompt_input_ids(tokenizer, long_caption))
+            > len(prompts.prompt_input_ids(tokenizer, plain)))
 
 
 # --------------------------------------------------------------------------------- 2. one prediction

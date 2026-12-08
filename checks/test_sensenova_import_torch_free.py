@@ -132,16 +132,15 @@ def test_description_imports_with_torch_blocked():
 def test_the_finder_blocks_a_description_that_imports_torch(tmp_path):
     """The failure half of the proof: a module that does `import torch` at top level is refused with the
     module named, so the finder is shown to block rather than to be bypassed by the sys.modules cache."""
+    # tmp_path is a fresh per-test directory, so the scratch module is temporary by construction:
+    # never in checks/ or src/fizgig/families/, and no cleanup needed.
     scratch = tmp_path / "sensenova_scratch_torchy.py"
     scratch.write_text(
         "import torch  # at the top level, exactly as a description must not\n"
         "from fizgig.families.description import FamilyDescription\n"
         "SENSENOVA_SCRATCH = FamilyDescription(key='sensenova_scratch', arch_id='sensenova_scratch',\n"
         "                                      display_name='Scratch', gui_label='Scratch')\n")
-    try:
-        code, out = _probe("scratch", str(tmp_path), "sensenova_scratch_torchy")
-    finally:
-        scratch.unlink()      # temporary by construction: never in checks/ or src/fizgig/families/
+    code, out = _probe("scratch", str(tmp_path), "sensenova_scratch_torchy")
     assert code == 0, out
     assert "REJECTED sensenova_scratch_torchy:" in out, out
     assert "blocked by the test finder" in out, out      # the finder raised, not a missing package

@@ -20,7 +20,6 @@ the mask asks anything of them beyond what the flow calls.
 """
 import inspect
 import os
-import re
 
 import pytest
 import torch

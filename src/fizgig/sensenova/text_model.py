@@ -258,7 +258,7 @@ class SenseNovaUnderstandingModel(nn.Module):
         # The resident embedding exposes `weight` only as an on-demand decode: reading it here would
         # materialize 1.16 GiB per caption just to learn the device. Its int8 rows are a buffer, and
         # `to(device)` moves parameters and buffers together, so either answer names the same card.
-        codes = next(backbone.embed_tokens.buffers(), None)      # a resident embedding's int8 rows
+        codes = next(backbone.embed_tokens.buffers(), None)
         device = codes.device if codes is not None else backbone.embed_tokens.weight.device
         if text_input_ids.device != device:
             text_input_ids = text_input_ids.to(device)

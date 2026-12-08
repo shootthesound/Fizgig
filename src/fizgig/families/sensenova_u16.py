@@ -44,17 +44,9 @@ Two things are deliberately absent, and the absence is the finding rather than a
   No licence text. `sensenova/SenseNova-U1.6-8B-MoT` is apache-2.0 and the Comfy-Org build inherits it;
   docs/SENSENOVA_U16.md is the only place that may say so, and no hint or `model_note` here carries any.
 """
-from .description import FamilyDescription, LoRAFormat, ModelFile, SamplingSettings
+from .description import FamilyDescription, LoRAFormat, ModelFile, SamplingSettings, SpeedLoRA
 # No model code is imported here at all: checks/test_sensenova_import_torch_free.py keeps proving this
 # description loads from a fresh interpreter with torch blocked at the import hook.
-
-# What the Optimizer Args box is filled with when Muon is picked — `training/optimizers.py`'s
-# MUON_DEFAULT_ARGS spelled out, because that module does `import torch` at its top and a description
-# may not (families/AGENTS.md: "Never import torch (or a driver) from a description module"; eight
-# other descriptions do import it from there, which the same list says they may not). The
-# literal cannot drift from the shared one: checks/test_optimizers.py's CHOSEN entry compares this
-# preset's arguments to MUON_DEFAULT_ARGS, so editing either one alone turns the suite red.
-_MUON_ARGS = "adjust_lr_fn=match_rms_adamw weight_decay=0.01 momentum=0.95 nesterov=True ns_steps=5"
 
 _VENDOR = "sensenova/SenseNova-U1.6-8B-MoT"     # the vendor repo: config, weights and tokenizer
 _COMFY = "Comfy-Org/SenseNova-U1"               # Comfy-Org's build of it — the form this family loads
@@ -72,12 +64,11 @@ _ADAPTER = "loras/sensenova_u1.6_8b_mot_8step_lora_bf16.safetensors"
 #       refuses a bf16 file by name (driver.load_dit). A third download the app then rejects is
 #       a worse silent-no than no download at all, so there is no alt row and no alt label.
 #     loras/sensenova_u1.6_8b_mot_8step_lora_bf16.safetensors         814,855,596 B — the vendor's 8-step
-#       adapter. It is the second sampling arm below, but deliberately NOT a `speed_loras` entry yet:
-#       that would surface a Speed-ups tick, a strength box and preview behaviour nobody has judged on
-#       a card. Judging it is a card measurement, and the adapter's resolution scaling rides on it
-#       as a FamilyOption. It is
-#       also the measurement behind the LoRA naming further down — 882 tensors over exactly 294 block
-#       Linears, rank 128, a 0-dim BF16 alpha of 8.0 on each, and nothing outside those 294.
+#       adapter: the `speed_loras` entry below, and the file the second sampling arm loads. Its
+#       numbers come off the released workflow (node 27 at strength 1, nodes 35 and 38 at 8 steps and
+#       CFG 1), and its header is the measurement behind the LoRA naming further down — 882 tensors
+#       over exactly 294 block Linears, rank 128, a 0-dim BF16 alpha of 8.0 on each, and nothing
+#       outside those 294. Fetched with the family, like every other speed LoRA here.
 #     README.md, .gitattributes — not model files.
 #
 #   sensenova/SenseNova-U1.6-8B-MoT
@@ -101,31 +92,30 @@ _ADAPTER = "loras/sensenova_u1.6_8b_mot_8step_lora_bf16.safetensors"
 # second download for this family, since whether the driver's text loader accepts a PE build at all is
 # not known here. Prompt enhancement itself is unmeasured.
 
-def _preset(rank=32, lr=1e-4, epochs=30, mp="1.0"):
+def _preset(rank=32, lr=1e-5, epochs=30, mp="1.0"):
     """The Training-tab preset's values, in the standard layer's keys — the shape moss_image.py:39 uses.
 
-    Rank 32 with alpha matching, on Muon, at a flat 1e-4: what the community trains this model with.
-    ai-toolkit's `sensenova_u16` architecture ships LoRA rank 32 / alpha 32 with AdamW8Bit at 1e-4,
-    batch 1 and a 3000-step budget (RunComfy's *SenseNova U1.6 LoRA Training* guide, 30 Nov 2026);
-    the same rank and rate turn up in the upstream style-training experiments
-    (github.com/OpenSenseNova/SenseNova-U1#325); and the runs this port measured on a card used
-    exactly rank 32 / alpha 32 at 1e-4 (`user_data/gpu-figures/runs`, 4 Dec 2026). Muon's step is
-    matched to AdamW's (`adjust_lr_fn=match_rms_adamw`), so the rate carries over unchanged — Fibo
-    2.0 reasons the same way at fibo2.py:297.
+    Rank 32 with alpha matching, as the community trains this model: ai-toolkit's `sensenova_u16`
+    architecture ships LoRA rank 32 / alpha 32, batch 1 and a 3000-step budget (RunComfy's
+    *SenseNova U1.6 LoRA Training* guide, 30 Nov 2026), and the same rank turns up in the upstream
+    style-training experiments (github.com/OpenSenseNova/SenseNova-U1#325).
 
-    Flat rather than adaptive, because `adaptive_lr` is off for this family (see `not_offered`).
-    Thirty epochs saved every one is the house pattern; the community's 3000 steps are roughly 100
-    epochs on a 30-picture dataset, so a longer run is a settings change and not a preset one, and
-    every epoch is saved to pick from.
+    On Automagic v3 at its own 1e-5 starting rate, not on Muon: Muon ran on the card across the
+    arms (`scratch-user/u16-runs`, rank 32 / alpha 32, 2 epochs each) — A and B on the adaptive
+    band from 2e-4, C flat at 1e-4 — and did not reach likeness even over more epochs at 1e-4,
+    while Automagic v3 did at 1e-5. It owns its rate (`training/optimizers.py:owns_its_rate`), so
+    Adaptive LR, per-image LR and the look warm-up stand down and the Learning Rate box carries the
+    value it starts from — the shape minimax_image.py:61 and minimax.py:24 have. Thirty epochs
+    saved every one is the house pattern, and every epoch is saved to pick from.
     """
     return {
         "NETWORK_DIM": rank, "NETWORK_ALPHA": rank, "NETWORK_TYPE": "LoRA (standard)", "LEARNING_RATE": lr,
         "MAX_TRAIN_EPOCHS": epochs, "SAVE_EVERY_N_EPOCHS": 1, "SEED": 42,
-        "ADAPTIVE_LR": False, "ADAPTIVE_LR_MIN": "1e-4", "ADAPTIVE_LR_MAX": "4e-4",
-        "OPTIMIZER_TYPE": "muon", "OPTIMIZER_ARGS": _MUON_ARGS, "GRADIENT_ACCUMULATION": 1,
+        "ADAPTIVE_LR": False,
+        "OPTIMIZER_TYPE": "automagic3", "OPTIMIZER_ARGS": "", "GRADIENT_ACCUMULATION": 1,
         "MAX_GRAD_NORM": 1.0, "DATASET_MEGAPIXELS": mp, "BLOCKS_SWAP": "Auto (detect from GPU)",
         "FAMILY_PRECISION": "Auto (fits your free VRAM)", "FAMILY_EMA": "0.98 (recommended)",
-        "KREA2_LOSS_WATCH": False, "KREA2_PER_IMAGE_LR": False, "KREA2_AUTO_RECAPTION": False,
+        "KREA2_LOSS_WATCH": True, "KREA2_PER_IMAGE_LR": False, "KREA2_AUTO_RECAPTION": False,
         "KREA2_WARMUP_LOOK": False, "FAMILY_EDIT": False, "FAMILY_SLIDER": False, "FAMILY_FAST_ID": False,
     }
 
@@ -146,9 +136,12 @@ SENSENOVA_U16 = FamilyDescription(
     media=("photo",),
     experimental=True,
 
-    # Start warns when a LoRA's rate sits outside this band (launch.py:616) — a third of the preset's
-    # 1e-4 to three times it, the span every family that declares bands uses. "lora" only: this family
-    # offers no slider and no edit preset, and no fine-tune at all.
+    # Start warns when a LoRA's rate sits outside this band (launch.py:616). The span is Vimoo's, to the
+    # digit; Fibo 2 carries the same top under a 3e-5 floor. It is NOT a third-to-three-times of this
+    # family's own preset any more — the preset runs Automagic v3 at 1e-5, and Automagic owns its rate, so
+    # the check is skipped for it (launch.py:613's guard) and the band only ever answers a hand-set rate on
+    # an optimizer that does not set one. "lora" only: this family offers no slider and no edit preset, and
+    # no fine-tune at all.
     start_lr_bands=(("lora", 3.3e-5, 3e-4),),
 
     # ---- model files: the SDXL single-file shape (sdxl.py:54-72) ---------------------------------
@@ -205,6 +198,29 @@ SENSENOVA_U16 = FamilyDescription(
             hint="Nothing to set: the text encoder is the understanding branch of the same file — the "
                  "same 42 layers with the generation-side names dropped. It ships in the checkpoint "
                  "above.",
+        ),
+        # A default download, like every other speed LoRA in the house (krea2.py:56-58,
+        # moss_image.py:108-111, qwen_image.py:80, fibo2.py:101, minimax.py:245, anima.py:76 — all
+        # `fetch_optional=False`): it joins the DiT row the Download button already fetches, and the
+        # 0.81 GB is what the family pays for having the arm. The Samples tab's strength box, not the
+        # fetch, is what decides whether a preview uses it.
+        ModelFile(
+            pref_key="sensenova_turbo_lora",
+            label="Turbo LoRA (8-step)",
+            required=False,
+            repo=_COMFY,
+            path=_ADAPTER,
+            size_gb=0.81,
+            note="The vendor's 8-step adapter — the file the released workflow's Turbo arm loads.",
+            role="speed_lora",
+            fetch_optional=False,
+            hint="Comfy-Org's copy of the vendor's 8-step DMD adapter (its header records a DMD EMA "
+                 "checkpoint off a 65,000-step run). Fetched with the family; the Samples tab's Turbo "
+                 "strength box decides whether previews use it — 1 renders in 8 steps at CFG 1, 0 "
+                 "keeps the Quality arm's 50 steps at CFG 4. Previews only — it never touches the "
+                 "saved LoRA.",
+            download_note="~0.81 GB - Comfy-Org/SenseNova-U1, loras/"
+                          "sensenova_u1.6_8b_mot_8step_lora_bf16.safetensors",
         ),
     ),
 
@@ -338,9 +354,9 @@ SENSENOVA_U16 = FamilyDescription(
             name="Turbo (8-step adapter)", steps=8, cfg=1.0, sampler="euler", scheduler="simple",
             negative_prompt=True,
             note="The template's Turbo arm: node 27's LoraLoaderModelOnly hangs off switch 41's "
-                 "on_true, and nodes 35 and 38 bring 8 steps at CFG 1. Not a speed_loras entry yet — "
-                 "surfacing one would bring a Speed-ups tick, a strength box and preview behaviour "
-                 "that nobody has judged on a card.",
+                 "on_true, and nodes 35 and 38 bring 8 steps at CFG 1. It is also the `speed_loras` "
+                 "entry below, so the Samples tab can render it — the arm's numbers are the "
+                 "workflow's, its taste is still unjudged on a card.",
             source=_TEMPLATE + " nodes 35 (PrimitiveInt 8), 38 (PrimitiveFloat 1.0), 27 "
                    "(LoraLoaderModelOnly sensenova_u1.6_8b_mot_8step_lora_bf16, strength 1)",
         ),
@@ -360,6 +376,38 @@ SENSENOVA_U16 = FamilyDescription(
     samples_text=(("sampler", "euler on the simple scheduler (in ComfyUI: euler / simple) — both are "
                               "hard-coded in the released workflow; only steps and CFG move between "
                               "the Quality and Turbo arms"),),
+
+    # ---- the vendor's speed LoRA -----------------------------------------------------------------
+    # The second sampling arm as a first-class entry so the Samples tab can offer it. Nothing here is
+    # picked: the arm's own numbers, and 1.0 is the vendor's operating point because the loader scales
+    # an adapter by alpha/rank (lora.py:554) against this file's alpha 8.0 on rank 128. Unmeasured is
+    # whether the renders please — nobody has looked at the 8-step arm on a card — which is what the
+    # strength box (0 = off) is for. No `preview_speed_strength` and no `preview_speed_steps`: the
+    # entry's own 1.0 and 8 are the workflow's numbers, so there is nothing to override.
+    speed_loras=(
+        SpeedLoRA(
+            name="SenseNova U1.6 Turbo LoRA (8-step)",
+            repo=_COMFY,
+            file=_ADAPTER,
+            pairs_with="SenseNova U1.6 (INT8 ConvRot)",
+            strength=1.0,
+            settings=SamplingSettings(
+                "Turbo 8-step", steps=8, cfg=1.0, sampler="euler", scheduler="simple",
+                negative_prompt=True,
+                note="8 steps at CFG 1, euler on the simple scheduler — the released workflow's Turbo "
+                     "arm exactly, negative branch kept because the template wires one.",
+                source=_TEMPLATE + " nodes 27 (LoraLoaderModelOnly strength 1), 35 (PrimitiveInt 8), "
+                       "38 (PrimitiveFloat 1.0), 16 and 67 (KSampler euler/simple)"),
+            pref_key="sensenova_turbo_lora",
+            source=f"https://huggingface.co/{_COMFY}",
+        ),
+    ),
+    # The binding that makes the entry live: form.py:778, launch.py:1419 and preview_worker.py:106 all
+    # reach a speed LoRA through preview_speed(), and it returns None unless this names it. The
+    # Samples tab's Turbo strength box is on from here: its default 1.0 is the vendor's, and 0 puts
+    # every preview back on the Quality arm.
+    preview_speed_lora="SenseNova U1.6 Turbo LoRA (8-step)",
+
     # No family options. The one this family had — a Samples-tab row choosing whether the resolution
     # noise scale follows the render or the size the LoRA trained at — is gone: the reference has no
     # such choice, and the alternative could not be tested on fixed weights. sampling.py records it.
@@ -392,60 +440,27 @@ SENSENOVA_U16 = FamilyDescription(
     ),
 
     # ---- what this family does not offer, and why ------------------------------------------------
-    # Six of the twelve wanted abilities are ON by default in FamilyDescription, so saying they are not
-    # offered means switching them off here as well — otherwise test_family_abilities.py:39-44 fails the
-    # description for listing an ability it offers, and the deferral is a comment instead of a decision.
-    # PR 1 earns none of them: its driver implements the load, encode, per-picture loss and block map,
-    # and nothing else, and none of these six has a U16 measurement behind it.
-    adaptive_lr=False,
-    loss_watch=False,
-    caption_dropout=False,
-    resolution_stages=False,
-    detail_crops=False,
-    training_maps=False,
+    # The seven shared training features Maintainer Response #3 asked to switch on (7 Dec 2026) are
+    # back at their FamilyDescription defaults: Adaptive LR, the per-image loss watch, caption
+    # dropout, the resolution stages, detail crops, the training maps and subject isolation (DOP).
+    # The two that reach the model through driver.noise_latents and driver.predict — the shared DOP
+    # pass (families/train.py:713) and the training maps — now find them implemented, and the
+    # per-picture loss is built from the same pair.
 
-    # The Subjects card's "Your subject and other people" is off here as well: DOP, and the Fizgig LoRA Isolation
-    # built on top of it, both run through driver.noise_latents and driver.predict (families/train.py:_dop_step,
-    # :713), and this driver implements neither. The base's NotImplementedError is the honest answer, but it lands
-    # mid-run — after the cache, not at Start — so the card must not offer it. One field closes the path:
-    # form.py:1413 hides the row and forces a saved tick off, and launch.dop_on (:1922) is what decides whether
-    # --dop reaches the trainer at all (launch.py:1225). It is deliberately NOT a not_offered line:
-    # checks/test_family_abilities.py:40 admits only the sixteen ability fields, and subject_isolation is not one
-    # of them. The precedent is acestep.py:65 (songs: no people in a picture to keep apart); the subject folders
-    # themselves are Multi Concept's — a dataset feature — and stay on.
-    subject_isolation=False,
-
-    # checks/test_family_abilities.py knows sixteen abilities; fifteen are listed here with their
+    # checks/test_family_abilities.py knows sixteen abilities; nine are listed here with their
     # reasons. batch_training is offered rather than listed: a card run measured what a second
-    # picture costs and ran two, though Auto still picks one until throughput is measured. Eleven of
+    # picture costs and ran two, though Auto still picks one until throughput is measured. Five of
     # the listed ones are "wanted" — at least half the picture families have them — and the audit fails
     # a picture family that lacks one silently (the ability audit of 6 Nov 2026). The other four sit below the
     # threshold; they are recorded too so this list is the family's complete position rather than the
     # selected few, and so adding a sixteenth picture family cannot move the threshold out from
     # under it.
     not_offered={
-        # The six the shared layer switches on by default carry the reason they are turned off.
-        "adaptive_lr": "off here (it is on by default): Adaptive LR's plateau detector reads the "
-                       "per-epoch loss against a reference curve, and there is no U16 reference loss to "
-                       "compare it with — the card runs logged loss, not a comparison",
-        "loss_watch": "off here (it is on by default): the per-image loss watch has no U16 reference "
-                      "curve to watch against, and no per-image loss has been logged on a card",
-        "caption_dropout": "off here (it is on by default): a share of steps trains on the empty "
-                           "caption's encoding, and U1.6's conditioning is a prefix K/V over a fixed "
-                           "system message — no empty-caption variant of it has been built or measured",
-        "resolution_stages": "off here (it is on by default): Start at a smaller size blends a "
-                             "smaller-megapixel cache into the full size, and the full size is "
-                             "unverified here (see native_megapixels)",
-        "detail_crops": "off here (it is on by default): a Detail crop is a square crop of a still "
-                        "trained at its own scale; no crop path feeds U1.6's token grid, and none was "
-                        "measured",
-        "training_maps": "off here (it is on by default): the maps draw on a still's latent grid; "
-                         "U1.6's latents are pixel images and no map path was built or measured for it",
         "masked_training": "nothing maps a mask onto U1.6's pixel-space token grid — its latents are "
                            "3-channel images at a merged 32-patch step, not VAE latents — the released "
                            "template has no mask input, and the driver's training_loss takes no loss_mask",
-        "slider_training": "Slider LoRAs need training_loss(diff_ref=, diff_weight=) plus noise_latents "
-                           "and predict; PR 1's driver implements none of them",
+        "slider_training": "Slider LoRAs need the pair weighting in training_loss(diff_ref=, "
+                           "diff_weight=); the driver takes both and refuses them",
         "finetune": "no ft_spec: the INT8 ConvRot build is the only file the loader accepts, and no "
                     "fine-tune target on its folded Linears has ever been run",
         "activation_cache": "Reuse unchanged blocks is a Repair Studio render, and PR 1 ships no U16 "

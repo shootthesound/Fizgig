@@ -73,9 +73,8 @@ from torch.utils.checkpoint import checkpoint
 
 # The reference imports this same helper at model.py:17 and calls it at model.py:734, so the port
 # keeps that direction too: the sampling module owns the rule, the DiT consumes it. A second copy
-# here would be a numeric rule stated in two places, which is the one thing the parity run in todo
-# 11 could not attribute — and ``noise_scale`` 1.0 (the value in the reference's
-# ``sampling_settings``) is fixed there, not threaded in from a caller.
+# here would be a numeric rule stated in two places — and ``noise_scale`` 1.0 (the value in the
+# reference's ``sampling_settings``) is fixed there, not threaded in from a caller.
 from fizgig.sensenova.sampling import resolution_noise_scale
 
 
@@ -245,8 +244,7 @@ def _apply_interleaved_rope(value, positions, theta):
 
 class RMSNorm(nn.RMSNorm):
     """``torch.nn.RMSNorm`` is the class the reference instantiates (``comfy/ops.py:764`` subclasses
-    it), so this is that same module with ``eps`` pinned: ``x * rsqrt(mean(x^2) + eps)`` in
-    float32, the weight applied after the cast back.
+    it), so this is that same module with ``eps`` pinned to ``NORM_EPS``.
 
     It subclasses rather than wraps, because the checkpoint's names are the site names — a wrapper
     would put the parameter at ``input_layernorm.norm.weight`` where the file has

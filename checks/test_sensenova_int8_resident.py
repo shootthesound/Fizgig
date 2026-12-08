@@ -145,7 +145,7 @@ def test_convrot_embedding_is_a_scaled_row_gather():
     dense = dequantize_int8_convrot(q, s, _conf(), out_dtype=torch.bfloat16)
     assert torch.equal(emb.weight, dense)          # the on-demand decode is the table the fill places
     ids = torch.tensor([[3, 7, 11], [5, 1, 95]])
-    assert torch.allclose(emb(ids), dense[ids], rtol=2e-2, atol=2e-2)
+    assert torch.equal(emb(ids), dense[ids])
     assert emb.qdata.dtype == torch.int8 and emb.wscale.dtype == torch.float32
 
 

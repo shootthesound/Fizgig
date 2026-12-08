@@ -123,8 +123,8 @@ def test_ace_steps_own_layout_still_resolves_to_ace_step(tmp_path):
     assert _resolved(path) == "acestep15xl"
     keys, n = _keys(path), len(ACE_STEMS)
     assert _share(ACE, keys, n) == 1.0
-    assert _share(U16, keys, n) == 0.5                       # its four self_attn projections over 32 blocks: exactly
-    #                                                          half the file — U16 clears the floor and still loses
+    # Its four self_attn projections over 32 blocks are exactly half the file — U16 clears the floor and loses.
+    assert _share(U16, keys, n) == 0.5
 
 
 def test_a_layout_no_block_map_matches_resolves_to_nothing(tmp_path):

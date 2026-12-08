@@ -199,7 +199,8 @@ Headless, there is no Preferences tab: **model locations are passed as flags on 
 
 One file carries the model: the understanding copy, the generation copy and the tokenizer are all inside the
 checkpoint, so both cache stages pass it as `--model` and no command here takes a `--vae`. The tokenizer's
-small files (`added_tokens.json`, `merges.txt`, `special_tokens_map.json`, the vocab) come from the vendor
+small files (`added_tokens.json`, `merges.txt`, `special_tokens_map.json`, `tokenizer_config.json`, the
+vocab) come from the vendor
 repo [sensenova/SenseNova-U1.6-8B-MoT](https://huggingface.co/sensenova/SenseNova-U1.6-8B-MoT), which the
 fetcher caches so a run works with the Hub switched off.
 
@@ -909,7 +910,9 @@ To train on the SFT model, pass its DiT as `--dit` with `--family_option base=sf
 family here with no VAE and no separate text encoder: its "latents" are pixel images on a merged 32-patch
 token grid, and the understanding copy that conditions every step lives inside the same file. Both cache
 stages therefore take the checkpoint as `--model`, and the trainer takes it as `--dit`. The GUI's preset is
-rank 32 / alpha 32 on Muon at a flat 1e-4 for 30 epochs, every one saved.
+rank 32 / alpha 32 on Automagic v3 at its own 1e-5 starting rate for 30 epochs, every one saved. Automagic
+owns its rate, so the preset carries no Adaptive LR band and no per-image LR — the Learning Rate box holds
+the value it starts from.
 
 ```bash
 python src/fizgig/families/cache.py --family sensenova_u16 --stage latents --dataset_config my_dataset.toml --model /models/sensenova_u1.6_8b_mot_int8_convrot.safetensors
@@ -922,8 +925,9 @@ python src/fizgig/families/train.py \
   --output_dir ./output_loras/my_subject \
   --output_name my_subject \
   --network_dim 32 --network_alpha 32 \
-  --optimizer_type muon --learning_rate 1e-4 \
+  --optimizer_type automagic3 --learning_rate 1e-5 \
   --max_train_epochs 30 --save_every_n_epochs 1 --seed 42 \
+  --ema_decay 0.98 --max_grad_norm 1.0 \
   --save_state --save_state_on_train_end --keep_last_n_states 2 \
   --precision int8 \
   --sample_prompts sample_prompts.txt --sample_every_n_epochs 1 \
@@ -931,7 +935,7 @@ python src/fizgig/families/train.py \
 ```
 
 `--precision int8` is the build the released checkpoint ships, and the family offers `nf4` beside it
-(`precisions`, sensenova_u16.py:292), so `auto` has a ladder and walks it: on a simulated 12 GiB card the
+(`precisions`, sensenova_u16.py:307), so `auto` has a ladder and walks it: on a simulated 12 GiB card the
 plan is `nf4, block swap 0`, measuring 10,699 MiB, and from 16 GiB up it takes `int8, block swap 0`. With
 previews on — the way a normal run goes — a step peaks at 12.0 GiB at 0.25 MP and 12.7 GiB at 1.0 MP on the
 int8 form, and 10.3 GiB at 1.0 MP on the NF4 one (whole-card readings on an RTX PRO 6000 Blackwell). 12 GB

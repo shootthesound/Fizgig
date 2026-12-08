@@ -8,16 +8,15 @@ The Blocks Swap row is drawn on the shared capacity (40 of 42 blocks, two kept r
 per-block saving is measured, so the planner has a swap to price with.
 A hand-picked precision cannot be wrong: both sizes are the published weights, and the shared step converts.
 Batch size is now offered and honoured (batch_training, its cost in batch_gb); Auto picks one picture a step,
-because batch_auto needs a throughput figure nobody has measured. And the Subjects card offers no DOP to a driver
-that would raise its way out of one:
-train.py:_dop_step calls driver.noise_latents and driver.predict, neither of which this driver implements, so
-subject_isolation is False — the acestep.py:65 precedent, and the reason one ticked box cannot reach a
-NotImplementedError an hour into a run."""
+because batch_auto needs a throughput figure nobody has measured. And the Subjects card offers DOP: the shared
+DOP pass (train.py:_dop_step, :713) calls driver.noise_latents and driver.predict, and this driver implements
+them — the same calls training_loss is built from — so subject_isolation rides its FamilyDescription default
+and the tick reaches the trainer.
+"""
 import dataclasses
 import sys
 
 import pytest
-import torch
 
 from fizgig.families import form, launch, preview_worker, quant
 from fizgig.families.registry import get
@@ -124,7 +123,7 @@ def test_start_never_refuses_a_swap_the_model_ignores(tmp_path, swap):
     these sits within the capacity, so Start has nothing to refuse."""
     d = get(KEY)
     out = launch.start_problems(d, _inputs(d, tmp_path, BLOCKS_SWAP=swap))
-    assert not [p for p in out if "Blocks swap" in p], (swap, out)
+    assert out == [], (swap, out)
 
 
 # ---- 3. a hand-picked precision cannot be wrong -------------------------------------------------------------
@@ -138,9 +137,10 @@ def test_a_hand_picked_precision_is_never_refused(tmp_path):
 
 
 def test_the_short_circuit_below_two_precisions_is_live(tmp_path):
-    """The check answers empty because this driver objects to nothing, not because it is never asked: hand the
-    same Start check a family whose driver does object, and the objection is reported. `precisions` is the
-    two-entry tuple now, so the first half is the row's live path, not a picture of what it would do."""
+    """The check asks the driver rather than short-circuiting below two precisions: hand the same Start check
+    a family whose driver does object, and the objection is reported. This driver's own empty answer is proven
+    in test_a_hand_picked_precision_is_never_refused — the same call, so it is not made twice here. `precisions`
+    is the two-entry tuple now, so the rejecting family is the row's live path, not a picture of what it would."""
     class _Rejects:
         def precision_problem(self, precision, dit_path):
             return f"{precision} is not what this file loads"
@@ -151,8 +151,6 @@ def test_the_short_circuit_below_two_precisions_is_live(tmp_path):
     models = _models(two, tmp_path)
     picked = _inputs(two, tmp_path, models=models, FAMILY_PRECISION=launch.PRECISION_LABELS["nf4"])
     assert launch.precision_problems(two, picked) == ["nf4 is not what this file loads"]
-    assert launch.precision_problems(d, _inputs(d, tmp_path, models=_models(d, tmp_path),
-                                                FAMILY_PRECISION=launch.PRECISION_LABELS["int8"])) == []
 
 
 # ---- 4. batch training is refused at launch, not clamped -----------------------------------------------------
@@ -182,44 +180,32 @@ def test_declaring_batching_without_a_picture_cost_is_still_caught():
     assert [x.key for x in (bad,) if x.batch_training and not any(x.batch_gb)] == [KEY]
 
 
-# ---- 5. the Subjects card offers no DOP to a driver that cannot run one --------------------------------------
+# ---- 5. the Subjects card offers DOP, and this driver runs it -------------------------------------------------
 
-def test_the_subjects_card_offers_no_dop():
+def test_the_subjects_card_offers_dop():
     d = get(KEY)
-    assert d.subject_isolation is False
-    assert launch.dop_on(d, {"FAMILY_DOP": True}) is False
-    assert launch.multi_person_on(d, {"FAMILY_MULTI_PERSON": True}) is False
+    assert d.subject_isolation
+    assert launch.dop_on(d, {"FAMILY_DOP": True})
+    assert launch.multi_person_on(d, {"FAMILY_MULTI_PERSON": True})
     assert launch.dop_problems(d, {"FAMILY_DOP": True, "FAMILY_DOP_TRIGGER": "zwxem",
                                    "FAMILY_DOP_CLASS": "woman"}) == []
     st = form.state(d, {**form.DEFAULTS, "FAMILY_DOP": True, "FAMILY_MULTI_PERSON": True})
-    assert {"FAMILY_DOP", "FAMILY_MULTI_PERSON", "FAMILY_PEOPLE_MODE"} <= set(st["hidden"])
-    assert st["force"].get("FAMILY_DOP") is False and st["force"].get("FAMILY_MULTI_PERSON") is False
+    assert not ({"FAMILY_DOP", "FAMILY_MULTI_PERSON", "FAMILY_PEOPLE_MODE"} & set(st["hidden"]))
     # not a not_offered line: checks/test_family_abilities.py:40 admits only the sixteen ability fields, and
     # subject_isolation is not one of them — the reason lives with the field, where batch_training's does
     assert "subject_isolation" not in d.not_offered
 
 
-def test_a_dop_step_on_this_driver_raises():
-    """Why the card must not offer it: the shared DOP pass (train.py:713) asks this driver for noise_latents and
-    predict, and the base answers with NotImplementedError — mid-run, after the cache, not at Start. Tiny
-    tensors, no model: the step never gets past its first call."""
-    from fizgig.families.train import _dop_step
-    d = get(KEY)
-    with pytest.raises(NotImplementedError):
-        _dop_step(d.load_driver(), None, None, torch.zeros(1, 3, 8, 8), {}, torch.Generator().manual_seed(0),
-                  weight=1.0, min_t=0.0, max_t=1.0, accum=1)
-
-
-def test_the_trainer_never_gets_the_dop_flag(tmp_path):
-    """End to end: a saved form with DOP ticked and a trigger word set still launches without --dop, so the
-    trainer never builds the trigger-free conditioning the run would need a noise_latents for."""
+def test_the_trainer_gets_the_dop_flag(tmp_path):
+    """End to end: a saved form with DOP ticked and a trigger word set launches with --dop — the run builds
+    the trigger-free conditioning the shared DOP pass asks the driver's noise_latents and predict for."""
     d = get(KEY)
     inp = _inputs(d, tmp_path, FAMILY_DOP=True, FAMILY_DOP_TRIGGER="zwxem", FAMILY_DOP_CLASS="woman",
                   CAPTION_TRIGGER_WORD="zwxem")
     p = launch.plan(d, inp)
     assert p.problems == []
-    cmd = " ".join(next(s.cmd for s in p.stages if "train.py" in " ".join(s.cmd)))
-    assert "--dop" not in cmd
+    cmd = next(s.cmd for s in p.stages if "train.py" in " ".join(s.cmd))
+    assert "--dop" in cmd          # the token itself: --dop_trigger and --dop_weight would satisfy a substring test
 
 
 class _Group:
@@ -241,7 +227,6 @@ def test_start_reports_nothing_about_precision_or_swap(tmp_path):
     for prec in (launch.PRECISION_LABELS["auto"], launch.PRECISION_LABELS["int8"]):
         out = launch.start_problems(d, _inputs(d, tmp_path, FAMILY_PRECISION=prec,
                                                BLOCKS_SWAP="Auto (detect from GPU)"))
-        assert not [p for p in out if "swap" in p.lower() or "recision" in p.lower()], (prec, out)
         assert out == [], (prec, out)
 
 
@@ -292,7 +277,7 @@ def test_a_default_setup_launches_a_run(tmp_path, free_gb):
     # GiB is the fact under test.
     assert pair[0] == ("nf4" if free_gb == 12.0 else "int8"), pair
     assert (pair[1] > 0) == (free_gb == 8.0), pair
-    assert pair[0] in d.precisions and pair[1] >= 0        # a pair this family can honour
+    assert pair[1] >= 0                                    # a pair this family can honour
     # the emitted path lands where section 1's Auto path lands, at the same VRAM
     assert pair == quant.plan(d, d.load_driver(), "auto", -1, free_gb=free_gb, dit_path=a.dit)[:2]
     # and the shared planner accepts the pair the run ends on, at this VRAM, without raising

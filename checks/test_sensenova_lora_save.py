@@ -1,3 +1,5 @@
+# noqa: SIZE_OK - one file per behavior (checks/ convention): every test here owns "what a save
+# writes for U1.6", and the 287 measured lines are mostly this file's spec docstrings, not code.
 """What the standard save path writes for U1.6: the released adapter's 882 key names, and the
 metadata the readers resolve the file back through.
 

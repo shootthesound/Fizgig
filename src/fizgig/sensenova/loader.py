@@ -300,6 +300,5 @@ def _decode(f, entry: GenerationTensor, dtype: torch.dtype,
     # paid a CPU Hadamard decode and a pageable H2D copy. The decode itself is device-agnostic —
     # ``convrot.rotate`` builds its Hadamard on ``x.device`` (convrot.py:60) — so the only thing the old
     # ``.to(device)`` was buying was the slowness. With ``device=None`` this is the same CPU read it was.
-    dense = decode_int8(f.get_tensor(entry.raw, device=device),
-                        f.get_tensor(entry.scale, device=device), entry.quant, out_dtype=dtype)
-    return dense
+    return decode_int8(f.get_tensor(entry.raw, device=device),
+                       f.get_tensor(entry.scale, device=device), entry.quant, out_dtype=dtype)

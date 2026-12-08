@@ -15,9 +15,9 @@ against them.
 What is deliberately not here: ``load_text_encoder`` past its fill (the tokenizer comes from the
 vendor's Hugging Face repo, and no check of this family may download anything), ``load_dit`` on a
 file that passes its refusals (that is the 16.33 GB build, and no check may allocate it), and the
-deferred abilities — block swap, fine-tune, the workbench engines, sliders, DOP. Where a base method
-carries the refusal, the refusal is asserted, so the surface the family has not built is at least
-named in the suite.
+abilities this port still declines — sliders, edit, masked training, fine-tune, the workbench
+engines — refuse at the base or at the loss, and the noise and predict hooks that training maps and
+subject isolation run through are pinned against the loss's own step.
 """
 import json
 import os
@@ -82,7 +82,7 @@ def pair():
 class _PixelHead(nn.Module):
     """(B, 32, th, tw) -> (B, 3, 32*th, 32*tw): the merged-patch pixel head at test width."""
 
-    def __init__(self, hidden=WIDTH):
+    def __init__(self, hidden):
         super().__init__()
         self.up = nn.Upsample(scale_factor=32)
         self.conv = nn.Conv2d(hidden, 3, 1)
@@ -161,17 +161,27 @@ def test_the_family_shares_block_swap(driver):
     assert driver.send_only_block_swap is True
 
 
-def test_the_deferred_abilities_refuse_at_the_base(driver):
-    """Slider training and DOP need ``noise_latents`` and ``predict``; PR 1's driver has neither.
+def test_the_noise_and_predict_hooks_are_the_losses_own_step(driver, pair):
+    """The two hooks training maps and subject isolation run through are the loss's own step.
 
-    The refusal is the base's, which is what the shared layer expects of an unbuilt ability, and it
-    is asserted so the gap is named in the suite: the description turns ``slider_training`` off, and
-    the DOP tick has to be turned off for this family before a run can reach it.
+    ``noise_latents`` → ``predict`` → ``map_target`` on one draw gives exactly what ``training_loss``
+    gives on the same generator — the two cannot disagree about the family's noise and timestep rules,
+    because ``training_loss`` is built from the same two calls. Pinned so a future refactor cannot
+    quietly separate them.
     """
-    with pytest.raises(NotImplementedError):
-        driver.noise_latents(None, None)
-    with pytest.raises(NotImplementedError):
-        driver.predict(None, None, None)
+    dit, branch = pair
+    te = SenseNovaPrefixEncoder(_Tokenizer(), branch, "cpu")
+    (cond,) = driver.encode_text(te, ["a red fox"])
+    latents = torch.zeros(1, 3, 64, 48)
+    with torch.no_grad():
+        loss, info = driver.training_loss(dit, latents, cond, torch.Generator().manual_seed(3))
+        state = driver.noise_latents(latents, torch.Generator().manual_seed(3))
+        pred = driver.predict(dit, state, cond)
+        target = driver.map_target(latents.float(), state)
+    assert torch.isfinite(state["xt"]).all() and torch.isfinite(pred).all()
+    assert torch.isfinite(target).all() and pred.shape == target.shape == latents.shape
+    assert state["t"] == info["t"]
+    assert torch.equal(torch.nn.functional.mse_loss(pred, target), loss)
 
 
 # ---- the VAE there isn't ------------------------------------------------------------------------
@@ -437,9 +447,10 @@ def test_generate_follows_the_reference_schedule(driver, pair):
     """A run of the sampler on the tiny DiT: the shape, the dtype, the seed, and CFG as a blend of
     two forwards.
 
-    ``generate`` is where the family's conventions meet: the DiT is handed ``1 - sigma``, the sample
-    is carried in float32 whatever the model runs in, and the same seed has to give the same picture
-    or the parity check against the reference cannot be run at all.
+    ``generate`` is where the family's conventions meet: the DiT is handed ``1 - sigma``, the sample is
+    drawn on the CPU in float32 and carried in the model's own precision (bf16) from there, as the
+    reference carries its latent, and the same seed has to give the same picture or the parity check
+    against the reference cannot be run at all.
     """
     dit, branch = pair
     te = SenseNovaPrefixEncoder(_Tokenizer(), branch, "cpu")
@@ -447,7 +458,7 @@ def test_generate_follows_the_reference_schedule(driver, pair):
     cond, neg = driver.encode_text(te, ["a red fox", ""])[:2]
 
     out = driver.generate(dit, cond, 48, 64, steps=4, seed=7, cfg=1.0)
-    assert out.shape == (1, 3, 64, 48) and out.dtype == torch.float32
+    assert out.shape == (1, 3, 64, 48) and out.dtype == torch.bfloat16
     assert torch.isfinite(out).all()
     assert torch.equal(out, driver.generate(dit, cond, 48, 64, steps=4, seed=7, cfg=1.0))
     assert torch.equal(out, driver.generate(dit, cond, 48, 64, steps=4, seed=99, cfg=1.0,
@@ -561,3 +572,33 @@ def test_training_loss_refuses_the_abilities_this_port_does_not_have(driver, pai
         driver.training_loss_batch(dit, latents, cond, gen, loss_mask=torch.ones(1, 1, 64, 48))
     with pytest.raises(RuntimeError, match="slider"):
         driver.training_loss(dit, latents, cond, gen, diff_ref=latents, diff_weight=0.5)
+
+
+def test_dop_cache_prefix_reaches_the_dit_with_the_loader_axis_off(tmp_path, driver, pair):
+    """A DOP / caption-dropout file is read through the shared loader, which puts a batch axis in
+    front of every cached value. This family's prefix already carries the batch inside its block
+    stack, so the extra axis made prefix_keys[index] 5-D against a 4-D attention key (the first DOP
+    step of the 7 Dec 2026 card run). The driver takes it off at the DiT boundary; the ordinary
+    cache layout, which batch_cond already fixed, passes through unchanged.
+    """
+    from fizgig.families import cache as cache_mod, train
+
+    desc = get("sensenova_u16")
+    path = str(tmp_path / "dop.safetensors")
+    prefix = torch.zeros(LAYERS, 1, 8, 7, 128, dtype=torch.bfloat16)
+    cache_mod.save_cond_file(desc, path, "a caption",
+                             {"prefix_keys": prefix, "prefix_values": prefix.clone(),
+                              "prefix_time": torch.tensor(3)}, "item")
+    loaded = train._load_dop_cond(path)
+    assert loaded["prefix_keys"].shape == (1, LAYERS, 1, 8, 7, 128)
+    ready = driver._dit_cond(loaded)
+    assert ready["prefix_keys"].shape == (LAYERS, 1, 8, 7, 128)
+    assert ready["prefix_values"].shape == (LAYERS, 1, 8, 7, 128)
+    assert ready["prefix_time"].shape == (1,)
+    assert driver._dit_cond({"prefix_keys": prefix})["prefix_keys"].shape == prefix.shape
+
+    dit, _ = pair
+    latents = torch.zeros(1, 3, 64, 48)
+    with torch.no_grad():
+        pred = driver.predict(dit, {"xt": latents, "t": 0.4}, ready)
+    assert pred.shape == latents.shape

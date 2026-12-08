@@ -112,7 +112,7 @@ def test_the_row_chunked_decode_is_the_direct_decode():
     direct = dequantize_int8_convrot(codes, scale, CONF, out_dtype=torch.bfloat16)
     assert torch.equal(loader.decode_int8(codes, scale, CONF, rows=1024), direct)
     assert torch.equal(loader.decode_int8(codes, scale, CONF, rows=3000), direct)
-    assert loader.decode_int8(codes, scale, CONF).shape == direct.shape      # under the trigger: direct
+    assert torch.equal(loader.decode_int8(codes, scale, CONF), direct)       # under the trigger: direct
 
 
 def test_the_chunk_trigger_sits_between_the_dit_and_the_embedding():

@@ -32,9 +32,16 @@ class Ideogram46TextEncoder:
         if not self.embed_on_cpu:
             self._te = Qwen21TextEncoder(model_path, device=device, int8=int8, vision=False)
         else:
-            self._te = Qwen21TextEncoder(model_path, device="cpu", int8=True, vision=False)
-            lm = getattr(self._te.model.model, "language_model", self._te.model.model)
+            # bf16 on the CPU, then each Linear quantised ON THE GPU by Qwen 2.1's own INT8 routine, so the weights are
+            # the normal INT8 path's bit for bit (quantised on the CPU they came out 1.4% apart); the table stays put
+            from fizgig.qwen_image21.embedder import _int8_weights
+            self._te = Qwen21TextEncoder(model_path, device="cpu", int8=False, vision=False)
             dev = torch.device(device)
+            lm = getattr(self._te.model.model, "language_model", self._te.model.model)
+            for layer in lm.layers:                 # one layer at a time, parked on the CPU, so the card never holds
+                _int8_weights(layer, "", dev)       # a finished layer beside the next one's float32 temporaries
+                layer.to("cpu")
+                torch.cuda.empty_cache()
             for name, child in lm.named_children():
                 if name != "embed_tokens":
                     child.to(dev)

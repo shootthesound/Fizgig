@@ -133,6 +133,9 @@ IDEOGRAM46 = FamilyDescription(
                "have the same crop and shape."),
     slider_training=True,
     finetune=True,
+    compiles=True,                    # torch.compile of the 34 blocks (driver.compile_targets), as Qwen Image 2.1: the
+    compile_boundary="outside",       # gradient checkpoint outside the compiled blocks, no fullgraph
+    compile_fullgraph=False,
     activation_cache=True,            # Reuse unchanged blocks: generate calls on_step before every step
     # INT8 attention measured 9 Dec 2026 (5090, 1024x1024, 12 steps, INT8 base): 5.10 -> 4.85 s, 1.05x, and the render
     # moves 34 dB PSNR from the reference's SDPA one - too little gain for the drift (Anima kept it at 1.13x)

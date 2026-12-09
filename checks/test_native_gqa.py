@@ -83,18 +83,20 @@ class TestNativeGQA(unittest.TestCase):
             ka.COMPILED_BLOCKS = False
 
             # Compile dit_test with NATIVE_GQA enabled
+            torch._dynamo.reset()
+            torch._dynamo.utils.counters.clear()
             drv.enable_native_gqa(dit_test, True)
             drv.compile_blocks(dit_test, boundary="outside", blocks_to_swap=2)
 
-            for valid_txt in (20, 37):
-                img = torch.randn(1, 64, 64, device=dev, dtype=torch.bfloat16)
+            for img_len, valid_txt in ((64, 13), (64, 16), (64, 20), (64, 37), (96, 41), (96, 48)):
+                img = torch.randn(1, img_len, 64, device=dev, dtype=torch.bfloat16)
                 raw_ctx = torch.randn(1, 64, 4, 128, device=dev, dtype=torch.bfloat16)
                 raw_m = torch.zeros(1, 64, device=dev, dtype=torch.bool)
                 raw_m[:, :valid_txt] = True
                 ctx, txtm = gather_valid_text(raw_ctx, raw_m)
                 t = torch.tensor([0.5], device=dev, dtype=torch.bfloat16)
-                pos = torch.zeros(1, 64 + ctx.shape[1], 3, device=dev, dtype=torch.float32)
-                mask = torch.cat([torch.ones(1, 64, device=dev, dtype=torch.bool), txtm], dim=1)
+                pos = torch.zeros(1, img_len + ctx.shape[1], 3, device=dev, dtype=torch.float32)
+                mask = torch.cat([torch.ones(1, img_len, device=dev, dtype=torch.bool), txtm], dim=1)
 
                 # Reference with NATIVE_GQA=False
                 ka.NATIVE_GQA = False
@@ -123,6 +125,10 @@ class TestNativeGQA(unittest.TestCase):
                     for p1, p0 in zip(net_test.parameters(), net_ref.parameters())
                 )
                 self.assertLess(max_g, 5e-3)
+
+            # 4 blocks across 6 distinct (img_len, valid_txt) shapes should compile at most 2 graphs per block
+            # (8-aligned vs unaligned), never recompiling per caption length.
+            self.assertLessEqual(torch._dynamo.utils.counters["frames"]["ok"], 8)
         finally:
             ka.NATIVE_GQA = old_gqa
             ka.COMPILED_BLOCKS = old_cb

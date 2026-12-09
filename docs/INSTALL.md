@@ -14,7 +14,7 @@ Fizgig ships as a ready-made cloud image: the whole app in a browser tab, not a 
 
 ## Requirements
 
-- **GPU** — NVIDIA RTX 30 / 40 / 50-series, or **AMD Radeon** with ROCm (RDNA1 through RDNA4, Strix Point / Halo, Instinct MI300+). **Klein 9B** trains on 10 GB (the 4-bit base below 16 GB), **Flux 3 Image Klein** and **Krea 2** train on 8 GB, **Fibo 2.0** on 12 GB, **MiniMax H3** on 16 GB, **Qwen Image 2.1** on 10 GB — see [VRAM guidance](#vram-guidance). The fp8 Base's VRAM savings apply on NVIDIA Ada+; on AMD, NF4 and INT8 are the primary quant paths.
+- **GPU** — NVIDIA RTX 30 / 40 / 50-series, or **AMD Radeon** with ROCm (RDNA1 through RDNA4, Strix Point / Halo, Instinct MI300+). **Klein 9B** trains on 10 GB (the 4-bit base below 16 GB), **Flux 3 Image Klein** and **Krea 2** train on 8 GB, **Fibo 2.0** on 12 GB, **MiniMax H3** on 16 GB, **Qwen Image 2.1** on 10 GB, **Ideogram 4.6** on 8 GB — see [VRAM guidance](#vram-guidance). The fp8 Base's VRAM savings apply on NVIDIA Ada+; on AMD, NF4 and INT8 are the primary quant paths.
 - **NVIDIA driver** — 555+ on Windows, 550+ on Linux (CUDA 12.8 wheels).
 - **AMD ROCm** — **Windows:** `install_fizgig_rocm.bat` (supported path; launcher and installer improvements by [@scryptio](https://github.com/scryptio)). **Linux:** `./install_fizgig_rocm.sh`, **highly experimental**: newer gfx such as RDNA4, a desktop compositor sharing the training GPU, and driver resets are common. Use Windows ROCm or NVIDIA Linux for production training. Optional system `amdrocm-amdsmi` gives accurate status-bar VRAM via `amd-smi`.
 - **OS** — Windows 10 / 11 or Linux. macOS handles captioning and image prep; training needs CUDA or ROCm.
@@ -240,6 +240,10 @@ Use **Download models for me** in the MiniMax H3 Image section of Preferences: t
 
 Use the **Download models for me** button in the Qwen Image 2.1 section of the Preferences tab: about 34 GB, plus Krea 2's ~5 GB Qwen3-VL-4B captioner if you don't already have it. Details in [QWEN_IMAGE.md](QWEN_IMAGE.md).
 
+### Ideogram 4.6
+
+Use the **Download models for me** button in the Ideogram 4.6 section of the Preferences tab: about 36 GB (the DiT, Qwen Image 2.1's text encoder and the Flux.2 VAE; files you already have for Qwen Image 2.1 or Klein / Flux 3 are reused), plus Krea 2's ~5 GB captioner if you don't have it. The DiT is gated: accept its licence on [Hugging Face](https://huggingface.co/ideogram-ai/Ideogram-4.6-dev-Comfy) and give Fizgig a token. Details in [IDEOGRAM46.md](IDEOGRAM46.md).
+
 ## VRAM guidance
 
 ### Klein 9B
@@ -286,6 +290,10 @@ Trains on cards down to **12 GB**. Auto picks the int8 base where it fits (22.7 
 ### Qwen Image 2.1
 
 Trains on cards down to **10 GB**. At the presets' 0.5 MP, Auto picks bf16 on 24 GB+, INT8 with no block swap on 12–16 GB, and 4-bit NF4 on 10 GB. See [QWEN_IMAGE.md](QWEN_IMAGE.md).
+
+### Ideogram 4.6
+
+Trains on cards down to **8 GB**. At 0.5 MP, Auto picks bf16 on 32 GB+, INT8 with no block swap on 16–24 GB, 4-bit NF4 on 12 GB, and INT8 with most blocks swapped on 8 GB (previews render at 768 px under 20 GB). Fine-tunes fit 16 GB and up. See [IDEOGRAM46.md](IDEOGRAM46.md).
 
 ### 12 GB cards + previews (Windows): leave the paging file system-managed
 

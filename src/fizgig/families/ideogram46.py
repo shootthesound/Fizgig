@@ -45,7 +45,7 @@ IDEOGRAM46 = FamilyDescription(
     lora_name_suffix="ig46",
     aliases=("ideogram-4.6", "ideogram-4.6-dev"),
     experimental=False,
-    hidden=True,                      # until docs/drivers/CHECKLIST.md passes
+    hidden=False,
 
     model_files=(
         ModelFile("ideogram46_dit", "Ideogram 4.6 DiT", True, _COMFY, "diffusion_models/ideogram_4.6_bf16.safetensors",

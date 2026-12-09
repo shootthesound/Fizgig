@@ -35,6 +35,7 @@ Every script supports `--help` for the full argument list. This document covers 
 - [Flux 3 Image Klein training](#flux-3-image-klein-training)
 - [Fibo 2.0 training](#fibo-20-training)
 - [MOSS-Image training](#moss-image-training)
+- [Ideogram 4.6 training](#ideogram-46-training)
 - [Krea 2 training](#krea-2-training)
 - [MiniMax H3 training](#minimax-h3-training)
 - [MiniMax H3 Image training](#minimax-h3-image-training)
@@ -94,6 +95,14 @@ Headless, there is no Preferences tab: **model locations are passed as flags on 
 | Autoencoder `flux2-vae.safetensors` | vae/ | `--vae` (cache step: `--model`) |
 | Text encoder `qwen3vl_4b_bf16.safetensors` | text_encoders/ | `--text_encoder` (cache step: `--model`) |
 | Turbo LoRA `fibo_2.0_turbo_lora_avg_rank_270_bf16.safetensors` | loras/ | 4-step previews (`--speed_lora`, with `--sample_steps 4 --sample_cfg_scale 1`) |
+
+**Ideogram 4.6** (the DiT is gated: accept its licence and give a token):
+
+| File | Download | Used for |
+|---|---|---|
+| DiT `ideogram_4.6_bf16.safetensors` | [ideogram-ai/Ideogram-4.6-dev-Comfy → diffusion_models](https://huggingface.co/ideogram-ai/Ideogram-4.6-dev-Comfy/tree/main/diffusion_models) (`ideogram_4.6_int8_convrot.safetensors` also loads) | training and previews (`--dit`); quantised to INT8 or NF4 at load when `--precision` asks |
+| Text encoder `qwen3vl_8b_bf16.safetensors` | [Comfy-Org/Qwen-Image-2.1 → text_encoders](https://huggingface.co/Comfy-Org/Qwen-Image-2.1/tree/main/text_encoders) (the same file as Qwen Image 2.1's) | `--text_encoder` (cache step: `--model`) |
+| Autoencoder `flux2-vae.safetensors` | [Comfy-Org/flux2-klein → split_files/vae](https://huggingface.co/Comfy-Org/flux2-klein/tree/main/split_files/vae) (the same file as Klein's and Flux 3's) | `--vae` (cache step: `--model`) |
 
 **MOSS-Image** (none gated):
 
@@ -184,7 +193,7 @@ The quickest way to get every file is the fetcher the Preferences download butto
 
 ## What's family-specific at a glance
 
-Every family trains through the same two scripts — `src/fizgig/families/cache.py` and `src/fizgig/families/train.py`, selected with `--family` (`klein`, `flux3`, `fibo2`, `moss_image`, `krea2`, `minimax`, `minimax_image`, `qwen_image21`, `zimage`, `zimage_base`, `sdxl`, `anima`, `acestep15xl`) — and shares the dataset format, pause/resume, Context LoRA, LoKR, sliders, fine-tuning and the memory planner. What differs:
+Every family trains through the same two scripts — `src/fizgig/families/cache.py` and `src/fizgig/families/train.py`, selected with `--family` (`klein`, `flux3`, `fibo2`, `moss_image`, `ideogram46`, `krea2`, `minimax`, `minimax_image`, `qwen_image21`, `zimage`, `zimage_base`, `sdxl`, `anima`, `acestep15xl`) — and shares the dataset format, pause/resume, Context LoRA, LoKR, sliders, fine-tuning and the memory planner. What differs:
 
 | Feature | Klein 9B | Flux 3 Image Klein | MiniMax H3 | Krea 2 | Qwen Image 2.1 |
 |---|---|---|---|---|---|
@@ -237,7 +246,7 @@ python src/fizgig/families/cache.py --family qwen_image21 --stage text    --data
 python src/fizgig/families/train.py --family qwen_image21 --dataset_config my_dataset.toml ...   # full example below
 ```
 
-Every other family follows the same pattern with its own VAE and text encoder from the [download table](#model-files-where-they-come-from-where-they-go): `--family zimage`, `zimage_base`, `sdxl` (the checkpoint itself as the text step's `--model`), `anima`, `flux3`, `moss_image`, `acestep15xl`.
+Every other family follows the same pattern with its own VAE and text encoder from the [download table](#model-files-where-they-come-from-where-they-go): `--family zimage`, `zimage_base`, `sdxl` (the checkpoint itself as the text step's `--model`), `anima`, `flux3`, `moss_image`, `ideogram46`, `acestep15xl`.
 
 Re-running a cache step is cheap: pass `--skip_existing` to only encode new images. Stale cache files for images that were removed from the dataset are deleted automatically (pass `--keep_cache` to keep them, but see the warning in the next section).
 
@@ -459,6 +468,23 @@ Without `--speed_lora`, previews render on the Dev model: `--sample_steps 30 --s
 - Every saved file (LoRA, Studio save, Extract, fine-tune checkpoint) is in ComfyUI's layout and loads there as it is.
 
 ---
+
+## Ideogram 4.6 training
+
+Ideogram 4.6 trains through the shared cache script and trainer with `--family ideogram46`. You need the three files from the [download table](#model-files-where-they-come-from-where-they-go); the dataset TOML is the same as the other families'. Previews run Ideogram's own sampler: 12 Euler steps on its logit-normal schedule, no CFG (`--sample_cfg_scale 1`, no negative). The LoRA trains the 34 blocks' attention and MLP; training timesteps follow Ideogram's own recipe (logit-normal, mean 1, std 1). Edit LoRAs take before/after pairs (`control_directory` in the TOML) and `--sample_reference` for edit previews.
+
+### Full example
+
+The **Fast** preset: rank 16, 0.25 MP (`resolution = [512, 512]` in the TOML), Adaptive LR 1e-4 to 2e-4 on Muon, 70 epochs:
+
+```bash
+python src/fizgig/families/cache.py --family ideogram46 --stage latents --dataset_config my_dataset.toml --model /models/flux2-vae.safetensors
+python src/fizgig/families/cache.py --family ideogram46 --stage text    --dataset_config my_dataset.toml --model /models/qwen3vl_8b_bf16.safetensors
+
+python src/fizgig/families/train.py   --family ideogram46   --dataset_config my_dataset.toml   --dit /models/ideogram_4.6_bf16.safetensors   --output_dir ./output_loras/my_subject   --output_name my_subject   --network_dim 16 --network_alpha 16   --learning_rate 1.4e-4 --adaptive_lr --adaptive_lr_min 1e-4 --adaptive_lr_max 2e-4   --optimizer_type muon   --max_train_epochs 70 --save_every_n_epochs 1 --seed 42   --precision auto --compile_blocks auto --ema_decay 0.98   --save_state --save_state_on_train_end --keep_last_n_states 2   --vae /models/flux2-vae.safetensors   --text_encoder /models/qwen3vl_8b_bf16.safetensors   --sample_prompts sample_prompts.txt --sample_every_n_epochs 10   --sample_width 1024 --sample_height 1024 --sample_steps 12 --sample_cfg_scale 1
+```
+
+See [Ideogram 4.6](IDEOGRAM46.md) for the presets, memory and licence.
 
 ## MOSS-Image training
 

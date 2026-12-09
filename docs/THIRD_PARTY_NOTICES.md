@@ -112,6 +112,14 @@ Upstream: https://github.com/black-forest-labs/flux-3-image-klein
 
 ---
 
+## Ideogram 4.6 dev inference code (Ideogram, Inc.) — Apache License 2.0
+
+Upstream: https://huggingface.co/ideogram-ai/Ideogram-4.6-dev-code
+
+`src/fizgig/ideogram46/` (the transformer, the Flux.2 autoencoder and its latent normalisation) is ported from Ideogram's reference implementation; its licence is in `src/fizgig/ideogram46/LICENSE`. Licensed under the Apache License, Version 2.0. (Model weights are distributed separately under the Ideogram 4.6 Non-Commercial licence.)
+
+---
+
 ## Diffusers / Qwen-Image VAE — Apache License 2.0
 
 Upstream: https://github.com/huggingface/diffusers

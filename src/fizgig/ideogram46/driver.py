@@ -77,10 +77,12 @@ class Ideogram46Driver(FamilyDriver):
 
     def load_text_encoder(self, path, device):
         """Text only (no LM head, no vision tower): bf16 when it fits with room to run, else INT8 weights (about
-        8 GB), Qwen Image 2.1's loader for the same file."""
+        8 GB), Qwen Image 2.1's loader for the same file; on an 8 GB card INT8 with the embedding table on the CPU."""
         from fizgig.families.quant import free_vram_gb
         from fizgig.ideogram46.embedder import Ideogram46TextEncoder
-        return Ideogram46TextEncoder(path, device=device, int8=free_vram_gb() < 19.5)
+        free = free_vram_gb()
+        # under ~9.5 GB (an 8 GB card): INT8 with the token-embedding table on the CPU (about 7 GB instead of 8.2)
+        return Ideogram46TextEncoder(path, device=device, int8=free < 19.5, embed_on_cpu=free < 9.5)
 
     supports_references = True
 

@@ -24,9 +24,21 @@ def prompt_text(prompt: str, references: bool = False) -> str:
 
 
 class Ideogram46TextEncoder:
-    def __init__(self, model_path, device="cuda", int8=False):
+    def __init__(self, model_path, device="cuda", int8=False, embed_on_cpu=False):
+        """embed_on_cpu (an 8 GB card): INT8 layers on the GPU, the 1.24 GB token-embedding table left on the CPU -
+        a lookup, so it costs nothing in speed - which brings the encoder from about 8.2 GB to about 7 GB."""
         from fizgig.qwen_image21.embedder import Qwen21TextEncoder
-        self._te = Qwen21TextEncoder(model_path, device=device, int8=int8, vision=False)
+        self.embed_on_cpu = bool(embed_on_cpu)
+        if not self.embed_on_cpu:
+            self._te = Qwen21TextEncoder(model_path, device=device, int8=int8, vision=False)
+        else:
+            self._te = Qwen21TextEncoder(model_path, device="cpu", int8=True, vision=False)
+            lm = getattr(self._te.model.model, "language_model", self._te.model.model)
+            dev = torch.device(device)
+            for name, child in lm.named_children():
+                if name != "embed_tokens":
+                    child.to(dev)
+            self._te.device = dev
         self.tokenizer, self.model, self.device = self._te.tokenizer, self._te.model, self._te.device
 
     @torch.no_grad()
@@ -40,12 +52,20 @@ class Ideogram46TextEncoder:
             ids = self.tokenizer(prompt_text(p, bool(r)), add_special_tokens=False, return_tensors="pt").input_ids
             if ids.shape[1] > MAX_TEXT_TOKENS:
                 raise ValueError(f"the prompt has {ids.shape[1]} tokens; Ideogram 4.6 reads at most {MAX_TEXT_TOKENS}")
-            ids = ids.to(self.device)
             # hidden_states[i + 1] is layer i's output; the hook keeps the last one before the final norm
             handle = lm.norm.register_forward_hook(lambda m, args, o: args[0])
             try:
-                hs = self.model.model(input_ids=ids, attention_mask=torch.ones_like(ids),
-                                      output_hidden_states=True).hidden_states
+                if self.embed_on_cpu:
+                    # the text model itself, from embeddings looked up on the CPU: a text-only prompt's positions are
+                    # 0..L-1 on every MRoPE axis, as Qwen3VLModel gives them
+                    emb = lm.embed_tokens(ids).to(self.device)
+                    hs = lm(inputs_embeds=emb, attention_mask=torch.ones(ids.shape, dtype=torch.long,
+                                                                       device=self.device),
+                            output_hidden_states=True).hidden_states
+                else:
+                    ids = ids.to(self.device)
+                    hs = self.model.model(input_ids=ids, attention_mask=torch.ones_like(ids),
+                                          output_hidden_states=True).hidden_states
             finally:
                 handle.remove()
             taps = torch.stack([hs[i + 1][0] for i in QWEN3_VL_ACTIVATION_LAYERS], dim=-1)    # (L, 4096, 13)

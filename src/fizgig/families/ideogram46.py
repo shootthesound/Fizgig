@@ -103,17 +103,29 @@ IDEOGRAM46 = FamilyDescription(
     implementation=f"https://huggingface.co/{_CODE}",
     ema_default="0.98",
     precisions=("bf16", "int8", "nf4"),
-    # ESTIMATED from the file (9 Dec 2026), replaced by measured peaks after the pod runs: bf16 18.6 GB of weights,
-    # one block 0.53 GB (264M params); INT8 quantises the blocks' Linears only (8.7 GB) beside 1.9 GB kept in bf16
-    train_memory={"bf16": (((0.25, 21.0), (1.0, 25.0)), 0.53), "int8": (((0.25, 12.5), (1.0, 16.5)), 0.27),
-                  "nf4": (((0.25, 8.5), (1.0, 12.5)), 0.0)},
+    # Measured 9 Dec 2026 on a 5090 (Desktop/Fizgig Ideogram 4.6/local/run_mem_*): 1 epoch of 12 photos, rank 16,
+    # gradient checkpointing, two 1024x1024 previews (12 steps + the VAE decode) after the epoch, optimizer resident.
+    # Training peak / preview peak: bf16 19.2 / 22.8 GB at 0.25 MP, 21.1 / 22.8 at 1.0 MP; INT8 11.4 / 15.2 and
+    # 13.4 / 15.2; NF4 8.0 / 11.2 and 9.9 / 11.2. The preview sets every peak (about 4.6 GB over the weights).
+    # bf16 with 10 blocks swapped: 14.2 / 17.9 GB = 22.8 - 10 x 0.53 (one block's weights from the file: 264M params),
+    # as the guide's calculation predicts. INT8 per block 0.27 GB (255M int8 + the bf16 AdaLN row).
+    train_memory={"bf16": (((0.25, 22.8), (1.0, 22.8)), 0.53), "int8": (((0.25, 15.2), (1.0, 15.2)), 0.255),
+                  "nf4": (((0.25, 11.2), (1.0, 11.2)), 0.0)},
+    # under 20 GB the previews render at 768 px with the DiT parked for the decode (preview_small_card_cap): measured on a
+    # simulated 8 GB card (FIZGIG_SIM_DESKTOP_GB 1.5), INT8 + 32 swapped at 1 MP: training 5.1 GB, preview 4.66, resident
+    # weights 1.88 -> per INT8 block (10.03 - 1.88) / 32 = 0.255. No-swap equivalents: INT8 13.4 (training) / 12.8
+    # (preview); NF4 and bf16 the large-card training peaks with the 768 preview's ~2.8 GB over the weights
+    train_memory_small={"bf16": (((0.25, 20.9), (1.0, 21.1)), 0.53), "int8": (((0.25, 12.8), (1.0, 13.4)), 0.255),
+                        "nf4": (((0.25, 9.3), (1.0, 9.9)), 0.0)},
     optimizers=("adamw", "adamw8bit"),
     network_types=("lora", "lokr"),
     masked_training=True,
     element_boost=True,               # Boost the face (MOSS-Image's Standard uses it): training_loss takes loss_mask
     background_thinning=True,         # Background kept: driver.training_loss (token_keep)
     batch_training=True,              # training_loss_batch + stack_conds (padded captions, masked keys)
-    batch_gb=(0.55, 1.35),            # ESTIMATED (Qwen 2.1's, the same width class); measured on the pod
+    # GB each extra picture takes (fixed, per MP), measured 9 Dec 2026 on a 5090, bf16, batch 1 vs 3, previews off:
+    # 19.2 -> 20.7 GB at 0.25 MP (0.75 a picture), 21.1 -> 28.6 at 1.0 MP (3.75); 1.1x / 1.46x faster per picture
+    batch_gb=(0.0, 3.75),
     trigger_attention=True,           # the probe hooks in model.py Attention / forward
     edit_training=True,               # one checkpoint for text-to-image and edits
     edit_references=4,                # reference token budget 20480 (pipeline config); 4 at ~1 MP fit
@@ -122,7 +134,10 @@ IDEOGRAM46 = FamilyDescription(
     slider_training=True,
     finetune=True,
     activation_cache=True,            # Reuse unchanged blocks: generate calls on_step before every step
-    int8_attention=True,              # workbench renders through attend() (model.py _sdpa); to be measured
+    # INT8 attention measured 9 Dec 2026 (5090, 1024x1024, 12 steps, INT8 base): 5.10 -> 4.85 s, 1.05x, and the render
+    # moves 34 dB PSNR from the reference's SDPA one - too little gain for the drift (Anima kept it at 1.13x)
+    not_offered={"int8_attention": "measured 1.05x faster (5.10 -> 4.85 s a 1024 render) for a render 34 dB from the "
+                                   "reference's own attention: not worth it"},
     workbench_follows_samples=True,
 
     sampling=(
@@ -140,6 +155,7 @@ IDEOGRAM46 = FamilyDescription(
     preview_width=1024,
     preview_height=1024,
     repair_size=1024,
+    preview_small_card_cap=768,       # previews on a card under 20 GB: canvas capped to 768 px, as Krea 2 (the 1024 decode sets the peak)
     samples_text=(("banner", "Preview prompts rendered periodically during training on the Ideogram 4.6 model being "
                              "trained (12 steps, no CFG, as Ideogram samples it). Samples land in <output_dir>/sample/ "
                              "and the Gallery button below opens the viewer."),

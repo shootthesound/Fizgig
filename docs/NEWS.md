@@ -1,5 +1,15 @@
 # Fizgig news
 
+## 9 Dec 2026: Ideogram 4.6
+
+**Ideogram 4.6 trains in Fizgig.** Ideogram's 9.3B text-to-image and editing model: Standard LoRA, LoKR, sliders, edit LoRAs from before/after pairs and full fine-tunes, with a Fast preset at rank 16. It renders in 12 steps without CFG, matching Ideogram's own code, and Studio has all 34 blocks with a block chart and Identity / Look presets.
+
+**From 8 GB cards.** Auto fits it to 8 GB (INT8 with block swap), 12 GB (NF4), 16 GB (INT8) and 24 GB and up (bf16). If you have Qwen Image 2.1 or Klein / Flux 3, you only download the main model. It is under Ideogram's non-commercial licence: accept it on Hugging Face and add your token in Preferences.
+
+**Also:** All blocks + / − in Studio (@DarkAlchy), a choice of Krea 2 block swap ring (@knoic), each optimizer keeps its own args (@DanPli), and .avif pictures in every prep tool.
+
+[Fizgig v9.9.4 release notes](https://github.com/shootthesound/Fizgig/releases/tag/v9.9.4)
+
 ## 4 Dec 2026: Faster masked training, and Prodigy + Schedule-Free
 
 **Send less of the background.** With masked training, a new row sends only half or a quarter of the background through the model each step, re-drawn every step, while your subject always goes through. Steps were up to 30% faster in our tests.

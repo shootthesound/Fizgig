@@ -5,6 +5,18 @@ _ARTICLE = "https://github.com/shootthesound/Fizgig/blob/master/docs/NEWS.md"
 
 NEWS = [
     {
+        "date": "9 Dec 2026",
+        "title": "Ideogram 4.6",
+        "body": (
+            "Ideogram's 9.3B text-to-image and editing model trains in Fizgig: LoRA, LoKR, sliders, edit LoRAs and "
+            "fine-tunes, with Studio's full block controls. It renders in 12 steps without CFG.\n\n"
+            "Auto fits it from 8 GB cards up. It is under Ideogram's non-commercial licence: accept it on Hugging Face "
+            "and add your token in Preferences."
+        ),
+        "links": [{"text": "Read more", "href": _ARTICLE + "#9-dec-2026-ideogram-46"},
+                  {"text": "Release notes", "href": "https://github.com/shootthesound/Fizgig/releases/tag/v9.9.4"}],
+    },
+    {
         "date": "4 Dec 2026",
         "title": "Faster masked training, and Prodigy + Schedule-Free",
         "body": (

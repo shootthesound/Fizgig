@@ -162,7 +162,7 @@ class EmbedScalar(nn.Module):
 
     def forward(self, x):
         scaled = 1e4 * (x.float() - self.range_min) / (self.range_max - self.range_min)
-        emb = _sinusoidal(scaled, self.dim).to(self.mlp_in.weight.dtype)
+        emb = _sinusoidal(scaled, self.dim).to(x.dtype)     # x arrives in the model's dtype (forward)
         return self.mlp_out(F.silu(self.mlp_in(emb)))
 
 
@@ -270,7 +270,7 @@ class Ideogram46DiT(nn.Module):
         are never attended, so a padded caption renders as the unpadded one) or None.
         token_keep (training, one picture): a LongTensor of picture token indices to run; the rest are left out,
         each kept token at its own position. Returns (B, N or len(token_keep), 128) velocity in float32."""
-        dt = self.input_proj.weight.dtype if self.input_proj.weight.dtype.is_floating_point else torch.bfloat16
+        dt = self.llm_cond_norm.weight.dtype       # a parameter no LoRA or quantisation ever wraps
         b, n = x.shape[:2]
         L = llm.shape[1]
         dev = x.device

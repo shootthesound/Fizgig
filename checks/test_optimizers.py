@@ -83,6 +83,7 @@ PRESET_CHOSEN = {("minimax_image", "✨ MiniMax H3 Image Standard (rank 32, full
                  ("minimax_image", "✨ MiniMax H3 Image Style (rank 16, 5e-5)"): "came",
                  ("minimax", "✨ MiniMax H3 Style (LoRA 8, 5e-5)"): "came",
                  ("moss_image", "✨ MOSS-Image Style (rank 16, 5e-5)"): "came",           # #416
+                 ("ideogram46", "✨ Ideogram 4.6 Style (rank 16, 5e-5)"): "came",        # MOSS-Image's Style
                  ("anima", "✨ Anima Style (rank 16, 5e-5)"): "came",
                  ("anima_29b", "✨ Anima 2.9B Style (rank 16, 5e-5)"): "came",
                  ("qwen_image21", "✨ Qwen 2.1 Style (rank 16, 5e-5)"): "came",

@@ -127,13 +127,15 @@ class Ideogram46Driver(FamilyDriver):
     @staticmethod
     def _text_valid(cond, device):
         m = cond.get("mask")
-        return None if m is None else m.to(device)
+        return None if m is None else (m if m.dim() == 2 else m[None]).to(device)
 
     def _forward(self, dit, xt, t_ref, cond, gh, gw, refs=None, token_keep=None):
+        """cond as training batches it ((B, L, F)) or as previews / the workbench hand it over ((L, F))."""
         device = xt.device
         r, grids = self._refs(refs, device)
         t = torch.as_tensor(t_ref, dtype=torch.float32, device=device).reshape(-1)
-        return dit(xt, cond["llm"].to(device), t, gh, gw, refs=r, ref_grids=grids,
+        llm = cond["llm"] if cond["llm"].dim() == 3 else cond["llm"][None]
+        return dit(xt, llm.to(device), t, gh, gw, refs=r, ref_grids=grids,
                    text_valid=self._text_valid(cond, device), token_keep=token_keep)
 
     # ---- training -------------------------------------------------------------------------------
@@ -248,7 +250,7 @@ class Ideogram46Driver(FamilyDriver):
         """The reference's Euler loop (pipeline_ideogram4_6.py __call__): z += v * (t_next - t), from the seed's
         float32 noise drawn on the render device. cfg above 1: v = v_uncond + cfg (v - v_uncond), the unconditional
         pass with neg_cond's caption (the empty caption) and no references."""
-        device = dit.input_proj.weight.device        # never a swapped block's
+        device = dit.llm_cond_norm.weight.device     # never swapped, never LoRA-wrapped
         gh, gw = height // S.SPATIAL, width // S.SPATIAL
         opts = dict(options)
         ts = S.schedule(height, width, mu=opts.get("mu", S.MU), std=opts.get("std", S.STD),
@@ -300,6 +302,11 @@ class Ideogram46Driver(FamilyDriver):
         return [BlockGroup("Blocks", blocks),
                 BlockGroup("Input and output", [Block("io", "Input, text, timestep and output layers",
                                                       keep(list(IO_MODULES)))])]
+
+    def lora_target_names(self, dit):
+        """The 34 blocks' Linears, as Qwen Image 2.1 and MOSS-Image train: the input / output group stays frozen (Studio
+        still shows it, for LoRAs from trainers that do adapt it)."""
+        return [m for b in self.block_map(dit)[0].blocks for m in b.modules]
 
     def quant_target_names(self, dit):
         """The blocks' Linears only: the input / output layers stay bf16, as Krea 2's do."""

@@ -16,12 +16,13 @@ _MODULES = ("attention.qkv", "attention.o", "feed_forward.w1", "feed_forward.w2"
 _REF_SAMPLER = "the reference pipeline's default (src/ideogram4/sampler_configs.py V4_6_TURBO_12, pipeline __call__)"
 
 
-def _preset(rank, lr=1e-4, adaptive=None, epochs=30, mp="0.5", edit=False, slider=False, ft=False):
-    # Qwen Image 2.1's preset (the nearest family in size and shape: a ~9-13B single-stream DiT on Qwen3-VL-8B):
-    # 0.5 MP, Muon (step matched to AdamW's), every epoch saved; adaptive=(min, max) turns Adaptive LR on (the run
-    # starts at the geometric midpoint, the LR box ignored). The official recipe (AdamW 1e-5, rank 256, batch 48,
-    # 2500 steps) is in the guide as a reference point; these follow Fizgig's conventions (lead, 9 Dec 2026).
-    lo, hi = adaptive or ("2e-4", "4e-4")
+def _preset(rank, lr=1e-4, adaptive=None, epochs=30, mp="1.0", edit=False, slider=False, ft=False, face=False):
+    # MOSS-Image's presets one for one (Peter, 9 Dec 2026: mirror MOSS, adapted to this model; Fast never at rank 8):
+    # Muon (step matched to AdamW's), EMA 0.98, every epoch saved; adaptive=(min, max) turns Adaptive LR on (the run
+    # starts at the geometric midpoint, the LR box ignored). The official recipe (AdamW 1e-5, rank 256, batch 48, 2500
+    # steps) is in the guide as a reference point. MOSS's own clean-end share setting stays MOSS's: Ideogram trains on
+    # the official recipe's timesteps.
+    lo, hi = adaptive or ("1e-4", "4e-4")
     return {
         "NETWORK_DIM": rank, "NETWORK_ALPHA": rank, "NETWORK_TYPE": "LoRA (standard)", "LEARNING_RATE": lr,
         "MAX_TRAIN_EPOCHS": epochs, "SAVE_EVERY_N_EPOCHS": 1, "SEED": 42,
@@ -29,9 +30,9 @@ def _preset(rank, lr=1e-4, adaptive=None, epochs=30, mp="0.5", edit=False, slide
         "OPTIMIZER_TYPE": "muon", "OPTIMIZER_ARGS": MUON_DEFAULT_ARGS, "GRADIENT_ACCUMULATION": 1, "MAX_GRAD_NORM": 1.0,
         "DATASET_MEGAPIXELS": mp, "BLOCKS_SWAP": "Auto (detect from GPU)",
         "FAMILY_PRECISION": "Auto (fits your free VRAM)", "FAMILY_EMA": "0.98 (recommended)",
-        "KREA2_LOSS_WATCH": True, "KREA2_PER_IMAGE_LR": False, "KREA2_AUTO_RECAPTION": False,
+        "KREA2_LOSS_WATCH": False, "KREA2_PER_IMAGE_LR": False, "KREA2_AUTO_RECAPTION": False,
         "KREA2_WARMUP_LOOK": False, "FAMILY_FT": ft, "FAMILY_EDIT": edit, "FAMILY_SLIDER": slider,
-        "FAMILY_FAST_ID": False, "FAMILY_SLIDER_GUIDANCE": "2",
+        "FAMILY_FAST_ID": False, "FAMILY_SLIDER_GUIDANCE": "3", "FACE_BOOST": face,
         **({"FAMILY_FT_ROTATIONS": "10"} if ft else {}),
     }
 
@@ -109,6 +110,7 @@ IDEOGRAM46 = FamilyDescription(
     optimizers=("adamw", "adamw8bit"),
     network_types=("lora", "lokr"),
     masked_training=True,
+    element_boost=True,               # Boost the face (MOSS-Image's Standard uses it): training_loss takes loss_mask
     background_thinning=True,         # Background kept: driver.training_loss (token_keep)
     batch_training=True,              # training_loss_batch + stack_conds (padded captions, masked keys)
     batch_gb=(0.55, 1.35),            # ESTIMATED (Qwen 2.1's, the same width class); measured on the pod
@@ -143,13 +145,25 @@ IDEOGRAM46 = FamilyDescription(
                              "and the Gallery button below opens the viewer."),
                   ("sampler", "Euler, Ideogram's logit-normal schedule")),
 
-    start_lr_bands=(("lora", 3e-5, 1.2e-3), ("finetune", 3e-6, 3e-5), ("slider", 7e-5, 6e-4)),
+    start_lr_bands=(("lora", 1.7e-5, 3e-4), ("finetune", 3e-6, 3e-5), ("slider", 7e-5, 6e-4)),   # MOSS-Image's
     presets=(
-        ("✨ Ideogram 4.6 Fast (rank 8, adaptive LR)", _preset(8, adaptive=("2e-4", "4e-4"))),
-        ("✨ Ideogram 4.6 Standard (rank 16, adaptive LR)", _preset(16, adaptive=("1e-4", "2e-4"))),
-        ("✨ Ideogram 4.6 Edit (rank 8, adaptive LR)", _preset(8, adaptive=("2e-4", "4e-4"), epochs=12, edit=True)),
-        ("✨ Ideogram 4.6 Slider (rank 8, 2e-4)", _preset(8, lr=2e-4, epochs=30, slider=True)),
-        ("✨ Ideogram 4.6 Fine-tune", _preset(8, lr=1e-5, epochs=10, ft=True)),
+        # MOSS-Image's set (families/moss_image.py), Fast first so a first visit applies it. Fast proven on the pod
+        # (see docs/IDEOGRAM46.md: 24 photos, its own settings)
+        ("✨ Ideogram 4.6 Fast (rank 16, 0.25 MP)", _preset(16, adaptive=("1e-4", "2e-4"), epochs=70, mp="0.25")),
+        ("✨ Ideogram 4.6 Standard (rank 32, 1e-4 to 2e-4)", _preset(32, adaptive=("1e-4", "2e-4"), epochs=70, face=True)),
+        # Style on CAME at 5e-5, EMA off (MOSS-Image's, #416)
+        ("✨ Ideogram 4.6 Style (rank 16, 5e-5)", {**_preset(16, lr=5e-5, epochs=50), "FAMILY_EMA": "Off",
+                                                  "OPTIMIZER_TYPE": "came", "OPTIMIZER_ARGS": ""}),
+        # Edit: MOSS-Image has none (no edit training); Qwen Image 2.1's Edit shape at Fast's rank and range
+        ("✨ Ideogram 4.6 Edit (rank 16, 1e-4 to 2e-4)", _preset(16, adaptive=("1e-4", "2e-4"), epochs=12, mp="0.5",
+                                                                edit=True)),
+        ("✨ Ideogram 4.6 Slider (rank 8, 2e-4)", _preset(8, lr=2e-4, epochs=20, slider=True)),
+        # MOSS-Image's Turbo Train: rank 32 alpha 16, Adaptive 2e-4 to 4e-4, the per-image loss watch + per-image LR
+        ("✨ Ideogram 4.6 Turbo Train (rank 32, per-image LR)", {**_preset(32, adaptive=("2e-4", "4e-4"), epochs=70,
+                                                                          mp="0.25"),
+                                                                "NETWORK_ALPHA": 16,
+                                                                "KREA2_LOSS_WATCH": True, "KREA2_PER_IMAGE_LR": True}),
+        ("✨ Ideogram 4.6 Fine-tune (1e-5)", _preset(16, lr=1e-5, ft=True)),
     ),
     workbench=("repair", "profiler", "extract", "royale"),
     # no fast previews (speed_loras / preview checkpoint): Ideogram publishes no speed LoRA or distilled checkpoint,

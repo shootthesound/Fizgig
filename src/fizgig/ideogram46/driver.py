@@ -341,7 +341,9 @@ class Ideogram46Driver(FamilyDriver):
 
     # ---- fine-tune ------------------------------------------------------------------------------
     def ft_spec(self, dit):
-        # attention ~0.13 GB a block in bf16 (qkv 64M + o 21M params), each MLP matrix ~0.11 GB (57M)
+        # measured 9 Dec 2026 on a 5090 (T:/Fizgig Ideogram 4.6/runs/run_ft_mem_*), the Fine-tune preset, one window of
+        # every block's attention + MLP (17.3 GB bf16; 4-bit trunk ~4.7 GB), 6.34 GB allocated at planning: peak 24.1 GB
+        # at 1 MP -> overhead 24.1 - 6.34 + 4.7 - 17.3 = 5.2 (5.5 with slack); 21.6 GB at 0.25 MP -> 3.4 GB per MP
         from fizgig.families.ft import FTSpec
         return FTSpec(blocks="layers", components=("attention", "feed_forward.w1", "feed_forward.w2", "feed_forward.w3"),
-                      overhead_gb=6.0, stream_base_gb=3.0, calib_mp=0.5, act_gb_per_mp=4.5)
+                      overhead_gb=5.5, calib_mp=1.0, act_gb_per_mp=3.4)

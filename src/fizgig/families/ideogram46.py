@@ -136,6 +136,16 @@ IDEOGRAM46 = FamilyDescription(
     compiles=True,                    # torch.compile of the 34 blocks (driver.compile_targets), as Qwen Image 2.1: the
     compile_boundary="outside",       # gradient checkpoint outside the compiled blocks, no fullgraph
     compile_fullgraph=False,
+    # measured 9 Dec 2026 (A100 80 GB, 0.25 MP, 24 photos, rank 16, 4 epochs, previews off): bf16 0.52 -> 0.42 s/step
+    # (1.24x), INT8 0.63 -> 0.35 (1.8x), the first epoch ~24 s slower while the blocks compile, so it repays in ~230 /
+    # ~100 steps (rounded up below); peaks unchanged (bf16 18.8 / 18.9 GB, INT8 11.0 / 10.9), so no compile_memory
+    compile_payback_steps={"int8": 200, "bf16": 400},
+    compile_hint=("Auto (recommended) turns torch.compile on only when this run is long enough to repay it. On Ideogram "
+                  "4.6 it is measured 1.8x per step on the INT8 base (0.63 -> 0.35 s) and 1.24x on bf16 (0.52 -> 0.42), "
+                  "with no extra memory: the gradient checkpoint stays outside the compiled blocks. The first epoch runs "
+                  "slower while the blocks compile, so Auto waits for runs longer than about 200 steps on INT8 and 400 "
+                  "on bf16. Requires Triton and, on Windows, a C++ compiler (VS Build Tools) - both located "
+                  "automatically. Never used with Blocks Swap."),
     activation_cache=True,            # Reuse unchanged blocks: generate calls on_step before every step
     # INT8 attention measured 9 Dec 2026 (5090, 1024x1024, 12 steps, INT8 base): 5.10 -> 4.85 s, 1.05x, and the render
     # moves 34 dB PSNR from the reference's SDPA one - too little gain for the drift (Anima kept it at 1.13x)

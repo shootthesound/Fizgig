@@ -196,7 +196,7 @@ IDEOGRAM46 = FamilyDescription(
                              "and the Gallery button below opens the viewer."),
                   ("sampler", "Euler, Ideogram's logit-normal schedule")),
 
-    start_lr_bands=(("lora", 1.7e-5, 3e-4), ("finetune", 3e-6, 3e-5), ("slider", 7e-5, 6e-4)),   # MOSS-Image's
+    start_lr_bands=(("lora", 1.7e-5, 3e-4), ("finetune", 3e-6, 3e-5), ("slider", 1.7e-5, 1.5e-4)),   # MOSS-Image's; slider from its 5e-5 preset
     presets=(
         # MOSS-Image's set (families/moss_image.py), Fast first so a first visit applies it. Fast proven on the pod
         # (see docs/IDEOGRAM46.md: 24 photos, its own settings)
@@ -208,7 +208,10 @@ IDEOGRAM46 = FamilyDescription(
         # Edit: MOSS-Image has none (no edit training); Qwen Image 2.1's Edit shape at Fast's rank and range
         ("✨ Ideogram 4.6 Edit (rank 16, 1e-4 to 2e-4)", _preset(16, adaptive=("1e-4", "2e-4"), epochs=12, mp="0.5",
                                                                 edit=True)),
-        ("✨ Ideogram 4.6 Slider (rank 8, 2e-4)", _preset(8, lr=2e-4, epochs=20, slider=True)),
+        # Slider at 5e-5, not MOSS-Image's 2e-4 (9 Dec 2026, 20 epochs at 1 MP): at 2e-4 a photo-pair slider broke by epoch
+        # 10 (the ends drew unrelated pictures) and 1e-4 drifted to other people by epoch 20; 5e-5 moved only the colour
+        # (pairs) and only the expression (prompts), with the same person; strength 0 renders exactly as the base model
+        ("✨ Ideogram 4.6 Slider (rank 8, 5e-5)", _preset(8, lr=5e-5, epochs=20, slider=True)),
         # MOSS-Image's Turbo Train: rank 32 alpha 16, Adaptive 2e-4 to 4e-4, the per-image loss watch + per-image LR
         ("✨ Ideogram 4.6 Turbo Train (rank 32, per-image LR)", {**_preset(32, adaptive=("2e-4", "4e-4"), epochs=70,
                                                                           mp="0.25"),

@@ -37,13 +37,14 @@ Ideogram 4.6's presets are MOSS-Image's, adapted to this model.
 | **Ideogram 4.6 Standard** | 32 | Adaptive, 1e-4 to 2e-4 | 70 | 1 MP, Boost the face on |
 | **Ideogram 4.6 Style** | 16 | 5e-5 (CAME, EMA off) | 50 | 1 MP |
 | **Ideogram 4.6 Edit** | 16 | Adaptive, 1e-4 to 2e-4 | 12 | 0.5 MP |
-| **Ideogram 4.6 Slider** | 8 | 2e-4 | 20 | 1 MP |
+| **Ideogram 4.6 Slider** | 8 | 5e-5 | 20 | 1 MP |
 | **Ideogram 4.6 Turbo Train** | 32 (alpha 16) | Adaptive, 2e-4 to 4e-4, per-image LR | 70 | 0.25 MP |
 | **Ideogram 4.6 Fine-tune** | — | 1e-5 (Adafactor) | rotations | 1 MP |
 
 - **Fast, tested:** 24 face-cropped photos, the preset as it ships: likeness by epoch 10, clean at epoch 70 with no overcooking (loss 0.74 falling to about 0.47 from epoch 40; Adaptive LR settled at its 1e-4 floor).
 - **Ideogram's own recipe** (its diffusers trainer, `examples/lora_training`), for comparison: rank / alpha 256, AdamW at 1e-5 constant (beta2 0.95, eps 1e-15), batch 48 across 8 GPUs, 2,500 steps, caption dropout 0.1, EMA 0.999, fp32 LoRA weights. Fizgig's presets follow its own conventions (Muon, rank 16-32, Adaptive LR, EMA 0.98) instead.
 - **Timesteps:** the official recipe's logit-normal (mean 1, std 1). About 16% of steps fall on the clean half (noise below 0.5), where faces and fine detail are learned; the Fast run above showed no sign of slow likeness or composition jumping between epochs at that share.
+- **Sliders at 5e-5:** MOSS-Image's 2e-4 broke a photo-pair slider by epoch 10 on this model (its ends drew unrelated pictures) and 1e-4 drifted to other people by epoch 20. At 5e-5 both a pair slider (colour to sepia) and a prompt slider (frowning to smiling) move only that, on the same person, through 20 epochs at 1 MP, and strength 0 renders exactly as the base model.
 - **Captions:** plain captions work; Ideogram says its JSON captions train best for text-to-image.
 - **What the LoRA trains:** the 34 blocks' attention (`qkv`, `o`) and MLP (`w1`, `w2`, `w3`). The blocks' AdaLN modulation and the input / output layers stay frozen, as on Qwen Image 2.1 and MOSS-Image; Studio still shows an Input and output group for LoRAs from trainers that train them.
 - **Blocks:** the Profiler on two person LoRAs puts the likeness in blocks 15-24 (blocks 20-24 alone gave 59% and 95% of it, 15-19 43% and 24%); the other blocks shape the picture. Studio colours them that way and has Identity only, Look only and Identity ×0.5 presets. There's no Model Area or Fast Identity Mode yet.

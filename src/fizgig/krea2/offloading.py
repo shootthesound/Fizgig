@@ -885,6 +885,7 @@ class LoRAStreamOffloader:
         self._module_cache = {}  # block_idx -> [modules with swap weights]
 
         self._wait_ctx = "fwd"  # context tag for wait/load timing ("fwd" while in the forward loop, "bwd" in hooks)
+        self._manual_backward = False  # outer-loop microbatch backward manages eviction manually per block
         if self.debug:
             self._dbg_reset()
 
@@ -1126,6 +1127,8 @@ class LoRAStreamOffloader:
             return None
 
         def backward_hook(module, grad_input, grad_output):
+            if self._manual_backward:
+                return None
             if prefetch:
                 # consumed block_index in backward: free its slot and prefetch B streaming-slots behind
                 j = self.rank[block_index]
@@ -1143,6 +1146,15 @@ class LoRAStreamOffloader:
             return None
 
         return backward_hook
+
+    def submit_move_blocks_backward(self, block_idx: int):
+        """Manual backward eviction/prefetch for outer-loop block microbatching."""
+        if self.S == 0 or not self.is_stream[block_idx]:
+            return
+        j = self.rank[block_idx]
+        self.free_event[j % self.B] = torch.cuda.current_stream().record_event()
+        if j - self.B >= 0:
+            self._load(j - self.B, (j - self.B) % self.B, "bwd")
 
     # ------------------------------------------------------------------ debug timing
 

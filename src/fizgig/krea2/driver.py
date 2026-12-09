@@ -33,6 +33,35 @@ def _mu(num_img_tokens):
     return m * num_img_tokens + (0.5 - m * 256)
 
 
+class _HostTensorCache:
+    """Reusable host buffer pool (pinned when available) for stashing per-block boundary activations."""
+
+    def __init__(self):
+        self._bufs = {}
+        self._pin_ok = True
+
+    def stash(self, key, t: torch.Tensor):
+        t = t.contiguous()
+        n = t.numel()
+        buf = self._bufs.get(key)
+        if buf is None or buf.dtype != t.dtype or buf.numel() < n:
+            if self._pin_ok and t.is_cuda:
+                try:
+                    buf = torch.empty(n, dtype=t.dtype, device="cpu", pin_memory=True)
+                except RuntimeError:
+                    self._pin_ok = False
+                    buf = torch.empty(n, dtype=t.dtype, device="cpu")
+            else:
+                buf = torch.empty(n, dtype=t.dtype, device="cpu")
+            self._bufs[key] = buf
+        view = buf[:n].view(t.shape)
+        view.copy_(t.detach(), non_blocking=True)
+        return view
+
+    def clear(self):
+        self._bufs.clear()
+
+
 class Krea2Driver(FamilyDriver):
 
     # INT8 scales computed in bf16, exactly as the original trainer's apply_int8_training quantises Krea 2 - so a
@@ -316,6 +345,182 @@ class Krea2Driver(FamilyDriver):
         loss = self.loss_at(dit, latents, noise, t, cond, diff_ref=diff_ref, diff_weight=diff_weight,
                             loss_mask=loss_mask, prior=prior, keep=keep)
         return loss, {"t": float(t.mean())}
+
+    def training_loss_outer_accum(self, dit, items, *, device, generator, min_t=0.0, max_t=1.0, accum=1):
+        """Outer-loop over DiT blocks, inner-loop over accumulated micro-batches (plus Masked Prior base passes).
+        Each swapped block is loaded onto GPU once per group of micro-batches in forward and once in backward,
+        stashing only the lightweight inter-block boundary activations in host RAM."""
+        if not items:
+            return []
+        from fizgig.families import thinning
+        from fizgig.krea2.sampling import patchify_block, prepare
+
+        patch = dit.config.patch
+        k_items = len(items)
+        cache = getattr(dit, "_outer_host_cache", None)
+        if cache is None:
+            cache = _HostTensorCache()
+            dit._outer_host_cache = cache
+
+        states = []
+        for it in items:
+            lat = it["latents"].to(device=device, dtype=DTYPE)
+            cond_src = it["cond"]
+            lm = it.get("loss_mask")
+            prior = it.get("prior")
+            n_tokens = (lat.shape[-2] // patch) * (lat.shape[-1] // patch)
+            noise = torch.randn(lat.shape, generator=generator).to(device=device, dtype=DTYPE)
+            t = self._sample_t(n_tokens, generator, min_t, max_t).to(device)
+            keep = None
+            frac = thinning.wanted(self, lm, None, 0.0, lat.shape[0])
+            if frac is not None:
+                text_len = int(cond_src["attention_mask"].bool().sum())
+                keep = thinning.kept_tokens(self, logging.getLogger(__name__), lm.float().to(device), patch,
+                                            text_len, generator, frac)
+            t_ = t.view(-1, 1, 1, 1).to(DTYPE)
+            noised = (1.0 - t_) * lat + t_ * noise
+            target, _, _ = patchify_block(noise - lat, patch)
+            if keep is not None:
+                target = target[:, keep]
+            mw = None
+            if lm is not None:
+                mw = patchify_block(lm.to(device).float(), patch)[0].mean(dim=-1)
+                if keep is not None:
+                    mw = mw[:, keep]
+            states.append({
+                "noised": noised, "t": t, "cond": cond_src, "keep": keep,
+                "target": target, "mw": mw, "prior": prior, "weight": float(it["loss_weight"]),
+            })
+
+        def _pre_for(st):
+            txt, txtmask = self._text(st["cond"], device)
+            img, pos, mask = prepare(st["noised"], txt.shape[1], patch, txtmask)
+            keep = st["keep"]
+            if keep is not None:
+                n = img.shape[1]
+                img = img[:, keep]
+                pos = torch.cat((pos[:, :n][:, keep], pos[:, n:]), dim=1)
+                mask = torch.cat((mask[:, :n][:, keep], mask[:, n:]), dim=1)
+            with torch.autocast(device_type=device.type, dtype=DTYPE):
+                return dit.forward_pre_blocks(img, txt, st["t"].to(DTYPE), pos, mask)
+
+        # Stage 1 (no_grad): frontend for training stream (and prior base stream if enabled)
+        h_cur, t_embs, tvecs, freqs_l, aps, imglens = [], [], [], [], [], []
+        prior_h, prior_t_embs, prior_tvecs, prior_freqs, prior_aps, prior_imglens = [], [], [], [], [], []
+        prior_obj = next((st["prior"] for st in states if st["prior"] is not None and st["mw"] is not None), None)
+        with torch.no_grad():
+            for st in states:
+                c, te, tv, fr, ap, il, _ = _pre_for(st)
+                h_cur.append(c); t_embs.append(te); tvecs.append(tv)
+                freqs_l.append(fr); aps.append(ap); imglens.append(il)
+            if prior_obj is not None:
+                try:
+                    prior_obj.net.set_trainable_multiplier(0.0)
+                    for st in states:
+                        if st["prior"] is not None and st["mw"] is not None:
+                            c, te, tv, fr, ap, il, _ = _pre_for(st)
+                            prior_h.append(c); prior_t_embs.append(te); prior_tvecs.append(tv)
+                            prior_freqs.append(fr); prior_aps.append(ap); prior_imglens.append(il)
+                        else:
+                            prior_h.append(None); prior_t_embs.append(None); prior_tvecs.append(None)
+                            prior_freqs.append(None); prior_aps.append(None); prior_imglens.append(None)
+                finally:
+                    prior_obj.net.set_trainable_multiplier(1.0)
+
+        # Stage 2 (no_grad): outer loop over blocks, stashing block-input boundary activations
+        nblocks = len(dit.blocks)
+        offloader = dit.offloader if getattr(dit, "blocks_to_swap", 0) else None
+        stashed = [[None] * k_items for _ in range(nblocks)]
+        with torch.no_grad(), torch.autocast(device_type=device.type, dtype=DTYPE):
+            for index, block in enumerate(dit.blocks):
+                if offloader is not None:
+                    offloader.wait_for_block(index)
+                for m in range(k_items):
+                    stashed[index][m] = cache.stash((index, m), h_cur[m])
+                    h_cur[m] = block(h_cur[m], tvecs[m], freqs_l[m], aps[m])
+                if prior_obj is not None:
+                    try:
+                        prior_obj.net.set_trainable_multiplier(0.0)
+                        for m in range(k_items):
+                            if prior_h[m] is not None:
+                                prior_h[m] = block(prior_h[m], prior_tvecs[m], prior_freqs[m], prior_aps[m])
+                    finally:
+                        prior_obj.net.set_trainable_multiplier(1.0)
+                if offloader is not None:
+                    offloader.submit_move_blocks_forward(dit.blocks, index)
+
+        # Stage 3 (enable_grad): output layer + loss backward per micro-batch
+        grad_h, grad_temb_last, grad_tvec_accum, results = [], [], [], []
+        for m, st in enumerate(states):
+            base = None
+            if st["prior"] is not None and st["mw"] is not None and prior_h[m] is not None:
+                try:
+                    st["prior"].net.set_trainable_multiplier(0.0)
+                    with torch.no_grad(), torch.autocast(device_type=device.type, dtype=DTYPE):
+                        bp = dit.last(prior_h[m], prior_t_embs[m])[:, :prior_imglens[m], :]
+                    base = bp.detach().float()
+                finally:
+                    st["prior"].net.set_trainable_multiplier(1.0)
+                prior_h[m] = None
+
+            h_top = h_cur[m].detach().requires_grad_(True)
+            t_emb_leaf = t_embs[m].detach().requires_grad_(True)
+            h_cur[m] = None
+            with torch.autocast(device_type=device.type, dtype=DTYPE):
+                pred = dit.last(h_top, t_emb_leaf)[:, :imglens[m], :]
+            mw = st["mw"]
+            if mw is None:
+                loss = F.mse_loss(pred.float(), st["target"].float())
+            else:
+                loss = weighted_loss((pred.float() - st["target"].float()).pow(2).mean(dim=-1), None, mw)
+                if base is not None:
+                    loss = with_prior(loss, st["prior"], base,
+                                      (pred.float() - base).pow(2).mean(dim=-1), mw, None)
+            (loss * st["weight"] if st["weight"] != 1.0 else loss).backward()
+            grad_h.append(h_top.grad)
+            grad_temb_last.append(t_emb_leaf.grad)
+            grad_tvec_accum.append(torch.zeros_like(tvecs[m]))
+            results.append((loss.detach().float(), {"t": float(st["t"].mean())}))
+
+        # Stage 4 (enable_grad): reverse outer loop over blocks, accumulating LoRA grads in place
+        if offloader is not None:
+            offloader._manual_backward = True
+            offloader._wait_ctx = "bwd"
+        try:
+            for index in range(nblocks - 1, -1, -1):
+                block = dit.blocks[index]
+                raw_block = block.block if getattr(block, "_handles_checkpointing", False) and hasattr(block, "block") else block
+                if offloader is not None:
+                    offloader.wait_for_block(index)
+                for m in range(k_items):
+                    h_leaf = stashed[index][m].to(device=device, non_blocking=True).detach().requires_grad_(True)
+                    stashed[index][m] = None
+                    tvec_leaf = tvecs[m].detach().requires_grad_(True)
+                    with torch.autocast(device_type=device.type, dtype=DTYPE):
+                        out = raw_block(h_leaf, tvec_leaf, freqs_l[m], aps[m])
+                    torch.autograd.backward(out, grad_h[m])
+                    grad_h[m] = h_leaf.grad
+                    if tvec_leaf.grad is not None:
+                        grad_tvec_accum[m].add_(tvec_leaf.grad)
+                if offloader is not None:
+                    offloader.submit_move_blocks_backward(index)
+        finally:
+            if offloader is not None:
+                offloader._manual_backward = False
+                offloader._wait_ctx = "fwd"
+
+        # Stage 5 (enable_grad): frontend backward (first, tmlp, tproj, txtfusion, txtmlp)
+        for m, st in enumerate(states):
+            combined, te, tv, _, _, _, _ = _pre_for(st)
+            tensors, grads = [], []
+            for t_out, g_out in ((combined, grad_h[m]), (tv, grad_tvec_accum[m]), (te, grad_temb_last[m])):
+                if g_out is not None and t_out.requires_grad:
+                    tensors.append(t_out)
+                    grads.append(g_out)
+            if tensors:
+                torch.autograd.backward(tensors, grads)
+
+        return results
 
     def training_loss_batch(self, dit, latents, cond, generator, *, min_t=0.0, max_t=1.0, loss_mask=None):
         """Batch Size above 1: each picture's noise and t drawn as training_loss draws them, picture by picture, then

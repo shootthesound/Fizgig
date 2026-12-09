@@ -1295,6 +1295,8 @@ def train_command(desc, inputs, plan):
         cmd += ["--training_maps"]
     if st.get("native_gqa") and desc.native_gqa:
         cmd += ["--native_gqa"]
+    if st.get("block_outer_accum") and desc.block_outer_accum:
+        cmd += ["--block_outer_accum"]
     # per-image loss watch (families/loss_watch.py): at any Batch size, a batch's pictures weighed and recorded
     # one by one
     lw = (st.get("loss_watch") or {}) if desc.loss_watch else {}

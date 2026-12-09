@@ -1197,6 +1197,7 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
                  metadata_tags=None, metadata_trigger_phrase=None, metadata_thumbnail=None,
                  resume_state_dir=None, adaptive_lr=False, adaptive_lr_min=1e-4, adaptive_lr_max=2e-4,
                  native_gqa=False,
+                 block_outer_accum=False,
                  max_grad_norm=1.0, ema_decay=0.0, optimizer_type=None, optimizer_args="",
                  lr_scheduler="constant", lr_warmup_steps=0, lr_scheduler_num_cycles=1, lr_scheduler_power=1.0,
                  gradient_accumulation_steps=1, compile_blocks="auto", gradient_checkpointing="auto", blocks_to_swap=0, block_swap_ring_size=2, network_type="lora", lokr_factor=8,
@@ -2200,6 +2201,16 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
     # optimizer steps every N and at every epoch end (a partial group is flushed), so updates per epoch are
     # ceil(steps / N) and the schedule runs in those updates. Sliders already backpropagate two poles per step: 1.
     accum = 1 if slider else max(1, int(gradient_accumulation_steps or 1))
+    use_block_outer = bool(
+        block_outer_accum and hasattr(driver, "training_loss_outer_accum")
+        and not slider and ftr is None and not dop_cond and share_worker is None
+    )
+    if block_outer_accum and not use_block_outer:
+        logger.info("[block_outer] off: requires a compatible driver without slider/finetune/DOP/share")
+    elif use_block_outer and accum <= 1 and not mask_prior:
+        logger.info("[block_outer] requested with accumulation=1 and no mask_prior — set --gradient_accumulation_steps > 1 (or --mask_prior) to group micro-batches per block load")
+    elif use_block_outer:
+        logger.info(f"[speedup] block-outer accumulation ON: up to {accum} micro-batches share each block load")
     updates_per_epoch = math.ceil(steps_per_epoch / accum)
     if accum > 1:
         logger.info(f"[grad_accum] {accum} micro-batches per optimizer step (effective batch {accum}); "
@@ -3039,10 +3050,14 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
                            "off, or swap more blocks (Block swap).")
         return ratio >= 1.6
 
-    def _warmup_tick(ep, work=None):
+    def _warmup_tick(ep, work=None, *, dt_override=None, advance_prev=True):
         now = time.time()
-        dt = None if warm["prev"] is None else now - warm["prev"]
-        warm["prev"] = now
+        if dt_override is not None:
+            dt = dt_override
+            warm["work"] = work
+        else:
+            dt = None if warm["prev"] is None else now - warm["prev"]
+        warm["prev"] = now if advance_prev else None
         slowing = _slow_watch(dt) if dt is not None else False
         warm["work"] = work                      # this step's size, for the next tick's time
         if warm["done"]:
@@ -3299,8 +3314,67 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
         _theirs = (_share_split(seed, epoch + 1, _share_keys, share_now[0]["frac"]) if share_now[0] is not None
                    else None)                       # the helper's images this epoch (both sides draw the same)
         warm["prev"] = None                  # an epoch's first step isn't timed against the last one's end
+        outer_buf = []
+        outer_t0 = [None]
+
+        def _flush_outer_group():
+            nonlocal global_step, test_cap, pending
+            if not outer_buf:
+                return
+            t_start = outer_t0[0]
+            outer_t0[0] = None
+            if optimizer is not None:
+                optimizer.zero_grad(set_to_none=True)
+            outs = driver.training_loss_outer_accum(
+                dit, outer_buf, device=device, generator=gen,
+                min_t=min_timestep, max_t=max_timestep, accum=accum,
+            )
+            _flush()
+            pending = len(outer_buf)
+            _update()
+            dt_total = None if t_start is None else max(1e-6, time.time() - t_start)
+            if dt_total is not None:
+                works = [_batch_work(it["batch"]) for it in outer_buf]
+                sum_w = sum(w for w in works if w) if all(works) else 0
+                n_grp = len(outer_buf)
+                for w in works:
+                    dt_i = dt_total * (w / sum_w) if sum_w > 0 else dt_total / n_grp
+                    _warmup_tick(epoch - start_epoch, w, dt_override=dt_i, advance_prev=False)
+            for item, (loss_v, info_v) in zip(outer_buf, outs):
+                global_step += 1
+                if test_cap and global_step >= test_cap[1]:
+                    _apply_test_vram_cap(*test_cap)
+                    test_cap = None
+                _b = item["batch"]
+
+                def _rec(lv, per=None, _e=epoch, _i=item["step_i"], _g=global_step,
+                         _keys=_b.get("item_keys"), _t=info_v.get("t", 0.5),
+                         _rate=_log_rate(global_step)):
+                    recorder.add(epoch=_e, step=_i, loss=lv)
+                    steplog.add(step_off + _g, _e + 1, lv, _rate,
+                                automagic4_braked(optimizer) if _rate is not None else None)
+                    watch.observe(_e + 1, _g, {"item_keys": _keys}, _t, lv)
+
+                _later(_rec, lv=loss_v)
+                progress.set_postfix(avr_loss=f"{recorder.moving_average:.4f}",
+                                     lr=f"{_step_rate(raw=True):.2e}",
+                                     **({"gn": f"{last_gn[0]:.3f}"} if last_gn[0] is not None else {}),
+                                     **({"brk": f"{100 * automagic4_braked(optimizer):.0f}"}
+                                        if automagic4_braked(optimizer) is not None else {}), refresh=False)
+                progress.update(1)
+            outer_buf.clear()
+            if take_request(output_dir, "save"):
+                save_lora(os.path.join(output_dir, f"{output_name}-step{global_step:07d}.safetensors"), epoch + 1)
+                logger.info(f"[save now] step {global_step} saved as {output_name}-step{global_step:07d}.safetensors")
+            if take_request(output_dir, "sample"):
+                logger.info(f"[sample now] previews at step {global_step} (epoch {epoch + 1} in progress)")
+                _tp = time.time()
+                previews(epoch + 1)
+                progress.start_t += time.time() - _tp
+
         for i, batch, _only in _epoch_batches(epoch):
-            _warmup_tick(epoch - start_epoch, _batch_work(batch))
+            if not use_block_outer:
+                _warmup_tick(epoch - start_epoch, _batch_work(batch))
             if _only is not None:              # a catch-up: the helper's images this GPU trains after all
                 pass
             elif share_now[0] is not None:
@@ -3327,10 +3401,41 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
                 global_step += 1
                 progress.update(1)
                 continue
+            _outer_ok = (use_block_outer and bsz == 1 and (accum > 1 or prior is not None)
+                         and not any(k.startswith("latents_control_") for k in batch))
+            if not _outer_ok and outer_buf:
+                _flush_outer_group()
             if lr_boost:             # experimental: items whose name holds a pattern train at a multiple of the LR
                 _ik = " ".join(str(k) for k in batch.get("item_keys") or [])
                 _lrm *= next((m for pat, m in lr_boost if pat in _ik), 1.0)
             lr_acc.append(_lrm)
+            if _outer_ok:
+                if not outer_buf:
+                    if warm["prev"] is not None:
+                        _warmup_tick(epoch - start_epoch, None, advance_prev=False)
+                    outer_t0[0] = time.time()
+                _step_g = global_step + len(outer_buf)
+                _cond_cpu = driver.batch_cond(batch, torch.device("cpu"))
+                if uncond is not None and random.Random(_step_g * 7919 + 17).random() < caption_dropout:
+                    _cond_cpu = {**_cond_cpu, **{k: v.cpu() for k, v in uncond.items()}}
+                _lm = _loss_mask(batch)
+                if reg_keys and all(str(k) in reg_keys for k in batch.get("item_keys") or [None]):
+                    _mult = reg_lr_multiplier
+                else:
+                    _mult = watch.multiplier(batch)
+                _prior_item = (prior if (prior is not None and _lm is not None
+                                          and not any(side_by_side(k) for k in batch.get("item_keys") or []))
+                               else None)
+                outer_buf.append({
+                    "step_i": i, "batch": batch, "latents": batch["latents"],
+                    "cond": _cond_cpu, "loss_mask": _lm, "prior": _prior_item,
+                    "loss_weight": float(_mult) / float(accum),
+                })
+                if len(outer_buf) >= accum:
+                    _flush_outer_group()
+                continue
+            if use_block_outer:
+                _warmup_tick(epoch - start_epoch, _batch_work(batch))
             latents = batch["latents"].to(device)
             # a batched step only when this step really holds more than one item: a single-item bucket in a batched
             # run (an H3 clip or voice, which always train alone, or a bucket's last picture) takes the one-item path
@@ -3466,6 +3571,8 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
                                     if automagic4_braked(optimizer) is not None else {}), refresh=False)
             progress.update(1)
 
+        if outer_buf:
+            _flush_outer_group()
         if pending:                        # a partial group: settle the optimizer before the epoch-end work
             _update()
         _flush()                           # the epoch's last numbers, before the epoch-end work reads the records
@@ -3621,6 +3728,9 @@ def setup_parser():
     p.add_argument("--native_gqa", action="store_true",
                    help="Krea 2: attention on each picture's own token count, unpadded, with SDPA's enable_gqa (no repeated "
                         "key/value heads)")
+    p.add_argument("--block_outer_accum", action="store_true",
+                   help="Krea 2 experimental: outer-loop over blocks, inner-loop over accumulated micro-batches "
+                        "(streams each swapped block once per accumulation group)")
     p.add_argument("--training_maps", action="store_true",
                    help="training maps: where a few fixed pictures are still wrong and where the LoRA acts, each epoch")
     p.add_argument("--training_maps_images", type=int, default=3, help="how many pictures the training maps follow")
@@ -3839,6 +3949,7 @@ def main():
         blocks_to_swap=a.blocks_to_swap, send_only_swap=a.send_only_swap, block_swap_ring_size=a.block_swap_ring_size, speed_lora_strength=a.speed_lora_strength, network_type=a.network_type, lokr_factor=a.lokr_factor,
         log_per_image_loss=a.log_per_image_loss, per_image_lr=a.per_image_lr, auto_recaption=a.auto_recaption,
         native_gqa=a.native_gqa,
+        block_outer_accum=a.block_outer_accum,
         training_maps=a.training_maps, training_maps_images=a.training_maps_images,
         warmup_look_outliers=a.warmup_look_outliers, trigger_word=a.trigger_word, trigger_position=a.trigger_position,
         recaption_triggers=a.recaption_triggers,

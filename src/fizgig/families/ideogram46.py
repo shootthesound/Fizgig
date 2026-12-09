@@ -80,8 +80,20 @@ IDEOGRAM46 = FamilyDescription(
 
     n_blocks=34,                      # transformer/config.json num_layers 34, identical single-stream blocks
     block_prefix="layers",
-    block_note="34 identical single-stream blocks (attention + SwiGLU MLP). Each block's AdaLN modulation stays "
-               "out of the LoRA and in bf16, as Ideogram's own NF4 build keeps it (nf4_keep_bf16.json).",
+    block_note="34 identical single-stream blocks (attention + SwiGLU MLP). Identity sits in blocks 15-24 (the Profiler on "
+               "two person LoRAs, 9 Dec 2026: blocks 20-24 alone give 59% / 95% of the likeness, 15-19 43% / 24%); the "
+               "rest shape the picture. Each block's AdaLN modulation stays out of the LoRA and in bf16, as Ideogram's "
+               "own NF4 build keeps it (nf4_keep_bf16.json).",
+    # charted 9 Dec 2026 with the Profiler's measured Quick profile (likeness vs 3 of each subject's photos) on two person
+    # LoRAs of the Fast preset (dlor, 24 photos, 70 epochs; gwelt, 24 photos, 30 epochs): 15-19 gave 43% / 24% of the
+    # likeness, 20-24 59% / 95%, every other group 0-18% (Desktop/Fizgig Ideogram 4.6/16). No Fast Identity Mode or Model
+    # Area (CHECKLIST: those come in their own change)
+    block_categories=tuple((f"block_{i}", "identity" if 15 <= i <= 24 else "look") for i in range(34)),
+    repair_presets=(
+        ("✨Identity only", tuple((f"block_{i}", 1.0 if 15 <= i <= 24 else 0.0) for i in range(34))),
+        ("✨Look only (no identity)", tuple((f"block_{i}", 0.0) for i in range(15, 25))),
+        ("✨Identity ×0.5", tuple((f"block_{i}", 0.5) for i in range(15, 25))),
+    ),
 
     lora=LoRAFormat(
         key_template="lora_unet_layers_{block}_{module}.{ab}.weight",
@@ -117,6 +129,14 @@ IDEOGRAM46 = FamilyDescription(
     # (preview); NF4 and bf16 the large-card training peaks with the 768 preview's ~2.8 GB over the weights
     train_memory_small={"bf16": (((0.25, 20.9), (1.0, 21.1)), 0.53), "int8": (((0.25, 12.8), (1.0, 13.4)), 0.255),
                         "nf4": (((0.25, 9.3), (1.0, 9.9)), 0.0)},
+    # without gradient checkpointing (big cards, 40 GB+): compiled, no swap, rank 16, a 1024 preview on, measured 9 Dec 2026
+    # on an A100 80 GB with an upscaled 2.4 MP set so every size really trains (Desktop/Fizgig Ideogram 4.6/17)
+    train_memory_nogc={"int8": ((0.25, 16.3), (0.5, 22.0), (0.75, 27.7), (1.0, 33.1), (1.5, 44.5), (2.0, 56.0)),
+                       "bf16": ((0.25, 24.4), (0.5, 30.3), (0.75, 36.1), (1.0, 41.7), (1.5, 53.2), (2.0, 65.1))},
+    # partial checkpointing: the last 17 of 34 blocks without it measured 30.7 / 36.8 / 43.0 GB at 1 / 1.5 / 2 MP; GB per
+    # block = the larger of the half-off and all-off slopes over the all-checkpointed peak (22.8 at 1 MP with its preview,
+    # training's 2.5 GB/MP growth above it); the all-checkpointed figure is the larger of training and the 1024 preview
+    train_memory_partial={"bf16": (34, ((1.0, 22.8, 0.61), (1.5, 22.8, 0.91), (2.0, 23.6, 1.22)))},
     optimizers=("adamw", "adamw8bit"),
     network_types=("lora", "lokr"),
     masked_training=True,
@@ -128,6 +148,8 @@ IDEOGRAM46 = FamilyDescription(
     batch_gb=(0.0, 3.75),
     trigger_attention=True,           # the probe hooks in model.py Attention / forward
     edit_training=True,               # one checkpoint for text-to-image and edits
+    reference_strength=True,          # an edit reference's strength in Studio / Royale (the engine scales its latents), and
+                                      # Royale's travel can chain frames, as Flux 3
     edit_references=4,                # reference token budget 20480 (pipeline config); 4 at ~1 MP fit
     edit_note=("About 40 pairs (20 at least). Each photo 1 MP or larger; an original and its edited version must "
                "have the same crop and shape."),

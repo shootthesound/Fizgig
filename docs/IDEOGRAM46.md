@@ -46,11 +46,11 @@ Ideogram 4.6's presets are MOSS-Image's, adapted to this model.
 - **Timesteps:** the official recipe's logit-normal (mean 1, std 1). About 16% of steps fall on the clean half (noise below 0.5), where faces and fine detail are learned; the Fast run above showed no sign of slow likeness or composition jumping between epochs at that share.
 - **Captions:** plain captions work; Ideogram says its JSON captions train best for text-to-image.
 - **What the LoRA trains:** the 34 blocks' attention (`qkv`, `o`) and MLP (`w1`, `w2`, `w3`). The blocks' AdaLN modulation and the input / output layers stay frozen, as on Qwen Image 2.1 and MOSS-Image; Studio still shows an Input and output group for LoRAs from trainers that train them.
-- **Blocks:** a first Profiler run on a person LoRA put the likeness in blocks 15-24 (blocks 15-19 gave 43%, 20-24 58%); the rest shape the picture. It's one LoRA, so there's no Model Area or Fast Identity Mode yet.
+- **Blocks:** the Profiler on two person LoRAs puts the likeness in blocks 15-24 (blocks 20-24 alone gave 59% and 95% of it, 15-19 43% and 24%); the other blocks shape the picture. Studio colours them that way and has Identity only, Look only and Identity ×0.5 presets. There's no Model Area or Fast Identity Mode yet.
 
 ## Edits
 
-Edit LoRAs train from before/after pairs: each after picture in the training folder, its before picture with the same name in the Edit pairs folder. The previews and Studio edit the reference picture you set. The model edits without a LoRA too (a plain instruction on a reference picture), so an edit LoRA teaches a particular look or change on top of that.
+Edit LoRAs train from before/after pairs: each after picture in the training folder, its before picture with the same name in the Edit pairs folder. The previews and Studio edit the reference picture you set. Studio's Strength box sets how strongly the reference holds (0.5 gives a flatter, looser edit), and LoRA Royale's travel can chain frames. The model edits without a LoRA too (a plain instruction on a reference picture), so an edit LoRA teaches a particular look or change on top of that.
 
 ## Memory
 
@@ -71,6 +71,9 @@ Measured with 1024 previews, which set the peak (training alone: bf16 19.2 / 21.
 | 32 GB | bf16 | 22.8 GB, 0.83 s/step |
 
 - **Text encoder:** bf16 (16 GB) when it fits, else INT8 weights (about 8 GB); on an 8 GB card the INT8 encoder keeps its token-embedding table on the CPU (about 7 GB).
+- **Without gradient checkpointing** (cards of 40 GB and up, compiled, no block swap), Auto turns checkpointing off when it fits: INT8 16.3 / 33.1 / 56.0 GB and bf16 24.4 / 41.7 / 65.1 GB at 0.25 / 1 / 2 MP; where it doesn't, it leaves the last blocks unchecked as far as the card allows.
+- **Fine-tune:** the whole model trains as one window on a 32 GB card (24.1 GB at 1 MP), 2 windows on 24 GB, 5 on 16 GB.
+- **Compile:** Auto compiles the blocks on runs long enough to repay it: 1.8x faster on INT8 (0.63 to 0.35 s a step), 1.24x on bf16, with no extra memory.
 - **Batch size:** each extra picture takes about 3.75 GB per megapixel (0.75 GB at 0.25 MP); at 1 MP a batch of 3 trains each picture 1.46x faster.
 
 ## Previews

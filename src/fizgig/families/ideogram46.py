@@ -30,6 +30,7 @@ def _preset(rank, lr=1e-4, adaptive=None, epochs=30, mp="1.0", edit=False, slide
         "OPTIMIZER_TYPE": "muon", "OPTIMIZER_ARGS": MUON_DEFAULT_ARGS, "GRADIENT_ACCUMULATION": 1, "MAX_GRAD_NORM": 1.0,
         "DATASET_MEGAPIXELS": mp, "BLOCKS_SWAP": "Auto (detect from GPU)",
         "FAMILY_PRECISION": "Auto (fits your free VRAM)", "FAMILY_EMA": "0.98 (recommended)",
+        "FAMILY_TRAINING_ADAPTER": True,       # every preset, the Fine-tune too (the adapter stays on in fine-tunes)
         "KREA2_LOSS_WATCH": False, "KREA2_PER_IMAGE_LR": False, "KREA2_AUTO_RECAPTION": False,
         "KREA2_WARMUP_LOOK": False, "FAMILY_FT": ft, "FAMILY_EDIT": edit, "FAMILY_SLIDER": slider,
         "FAMILY_FAST_ID": False, "FAMILY_SLIDER_GUIDANCE": "3", "FACE_BOOST": face,
@@ -64,8 +65,22 @@ IDEOGRAM46 = FamilyDescription(
                   "text_encoders/qwen3vl_8b_bf16.safetensors", 17.53,
                   "Used for caching only, then unloaded. The same file as Qwen Image 2.1's.", role="text_encoder",
                   same_as="qwen21_text_encoder"),
+        ModelFile("ideogram46_training_adapter", "Fizgig training adapter", False,
+                  "ShootTheSound/Fizgig-Ideogram-4.6-Training-Adapter",
+                  "fizgig_ideogram_4.6_training_adapter.safetensors", 0.09, role="training_adapter",
+                  hint="Frozen during training, off in previews and saved LoRAs: keeps Ideogram's own skin and "
+                       "texture detail while the LoRA learns, and likeness comes sooner."),
     ),
     text_encoder_label="Qwen3-VL-8B",
+    training_adapter="ideogram46_training_adapter",
+    # Fizgig lab A/B 10 Dec 2026 (the Fast preset, 24 photos of one person, 70 epochs, the same seeds, the adapter off in
+    # the 12-step previews; Desktop/Fizgig Ideogram 4.6/19): close-up likeness (ArcFace vs the photos' centroid, the
+    # photos 84.1) at epoch 20 no adapter 71.4, adapter 81.8; skin detail vs the epoch-0 render ~0.7 without, ~0.95
+    # with (0.46 vs 1.00 at epoch 50); by epoch 70 the two meet (86.2 / 83.4). Recipe as Z-Image's adapter: rank 16 on
+    # attention + MLP of the 34 layers, 7.6k real photos + 1k of Ideogram's own 12-step renders (1 step in 3),
+    # AdamW 1e-4 constant, 4000 steps, the step-3000 EMA released.
+    training_adapter_note=("Keeps Ideogram's own skin and texture detail: frozen at 1.0 for every training step, off "
+                           "for previews and never in your saved file. Without it LoRAs smooth the skin."),
     vae_label="Flux.2 VAE",
     licence_link=("Ideogram 4.6 Non-Commercial licence",
                   f"https://huggingface.co/{_COMFY}/blob/main/model_licenses/LICENSE-IDEOGRAM-4-6-NON-COMMERCIAL"),
@@ -121,6 +136,8 @@ IDEOGRAM46 = FamilyDescription(
     # 13.4 / 15.2; NF4 8.0 / 11.2 and 9.9 / 11.2. The preview sets every peak (about 4.6 GB over the weights).
     # bf16 with 10 blocks swapped: 14.2 / 17.9 GB = 22.8 - 10 x 0.53 (one block's weights from the file: 264M params),
     # as the guide's calculation predicts. INT8 per block 0.27 GB (255M int8 + the bf16 AdaLN row).
+    # The training adapter (10 Dec 2026, the same run with it on): training peak 19.3 GB, +0.1 (its 85 MB of frozen
+    # weights), still under the preview's figure, which sets the plan; the figures hold with it.
     train_memory={"bf16": (((0.25, 22.8), (1.0, 22.8)), 0.53), "int8": (((0.25, 15.2), (1.0, 15.2)), 0.255),
                   "nf4": (((0.25, 11.2), (1.0, 11.2)), 0.0)},
     # under 20 GB the previews render at 768 px with the DiT parked for the decode (preview_small_card_cap): measured on a

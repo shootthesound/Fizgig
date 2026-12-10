@@ -32,14 +32,14 @@ def test_every_file_has_its_model(updater):
 def test_unset_fetches_everything(updater):
     U, run = updater
     asked, lines = run({})
-    assert asked == [e[0] for e in U.LORAS] and lines == []
+    assert asked == [e[0] for e in U.LORAS if e[0] not in U.ONLY_WITH] and lines == []
 
 
 @pytest.mark.parametrize("value", ["0", "", "no"])
 def test_off_values_fetch_everything(updater, monkeypatch, value):
     U, run = updater
     monkeypatch.setenv(U.MY_MODELS_ONLY_ENV, value)
-    assert run({})[0] == [e[0] for e in U.LORAS]
+    assert run({})[0] == [e[0] for e in U.LORAS if e[0] not in U.ONLY_WITH]
 
 
 def test_set_fetches_only_the_models_set_up(updater, monkeypatch):
@@ -52,3 +52,10 @@ def test_set_fetches_only_the_models_set_up(updater, monkeypatch):
     asked, _ = run({"minimax_dit": "h3.safetensors", "qwen21_dit": "q.safetensors"})
     assert asked == ["minimax_training_adapter", "minimax_ref_training_adapter", "qwen21_turbo_lora",
                      "qwen21_training_adapter"]
+
+
+def test_ideogram_adapter_only_with_ideogram(updater):
+    """An install with Ideogram 4.6 set up and no adapter gets it on update; one without Ideogram doesn't."""
+    U, run = updater
+    assert "ideogram46_training_adapter" not in run({})[0]
+    assert "ideogram46_training_adapter" in run({"ideogram46_dit": "ig.safetensors"})[0]

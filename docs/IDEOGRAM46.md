@@ -12,7 +12,7 @@ The weights are under the **Ideogram 4.6 Non-Commercial** licence (`ideogram-4-6
 
 ## Getting set up
 
-Pick **Ideogram 4.6** on the Training tab, then press **Download models for me** in Preferences. The DiT is gated: accept the licence on its Hugging Face page and give Fizgig a Hugging Face token. The other two files are ungated, and if Qwen Image 2.1 or Klein / Flux 3 are already set up, Fizgig links their copies instead of downloading them again.
+Pick **Ideogram 4.6** on the Training tab, then press **Download models for me** in Preferences. It fetches the DiT, the text encoder, the autoencoder and the Fizgig training adapter. The DiT is gated: accept the licence on its Hugging Face page and give Fizgig a Hugging Face token. The other files are ungated, and if Qwen Image 2.1 or Klein / Flux 3 are already set up, Fizgig links their copies instead of downloading them again.
 
 ```bash
 python -m fizgig.scripts.fetch_models --family ideogram46
@@ -23,9 +23,14 @@ python -m fizgig.scripts.fetch_models --family ideogram46
 | DiT | `ideogram_4.6_bf16.safetensors` from [ideogram-ai/Ideogram-4.6-dev-Comfy](https://huggingface.co/ideogram-ai/Ideogram-4.6-dev-Comfy) (gated) | 18.6 GB |
 | Text encoder | `qwen3vl_8b_bf16.safetensors`, the same file as Qwen Image 2.1's ([Comfy-Org/Qwen-Image-2.1](https://huggingface.co/Comfy-Org/Qwen-Image-2.1)) | 17.5 GB |
 | Autoencoder | `flux2-vae.safetensors`, the same file as Klein's and Flux 3's ([Comfy-Org/flux2-klein](https://huggingface.co/Comfy-Org/flux2-klein)) | 0.34 GB |
+| Fizgig training adapter | `fizgig_ideogram_4.6_training_adapter.safetensors` from [ShootTheSound/Fizgig-Ideogram-4.6-Training-Adapter](https://huggingface.co/ShootTheSound/Fizgig-Ideogram-4.6-Training-Adapter) | 85 MB |
 
 - **The int8 DiT** (`ideogram_4.6_int8_convrot.safetensors`, 9.6 GB, the Preferences row's second link) halves the download for cards that train in INT8 anyway. Fizgig makes its own INT8 and NF4 from the bf16 file, so either works.
 - **Not supported:** the diffusers-format fp8 and nf4 repos (their layouts aren't the ComfyUI file's); the text encoder's int8 / fp8 ComfyUI builds (the encoder's loader, shared with Qwen Image 2.1, doesn't read them).
+
+## The training adapter
+
+Every preset, the Fine-tune included, trains with Fizgig's training adapter: a LoRA that sits under yours, frozen at full strength, for every training step. It's off in previews and never in your saved file. Without it, Ideogram LoRAs smooth the skin as they learn; with it, pictures keep Ideogram's own skin and texture detail, and likeness comes sooner. On one character set with the Fast preset, close-up likeness at epoch 20 was 82 with the adapter and 71 without, and the face's fine detail stayed at about 95% of the model's own render instead of about 70%. The tick is on the Training tab; Fizgig updates fetch it for installs that already have Ideogram 4.6. It's free on Hugging Face for any trainer.
 
 ## Presets
 
@@ -99,5 +104,5 @@ python src/fizgig/families/cache.py --family ideogram46 --stage latents --datase
 python src/fizgig/families/cache.py --family ideogram46 --stage text    --dataset_config ds.toml --model <qwen3vl_8b>
 python src/fizgig/families/train.py --family ideogram46 --dit <ideogram_4.6_bf16> --dataset_config ds.toml \
     --output_dir out --output_name test --network_dim 16 --network_alpha 16 --learning_rate 1e-4 \
-    --max_train_epochs 2 --vae <flux2-vae> --text_encoder <qwen3vl_8b>
+    --max_train_epochs 2 --vae <flux2-vae> --text_encoder <qwen3vl_8b> \n    --training_adapter <fizgig_ideogram_4.6_training_adapter>
 ```

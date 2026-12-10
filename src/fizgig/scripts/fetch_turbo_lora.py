@@ -72,6 +72,12 @@ LORAS = [
      "fizgig_qwen_image_2.1_training_adapter_v2.safetensors",
      "transformer.transformer_blocks.0.attn.to_q.lora_A.weight", 75 * 1024 * 1024,
      "Qwen Image 2.1 Fizgig training adapter v2 (~84 MB)", ("fizgig_qwen_image_2.1_training_adapter.safetensors",)),
+    # Fizgig's Ideogram 4.6 training adapter (Dec 2026): fetched only for an install with Ideogram 4.6 set up (ONLY_WITH)
+    ("ideogram46_training_adapter", "fizgig_ideogram_4.6_training_adapter.safetensors",
+     "https://huggingface.co/ShootTheSound/Fizgig-Ideogram-4.6-Training-Adapter/resolve/main/"
+     "fizgig_ideogram_4.6_training_adapter.safetensors",
+     "lora_unet_layers_0_attention_qkv.lora_down.weight", 75 * 1024 * 1024,
+     "Ideogram 4.6 Fizgig training adapter (~85 MB)"),
 ]
 
 # Kept for callers that import the Krea 2 constants by name.
@@ -194,7 +200,11 @@ LORA_MODEL = {"krea2_turbo_lora": ("krea2_dit", "Krea 2"),
               "minimax_training_adapter": ("minimax_dit", "MiniMax H3"),
               "minimax_ref_training_adapter": ("minimax_dit", "MiniMax H3"),
               "qwen21_turbo_lora": ("qwen21_dit", "Qwen Image 2.1"),
-              "qwen21_training_adapter": ("qwen21_dit", "Qwen Image 2.1")}
+              "qwen21_training_adapter": ("qwen21_dit", "Qwen Image 2.1"),
+              "ideogram46_training_adapter": ("ideogram46_dit", "Ideogram 4.6")}
+# Entries fetched only when their model is set up, whatever the switch: a newer model's adapter isn't pushed to every
+# install
+ONLY_WITH = {"ideogram46_training_adapter"}
 
 
 def my_models_only() -> bool:
@@ -204,12 +214,14 @@ def my_models_only() -> bool:
 def ensure_all(repo_dir: str = REPO_DIR, log=print):
     """Every entry in LORAS, in order; a failure on one never stops the next. With the my-models-only switch set,
     an entry whose model isn't set up in Preferences is left out and named."""
-    prefs = _load_prefs(_prefs_file(repo_dir)) if my_models_only() else None
+    prefs = _load_prefs(_prefs_file(repo_dir))
+    only = my_models_only()
     out = {}
     for e in LORAS:
         pref, model = LORA_MODEL.get(e[0], ("", ""))
-        if prefs is not None and pref and not str(prefs.get(pref) or "").strip():
-            log(f"{e[5]}: not downloaded ({model} isn't set up in Preferences, and {MY_MODELS_ONLY_ENV} is set)")
+        if (only or e[0] in ONLY_WITH) and pref and not str(prefs.get(pref) or "").strip():
+            if only:
+                log(f"{e[5]}: not downloaded ({model} isn't set up in Preferences, and {MY_MODELS_ONLY_ENV} is set)")
             out[e[0]] = None
             continue
         out[e[0]] = ensure_lora(*e, repo_dir=repo_dir, log=log)

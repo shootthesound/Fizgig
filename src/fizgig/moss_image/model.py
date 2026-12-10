@@ -14,6 +14,7 @@ import torch.nn.functional as F
 from torch.nn.attention import SDPBackend, sdpa_kernel
 from torch.utils.checkpoint import checkpoint
 
+from fizgig.modules.sdpa import note_shape as _note_shape, sdpa_backend_ctx as _sdpa_backend_ctx
 from fizgig.training import attn_probe
 
 # transformer/config.json (OpenMOSS-Team/MOSS-Image-Base) - the only configuration released
@@ -67,7 +68,8 @@ def _attention(q, k, v, rope, heads, key_mask=None):
     from fizgig.modules import int8_attention as _i8a      # workbench renders only, when opted in; else None
     out = _i8a.attend(q, k, v)
     if out is None:
-        out = F.scaled_dot_product_attention(q, k, v)
+        with _sdpa_backend_ctx():
+            out = F.scaled_dot_product_attention(q, k, v)
     return out.transpose(1, 2).flatten(2)
 
 
@@ -178,17 +180,27 @@ class MOSSImageDiT(nn.Module):
     def enable_gradient_checkpointing(self, on: bool = True):
         self.gradient_checkpointing = on
 
-    # ---- block swap (Fizgig's shared offloader, as Qwen Image 2.1's model uses it) ------------------------------
-    def enable_block_swap(self, num_blocks: int, device, supports_backward: bool = True):
-        from fizgig.modules.offloading import ModelOffloader
+    # ---- block swap (Fizgig's shared offloader, plus optional H2D-only stream ring) ---------------------------
+    def enable_block_swap(self, num_blocks: int, device, supports_backward: bool = True,
+                          send_only: bool = False, ring_size: int = 2, use_pinned_memory: bool = False):
         if self.offloader is not None:
-            self.offloader.remove_hooks()       # stale backward hooks double-swap blocks ("mat2 is on cpu")
+            if hasattr(self.offloader, "release"):
+                self.offloader.release()
+            else:
+                self.offloader.remove_hooks()   # stale backward hooks double-swap blocks ("mat2 is on cpu")
         n = len(self.layers)
         if not 0 < num_blocks <= n - 2:
             raise ValueError(f"block swap: 1..{n - 2} blocks, got {num_blocks}")
         self.blocks_to_swap = num_blocks
-        self.offloader = ModelOffloader("moss_image", list(self.layers), n, num_blocks, supports_backward,
-                                        torch.device(device))
+        dev = torch.device(device)
+        if send_only and dev.type == "cuda":
+            from fizgig.krea2.offloading import BlockSwapConfig, create_offloader
+            cfg = BlockSwapConfig(dev, supports_backward=supports_backward, h2d_only=True,
+                                  ring_size=ring_size, use_pinned_memory=use_pinned_memory)
+            self.offloader = create_offloader("moss_image", list(self.layers), n, num_blocks, cfg)
+        else:
+            from fizgig.modules.offloading import ModelOffloader
+            self.offloader = ModelOffloader("moss_image", list(self.layers), n, num_blocks, supports_backward, dev)
 
     def move_to_device_except_swap_blocks(self, device):
         """Everything to `device` except the swapped blocks' weights (the model is assumed to be on CPU)."""
@@ -206,7 +218,10 @@ class MOSSImageDiT(nn.Module):
 
     def disable_block_swap(self):
         if self.offloader is not None:
-            self.offloader.remove_hooks()
+            if hasattr(self.offloader, "release"):
+                self.offloader.release()
+            else:
+                self.offloader.remove_hooks()
         self.offloader = None
         self.blocks_to_swap = 0
 
@@ -221,6 +236,17 @@ class MOSSImageDiT(nn.Module):
             self.prepare_block_swap_before_forward()
 
     # ---- forward ------------------------------------------------------------------------------------------------
+    def _run_layer(self, layer, idx: int, *args):
+        if getattr(layer, "_handles_checkpointing", False):     # compiled: the wrapper checkpoints
+            return layer(*args)
+        if torch.is_grad_enabled() and self.gradient_checkpointing:
+            if self.blocks_to_swap and hasattr(self.offloader, "ensure_block_resident"):
+                off = self.offloader
+                return checkpoint(lambda *a, _fn=layer, _i=idx: (off.ensure_block_resident(_i), _fn(*a))[1],
+                                  *args, use_reentrant=False)
+            return checkpoint(layer, *args, use_reentrant=False)
+        return layer(*args)
+
     def _io_dtype(self, lin):
         lin = getattr(lin, "base", lin)                 # a LoRA-wrapped Linear (a full-model difference wraps this one)
         dt = lin.weight.dtype
@@ -268,18 +294,14 @@ class MOSSImageDiT(nn.Module):
                 video = video[:, keep]
                 rope = torch.cat((rope[:, :height * width][:, keep], rope[:, height * width:]), 1)
             x = torch.cat((video, text), 1)
+            _note_shape(x.shape[1])
             attn_probe.layout((0, video.shape[1]), video.shape[1], x.shape[1])
             m = mod[index:index + 1]
             for i, layer in enumerate(self.layers):
                 if self.blocks_to_swap:
                     self.offloader.wait_for_block(i)
                 if i not in skip:
-                    if getattr(layer, "_handles_checkpointing", False):     # compiled: the wrapper checkpoints
-                        x = layer(x, rope, m)
-                    elif torch.is_grad_enabled() and self.gradient_checkpointing:
-                        x = checkpoint(layer, x, rope, m, use_reentrant=False)
-                    else:
-                        x = layer(x, rope, m)
+                    x = self._run_layer(layer, i, x, rope, m)
                 if self.blocks_to_swap:
                     self.offloader.submit_move_blocks_forward(layers, i)
             x = self.final_norm_video(x[:, :video.shape[1]].to(self.final_norm_video.weight.dtype))
@@ -324,17 +346,13 @@ class MOSSImageDiT(nn.Module):
         key_mask = torch.cat([torch.ones(batch, n, dtype=torch.bool, device=dev), mask], 1)
         text = self.text_embedder(encoder_hidden_states.to(dev), rope[:, n:], mask)
         x = torch.cat((video, text), 1)
+        _note_shape(x.shape[1])
         attn_probe.layout((0, n), n, x.shape[1])
         layers = list(self.layers) if self.blocks_to_swap else None
         for i, layer in enumerate(self.layers):
             if self.blocks_to_swap:
                 self.offloader.wait_for_block(i)
-            if getattr(layer, "_handles_checkpointing", False):
-                x = layer(x, rope, mod, key_mask)
-            elif torch.is_grad_enabled() and self.gradient_checkpointing:
-                x = checkpoint(layer, x, rope, mod, key_mask, use_reentrant=False)
-            else:
-                x = layer(x, rope, mod, key_mask)
+            x = self._run_layer(layer, i, x, rope, mod, key_mask)
             if self.blocks_to_swap:
                 self.offloader.submit_move_blocks_forward(layers, i)
         x = self.final_norm_video(x[:, :n].to(self.final_norm_video.weight.dtype))

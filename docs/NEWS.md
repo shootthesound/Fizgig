@@ -1,5 +1,13 @@
 # Fizgig news
 
+## 10 Dec 2026: Ideogram 4.6 training adapter
+
+**A training adapter for Ideogram 4.6.** Following last night's release of Ideogram 4.6 support, Ideogram LoRAs and fine-tunes now train with Fizgig's own training adapter, as Qwen Image 2.1 and Z-Image Turbo do. Results are much improved: skin keeps its real texture through training, and likeness arrives sooner.
+
+**Downloads with the other Ideogram files**, and the updater adds it for anyone who already has Ideogram 4.6.
+
+[Fizgig v9.9.5 release notes](https://github.com/shootthesound/Fizgig/releases/tag/v9.9.5)
+
 ## 9 Dec 2026: Ideogram 4.6
 
 **Ideogram 4.6 trains in Fizgig.** Ideogram's 9.3B text-to-image and editing model: Standard LoRA, LoKR, sliders, edit LoRAs from before/after pairs and full fine-tunes, with a Fast preset at rank 16. It renders in 12 steps without CFG, matching Ideogram's own code, and Studio has all 34 blocks with a block chart and Identity / Look presets.

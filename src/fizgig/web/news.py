@@ -5,6 +5,17 @@ _ARTICLE = "https://github.com/shootthesound/Fizgig/blob/master/docs/NEWS.md"
 
 NEWS = [
     {
+        "date": "10 Dec 2026",
+        "title": "Ideogram 4.6 training adapter",
+        "body": (
+            "Following last night's Ideogram 4.6 support, its LoRAs and fine-tunes now train with Fizgig's own training "
+            "adapter: skin keeps its real texture through training, and likeness arrives sooner.\n\n"
+            "It downloads with the other Ideogram files, and the updater adds it if you already have Ideogram 4.6."
+        ),
+        "links": [{"text": "Read more", "href": _ARTICLE + "#10-dec-2026-ideogram-46-training-adapter"},
+                  {"text": "Release notes", "href": "https://github.com/shootthesound/Fizgig/releases/tag/v9.9.5"}],
+    },
+    {
         "date": "9 Dec 2026",
         "title": "Ideogram 4.6",
         "body": (

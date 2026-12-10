@@ -59,3 +59,11 @@ def test_ideogram_adapter_only_with_ideogram(updater):
     U, run = updater
     assert "ideogram46_training_adapter" not in run({})[0]
     assert "ideogram46_training_adapter" in run({"ideogram46_dit": "ig.safetensors"})[0]
+
+
+def test_ideogram_adapter_v1_moves_to_v2(updater):
+    """An install on the first Ideogram adapter (rank 16) moves to v2 (rank 4); the old file is kept on disk."""
+    U, _ = updater
+    e = next(x for x in U.LORAS if x[0] == "ideogram46_training_adapter")
+    assert e[1] == "fizgig_ideogram_4.6_training_adapter_v2.safetensors" and e[1] in e[2]
+    assert "fizgig_ideogram_4.6_training_adapter.safetensors" in e[6]

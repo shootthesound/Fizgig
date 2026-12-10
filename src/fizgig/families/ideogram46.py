@@ -67,7 +67,7 @@ IDEOGRAM46 = FamilyDescription(
                   same_as="qwen21_text_encoder"),
         ModelFile("ideogram46_training_adapter", "Fizgig training adapter", False,
                   "ShootTheSound/Fizgig-Ideogram-4.6-Training-Adapter",
-                  "fizgig_ideogram_4.6_training_adapter.safetensors", 0.09, role="training_adapter",
+                  "fizgig_ideogram_4.6_training_adapter_v2.safetensors", 0.02, role="training_adapter",
                   hint="Frozen during training, off in previews and saved LoRAs: keeps Ideogram's own skin and "
                        "texture detail while the LoRA learns, and likeness comes sooner."),
     ),
@@ -76,9 +76,11 @@ IDEOGRAM46 = FamilyDescription(
     # Fizgig lab A/B 10 Dec 2026 (the Fast preset, 24 photos of one person, 70 epochs, the same seeds, the adapter off in
     # the 12-step previews; Desktop/Fizgig Ideogram 4.6/19): close-up likeness (ArcFace vs the photos' centroid, the
     # photos 84.1) at epoch 20 no adapter 71.4, adapter 81.8; skin detail vs the epoch-0 render ~0.7 without, ~0.95
-    # with (0.46 vs 1.00 at epoch 50); by epoch 70 the two meet (86.2 / 83.4). Recipe as Z-Image's adapter: rank 16 on
-    # attention + MLP of the 34 layers, 7.6k real photos + 1k of Ideogram's own 12-step renders (1 step in 3),
-    # AdamW 1e-4 constant, 4000 steps, the step-3000 EMA released.
+    # with (0.46 vs 1.00 at epoch 50); by epoch 70 the two meet (86.2 / 83.4). That was v1 (rank 16, step-3000 EMA).
+    # v2 (10 Dec 2026, Peter's pick): rank 4 alpha 4 on attention + MLP of the 34 layers, 7.6k real photos + 1k of
+    # Ideogram's own 12-step renders (1 step in 3), AdamW 1e-4 constant, EMA 0.998, the step-1000 EMA released. At epoch
+    # 30 on the lighting / pose prompts (Desktop/Fizgig Ideogram 4.6/25): likeness no adapter 48.4, a random adapter of
+    # the same strength 63.8, v2 72.7, v1 75.6; v2 keeps the most skin texture of the set.
     training_adapter_note=("Keeps Ideogram's own skin and texture detail: frozen at 1.0 for every training step, off "
                            "for previews and never in your saved file. Without it LoRAs smooth the skin."),
     vae_label="Flux.2 VAE",

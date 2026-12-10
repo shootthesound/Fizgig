@@ -72,12 +72,13 @@ LORAS = [
      "fizgig_qwen_image_2.1_training_adapter_v2.safetensors",
      "transformer.transformer_blocks.0.attn.to_q.lora_A.weight", 75 * 1024 * 1024,
      "Qwen Image 2.1 Fizgig training adapter v2 (~84 MB)", ("fizgig_qwen_image_2.1_training_adapter.safetensors",)),
-    # Fizgig's Ideogram 4.6 training adapter (Dec 2026): fetched only for an install with Ideogram 4.6 set up (ONLY_WITH)
-    ("ideogram46_training_adapter", "fizgig_ideogram_4.6_training_adapter.safetensors",
+    # Fizgig's Ideogram 4.6 training adapter, v2 (rank 4): fetched only for an install with Ideogram 4.6 set up
+    # (ONLY_WITH); a pref on v1 moves to it, v1 stays on disk
+    ("ideogram46_training_adapter", "fizgig_ideogram_4.6_training_adapter_v2.safetensors",
      "https://huggingface.co/ShootTheSound/Fizgig-Ideogram-4.6-Training-Adapter/resolve/main/"
-     "fizgig_ideogram_4.6_training_adapter.safetensors",
-     "lora_unet_layers_0_attention_qkv.lora_down.weight", 75 * 1024 * 1024,
-     "Ideogram 4.6 Fizgig training adapter (~85 MB)"),
+     "fizgig_ideogram_4.6_training_adapter_v2.safetensors",
+     "lora_unet_layers_0_attention_qkv.lora_down.weight", 18 * 1024 * 1024,
+     "Ideogram 4.6 Fizgig training adapter v2 (~21 MB)", ("fizgig_ideogram_4.6_training_adapter.safetensors",)),
 ]
 
 # Kept for callers that import the Krea 2 constants by name.

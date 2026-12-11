@@ -92,7 +92,7 @@ _ADAPTER = "loras/sensenova_u1.6_8b_mot_8step_lora_bf16.safetensors"
 # second download for this family, since whether the driver's text loader accepts a PE build at all is
 # not known here. Prompt enhancement itself is unmeasured.
 
-def _preset(rank=32, lr=1e-5, epochs=30, mp="1.0"):
+def _preset(rank=32, lr=1e-4, adaptive=("5e-5", "2e-4"), epochs=30, mp="1.0"):
     """The Training-tab preset's values, in the standard layer's keys — the shape moss_image.py:39 uses.
 
     Rank 32 with alpha matching, as the community trains this model: ai-toolkit's `sensenova_u16`
@@ -100,22 +100,25 @@ def _preset(rank=32, lr=1e-5, epochs=30, mp="1.0"):
     *SenseNova U1.6 LoRA Training* guide, 30 Nov 2026), and the same rank turns up in the upstream
     style-training experiments (github.com/OpenSenseNova/SenseNova-U1#325).
 
-    On Automagic v3 at its own 1e-5 starting rate, not on Muon: Muon ran on the card across the
-    arms (`scratch-user/u16-runs`, rank 32 / alpha 32, 2 epochs each) — A and B on the adaptive
-    band from 2e-4, C flat at 1e-4 — and did not reach likeness even over more epochs at 1e-4,
-    while Automagic v3 did at 1e-5. It owns its rate (`training/optimizers.py:owns_its_rate`), so
-    Adaptive LR, per-image LR and the look warm-up stand down and the Learning Rate box carries the
-    value it starts from — the shape minimax_image.py:61 and minimax.py:24 have. Thirty epochs
-    saved every one is the house pattern, and every epoch is saved to pick from.
+    On Muon with Adaptive LR, as every other picture family's preset is: the card run that reached
+    likeness was 30 epochs (780 steps) from 1e-4 over the band 5e-5 to 2e-4. The Learning Rate box
+    holds the value it starts from — the band's geometric mean — and Muon matches AdamW's step size,
+    so the usual rates apply (`form.py:1426`). Thirty epochs saved every one is the house pattern,
+    and every epoch is saved to pick from.
     """
+    lo, hi = adaptive
     return {
         "NETWORK_DIM": rank, "NETWORK_ALPHA": rank, "NETWORK_TYPE": "LoRA (standard)", "LEARNING_RATE": lr,
         "MAX_TRAIN_EPOCHS": epochs, "SAVE_EVERY_N_EPOCHS": 1, "SEED": 42,
-        "ADAPTIVE_LR": False,
-        "OPTIMIZER_TYPE": "automagic3", "OPTIMIZER_ARGS": "", "GRADIENT_ACCUMULATION": 1,
+        "ADAPTIVE_LR": adaptive is not None, "ADAPTIVE_LR_MIN": lo, "ADAPTIVE_LR_MAX": hi,
+        "OPTIMIZER_TYPE": "muon",
+        # spelled out, not imported: training/optimizers.py loads torch and this description stays
+        # torch-free (checks/test_sensenova_import_torch_free.py) — the same values as MUON_DEFAULT_ARGS
+        "OPTIMIZER_ARGS": "adjust_lr_fn=match_rms_adamw weight_decay=0.01 momentum=0.95 nesterov=True ns_steps=5",
+        "GRADIENT_ACCUMULATION": 1,
         "MAX_GRAD_NORM": 1.0, "DATASET_MEGAPIXELS": mp, "BLOCKS_SWAP": "Auto (detect from GPU)",
         "FAMILY_PRECISION": "Auto (fits your free VRAM)", "FAMILY_EMA": "0.98 (recommended)",
-        "KREA2_LOSS_WATCH": True, "KREA2_PER_IMAGE_LR": False, "KREA2_AUTO_RECAPTION": False,
+        "KREA2_LOSS_WATCH": True, "KREA2_PER_IMAGE_LR": True, "KREA2_AUTO_RECAPTION": False,
         "KREA2_WARMUP_LOOK": False, "FAMILY_EDIT": False, "FAMILY_SLIDER": False, "FAMILY_FAST_ID": False,
     }
 
@@ -137,11 +140,10 @@ SENSENOVA_U16 = FamilyDescription(
     experimental=True,
 
     # Start warns when a LoRA's rate sits outside this band (launch.py:616). The span is Vimoo's, to the
-    # digit; Fibo 2 carries the same top under a 3e-5 floor. It is NOT a third-to-three-times of this
-    # family's own preset any more — the preset runs Automagic v3 at 1e-5, and Automagic owns its rate, so
-    # the check is skipped for it (launch.py:613's guard) and the band only ever answers a hand-set rate on
-    # an optimizer that does not set one. "lora" only: this family offers no slider and no edit preset, and
-    # no fine-tune at all.
+    # digit; Fibo 2 carries the same top under a 3e-5 floor. The preset starts inside it — Muon at 1e-4
+    # over the band 5e-5 to 2e-4 — so the check never warns for the preset, and answers a hand-set rate
+    # outside the span. "lora" only: this family offers no slider and no edit preset, and no fine-tune
+    # at all.
     start_lr_bands=(("lora", 3.3e-5, 3e-4),),
 
     # ---- model files: the SDXL single-file shape (sdxl.py:54-72) ---------------------------------
@@ -273,8 +275,11 @@ SENSENOVA_U16 = FamilyDescription(
     # measures 10699, so the 4-bit base with previews on fits. So does the text-caching stage: it
     # capped at 13453 MiB and now reads 11259. The stage's own footprint (the only measurement of it
     # rather than a bound) went 19701 MiB to 11259, and that 8.2 GiB is the 17.45 GiB decoded branch
-    # becoming the 8.75 GiB resident one. An 8 GiB card still caps, at 9083 MiB: 8.75 GiB of branch
-    # does not fit 7.2 GiB of allowance, and 8 GB is out.
+    # becoming the 8.75 GiB resident one. An 8 GiB card caps at 9083 MiB on the codes — 8.75 GiB of branch
+    # does not fit 7.2 GiB of allowance — so there the branch comes in at the online 4-bit instead:
+    # 5.05 GiB measured on the released file, about 9% a weight on the conditioning it caches (0.03%
+    # for the codes), the only form that caches on an 8 GB card at all. The step keeps the file's own
+    # INT8 with 36 blocks streamed — the shape the Auto plan already prices at 8 GiB free.
     #
     # The 8-bit per-block saving stands at 0.173 GB, from (12376 − 8833) / 20 — the same simulated
     # 24 GiB card, precision, picture and previews-off, once with no swap and once with 20 of the 42
@@ -301,9 +306,12 @@ SENSENOVA_U16 = FamilyDescription(
     # batch_auto stays unset: we measured what a second picture costs, not that it trains faster.
     batch_gb=(0.46, 0.0),
     batch_training=True,
-    # network_types: left at the ("lora",) default, i.e. LoKR is off. LoKR's factorised decomposition
-    # has no parity against anything in the reference — ComfyUI loads one naming, and the vendor
-    # adapter is a plain rank-128 LoRA — and no LoKR checkpoint of this model exists to test one on.
+    # network_types: LoKR is on offer alongside the plain LoRA, on the shared machinery alone — the
+    # format is dotted with the `diffusion_model.` prefix, so a LoKR file takes the LyCORIS standard
+    # stems (no kohya special case). The parity gap that kept it at the default closed on 11 Dec 2026:
+    # the preset's own run with LoKR in place of the plain LoRA came out practically identical, and its
+    # saved file validated in ComfyUI.
+    network_types=("lora", "lokr"),
     precisions=("int8", "nf4"),           # the same weights at two sizes — a small card gets the smaller
     auto_precisions=(),                   # default: every offered precision. Auto walks the ladder now:
     #                                       int8 where the measured peak fits, the NF4 form where the

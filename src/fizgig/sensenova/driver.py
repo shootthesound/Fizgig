@@ -152,7 +152,8 @@ def _read_understanding(f, raw: str, names, dtype: torch.dtype, device=None) -> 
 
 
 def fill_understanding(model: nn.Module, path: str, *, dtype=torch.bfloat16,
-                       device=None, int8_resident: bool = False) -> int:
+                       device=None, int8_resident: bool = False,
+                       nf4_resident: bool = False) -> int:
     """Place the file's understanding-side weights on ``model``, by name, frozen. Returns how many.
 
     The mirror of ``loader.fill_dit`` for the branch that file calls understanding: placement is by
@@ -166,6 +167,13 @@ def fill_understanding(model: nn.Module, path: str, *, dtype=torch.bfloat16,
     storage (``sensenova/int8_resident.py``) rather than decoding them to `dtype`; dense weights and
     unrotated markers still take the ordinary path. The default remains the decoded load, so callers
     that do not ask for the resident form get exactly the weights they did before.
+
+    ``nf4_resident`` places each understanding-side Linear as bnb's NF4 shell instead — the weight
+    decoded from the file's own storage one at a time and re-quantised (packed two codes a byte, one
+    fp32 absmax per 64). That is the construction ``families/quant.py`` applies to a DiT's targets,
+    done here per weight because the branch is not a DiT and the driver's block map never names it;
+    the embedding and the norms take the ordinary path. The two resident forms are never asked for
+    together.
     """
     wanted = {name for name, _ in model.named_parameters()}
     placed = set()
@@ -198,6 +206,19 @@ def fill_understanding(model: nn.Module, path: str, *, dtype=torch.bfloat16,
                         model.set_submodule(parent, resident)
                         placed.add(state)
                         continue
+            if nf4_resident and leaf == "weight" and isinstance(owner, nn.Linear):
+                import bitsandbytes as bnb     # only the 4-bit form reaches it, so a box without it is unaffected
+                shell = bnb.nn.Linear4bit(owner.in_features, owner.out_features,
+                                          bias=owner.bias is not None,
+                                          compute_dtype=dtype, quant_type="nf4")
+                packed = bnb.nn.Params4bit(_read_understanding(f, raw, names, dtype, device),
+                                           requires_grad=False, quant_type="nf4")
+                shell.weight = packed._quantize(device)
+                if owner.bias is not None:
+                    shell.bias = owner.bias
+                model.set_submodule(parent, shell)
+                placed.add(state)
+                continue
             setattr(owner, leaf, nn.Parameter(_read_understanding(f, raw, names, dtype, device),
                                               requires_grad=False))
             placed.add(state)
@@ -221,6 +242,21 @@ def _compute_device(dit, default):
     return next((p.device for p in dit.parameters() if p.device.type == "cuda"), default)
 
 
+_BRANCH_CODES_GB = 8.75     # the understanding branch as the file's own int8 ConvRot codes
+
+
+def _branch_at_4bit(free_gb: float) -> bool:
+    """Whether the understanding branch comes in at the online 4-bit rather than the file's int8 codes.
+
+    The codes are the better base (0.03% a weight against the dense reference) and stay where the card
+    can hold them; below their 8.75 GiB the smaller form is the only one that caches at all — the 4-bit
+    measures 5.05 GiB on the released file, at about 9% a weight on the conditioning it caches. The
+    shape of Klein's fp8 text-encoder choice, one level down, and the reason an 8 GB card gets the
+    branch it does.
+    """
+    return free_gb < _BRANCH_CODES_GB
+
+
 class SenseNovaU16Driver(FamilyDriver):
     """What a run does with the pieces in ``fizgig/sensenova/``."""
 
@@ -241,28 +277,24 @@ class SenseNovaU16Driver(FamilyDriver):
     def load_planned(self, path, device, precision: str, blocks_to_swap: int):
         """The published file's int8 codes are already the base, so there is nothing to re-quantise.
 
-        H3 and Qwen Image 2.1 make the same choice in their own ``load_planned``. Two requests take
-        the shared decode-then-quantise path instead, both deliberately. NF4 genuinely needs the dense
-        decode. A swapped run cannot take the resident form at all: the classic mover pairs a block by
-        ``weight.data`` (``krea2/offloading.py:weighs_to_device``), and a resident ConvRot Linear has
-        no weight parameter to pair — its codes are the ``.qdata``/``.wscale`` buffers, and reading
-        ``.weight`` there only materializes a throwaway decode, which is why the request is refused
-        with a warning naming the cost rather than accepted quietly. ``(dit, 0)`` says no blocks moved.
+        H3 and Qwen Image 2.1 make the same choice in their own ``load_planned``. NF4 genuinely needs
+        the dense decode, so an nf4 request goes the shared way; an int8 run keeps its codes at every
+        footprint, swapped included. The H2D mover pairs a resident ConvRot Linear by its own
+        ``.qdata``/``.wscale`` buffers (``krea2/offloading.py:LoRAStreamOffloader._swap_entry``) and
+        streams the codes themselves — ~1 byte/param, the same traffic a dense decode would pay for a
+        weight it never needs. The requantisation (0.90–8.62% off the checkpoint against 0.47% for the
+        file's own codes) therefore never runs for this family, at any footprint.
         """
         if precision != "int8":
             return None
-        if int(blocks_to_swap or 0) > 0:
-            logger.warning(
-                f"[precision] U1.6 int8 with {blocks_to_swap} blocks swapped: a resident ConvRot Linear "
-                f"has no weight parameter for the classic mover to pair (its codes are the .qdata/"
-                f".wscale buffers), so this run falls back to the shared decode-then-quantise base — "
-                f"0.90-8.62% off the checkpoint against 0.47% for the file's own codes. The steady "
-                f"state is ~1 byte/param either way, so turning block swap off keeps the better base "
-                f"at no memory cost.")
-            return None
         self._refuse_wrong_build(path)
+        swap = int(blocks_to_swap or 0)
+        dit = loader.load_dit(path, device, int8_resident=True)
+        if swap:
+            self.enable_block_swap(dit, swap, device, supports_backward=True, send_only=True)
+            return dit, swap
         logger.info("[precision] U1.6 int8 ConvRot: keeping the file's own codes, no re-quantisation")
-        return loader.load_dit(path, device, int8_resident=True), 0
+        return dit, 0
 
     def load_dit(self, path: str, device):
         """The generation DiT, decoded from the published int8 ConvRot file.
@@ -317,12 +349,13 @@ class SenseNovaU16Driver(FamilyDriver):
 
         Called with the DiT on CPU (families/quant.py:186), and the base contract
         (families/driver.py:145) is to leave everything the offloader does not own on `device`: that
-        move happens at the end here. What can be streamed is decided by what the classic mover pairs:
-        it wants a block's ``weight.data``, so the re-quantised int8 base streams (its codes are the
-        weight and its scale a registered buffer) and the shared 4-bit form does not (its packed bytes
-        are plain attributes only the ring can move). The resident ConvRot base streams neither way — a
-        resident Linear has no weight parameter to pair — which is why ``load_planned`` refuses a
-        swapped resident run rather than building one whose swap would move nothing.
+        move happens at the end here. What the H2D mover streams is decided by what it pairs: a
+        resident ConvRot Linear's own codes — its ``.qdata``/``.wscale`` buffers, the file's int8
+        precision, never a dense decode (``krea2/offloading.py:LoRAStreamOffloader._swap_entry``) — so
+        the resident build ``load_planned`` returns is the same build swapped and unswapped. The
+        re-quantised int8 base streams as before (its codes are the weight and its scale a registered
+        buffer), and the shared 4-bit form does not (its packed bytes are plain attributes only the
+        ring can move).
         """
         from fizgig.families.quant import pin_swap_ok
         from fizgig.krea2.offloading import BlockSwapConfig, create_offloader
@@ -423,9 +456,11 @@ class SenseNovaU16Driver(FamilyDriver):
         caching and not fitting it. The embedding is gathered out of its codes, not decoded.
         """
         from transformers import Qwen2Tokenizer
+        from fizgig.families.quant import free_vram_gb
+        nf4 = torch.cuda.is_available() and _branch_at_4bit(free_vram_gb())
         with torch.device("meta"):
             model = text_model.SenseNovaUnderstandingModel()
-        placed = fill_understanding(model, path, device=device, int8_resident=True)
+        placed = fill_understanding(model, path, device=device, int8_resident=not nf4, nf4_resident=nf4)
         left = [n for n, p in model.named_parameters() if p.is_meta]
         if left:
             raise ValueError(f"{path}: {len(left)} understanding-side parameters are still on meta "
@@ -433,8 +468,8 @@ class SenseNovaU16Driver(FamilyDriver):
         model.to(device).eval().requires_grad_(False)
         repo = self.description.helper_files[0][0]
         tokenizer = self.from_pretrained(Qwen2Tokenizer, repo)
-        logger.info(f"[text] U1.6 understanding branch: {placed} weights from {path}, tokenizer from "
-                    f"{repo}")
+        logger.info(f"[text] U1.6 understanding branch: {placed} weights from {path}, "
+                    f"{'4-bit' if nf4 else 'int8 codes'} form, tokenizer from {repo}")
         return SenseNovaPrefixEncoder(tokenizer, model, device)
 
     def unload_text_encoder(self, te) -> None:

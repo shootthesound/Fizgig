@@ -16,6 +16,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
+import pytest  # noqa: E402
 import torch  # noqa: E402
 from safetensors.torch import save_file  # noqa: E402
 from torch import nn  # noqa: E402
@@ -176,12 +177,18 @@ def test_fill_dit_keeps_convrot_codes(tmp_path):
         d[raw + ".weight"], d[raw + ".weight_scale"], _conf(), out_dtype=torch.bfloat16))
 
 
-def test_a_swapped_request_decodes_before_it_quantises():
-    """Neither a 4-bit base nor a swapped int8 one takes the resident form, and the decoded fallback quantises."""
+def test_a_swapped_request_keeps_the_files_own_codes():
+    """A 4-bit base takes the shared decode-then-quantise path; a swapped int8 one does not — the
+    mover streams the file's own codes (`krea2/offloading.py:LoRAStreamOffloader._swap_entry`), so
+    the resident form and a swap are no longer mutually exclusive. The decoded fallback still
+    quantises."""
     torch.manual_seed(5)
     driver = get("sensenova_u16").load_driver()
     assert driver.load_planned("no-such-file.safetensors", "cpu", "nf4", 0) is None
-    assert driver.load_planned("no-such-file.safetensors", "cpu", "int8", 2) is None
+    # The swapped request is no longer short-circuited to the shared path: it reaches the loader,
+    # which wants a file — so it is refused no more, and the resident build is the one it takes.
+    with pytest.raises(FileNotFoundError):
+        driver.load_planned("no-such-file.safetensors", "cpu", "int8", 2)
     plain = nn.Linear(WIDTH, 8, bias=False)
     _quantize_one(plain, driver, "int8", "cpu")
     assert plain._is_int8 is True

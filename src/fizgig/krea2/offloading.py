@@ -919,9 +919,27 @@ class LoRAStreamOffloader:
             self._module_cache[block_idx] = cached
         return cached
 
-    def _bind(self, block_idx: int, params: list[nn.Parameter]):
-        for m, p in zip(self._modules(block_idx), params):
-            m.weight = p
+    @staticmethod
+    def _swap_entry(m: nn.Module) -> tuple[str, ...]:
+        """What one swap module streams: its movable ``weight``; or — a resident ConvRot Linear, whose
+        ``weight`` is an inspection-only property that materializes a fresh dense decode on every read —
+        its own ``qdata`` (int8 codes) + ``wscale`` (fp32 scales). The codes ride the flats as they are:
+        the mover never decodes a weight, and a dense master would double the pinned RAM and the PCIe
+        traffic for nothing — the trade the int8 file exists to avoid (H3's own ring has streamed these
+        modules this way since #73; this is the shared mover learning the same rule)."""
+        return ("qdata", "wscale") if isinstance(getattr(type(m), "weight", None), property) else ("weight",)
+
+    def _pairs(self, block_idx: int) -> list[tuple[nn.Module, str]]:
+        """The (module, attribute) pairs a block streams, in flat-buffer order."""
+        return [(m, a) for m in self._modules(block_idx) for a in self._swap_entry(m)]
+
+    def _bind(self, block_idx: int, tensors: list[torch.Tensor]):
+        """Point the block's swap modules at ``tensors`` — one per (module, attribute) pair: a weight pair
+        takes its Parameter (as it always did); a code pair takes the plain view, bound by attribute — the
+        rebinding that keeps a whole-model park honest (a module's codes point either at their CPU copy or
+        at ring memory holding their own data, never at a decode)."""
+        for (m, a), t in zip(self._pairs(block_idx), tensors):
+            setattr(m, a, t)
 
     @staticmethod
     def _compute_layout(weights: list[torch.Tensor]) -> tuple[list[int], int]:
@@ -1010,18 +1028,22 @@ class LoRAStreamOffloader:
                 # move the whole block to device (buffers, norms, bias), then pull the swap weights back to
                 # the CPU into one flat (pinned) buffer per block as the persistent masters
                 b.to(self.device)
-                mods = self._modules(i)
-                weights = [m.weight.data for m in mods]
+                pairs = self._pairs(i)
+                weights = [getattr(m, a) for m, a in pairs]
                 if self._layout is None:
                     self._layout = self._compute_layout(weights)  # first streaming block defines the shared layout
                 flat = torch.empty(self._layout[1], dtype=torch.uint8, device=cpu_device)
                 if self.use_pinned_memory:
                     flat = flat.pin_memory(device=self.device)
                 master = []
-                for m, view in zip(mods, self._flat_views(flat, weights)):
-                    view.copy_(m.weight.data)  # one-time D2H into the flat master
-                    m.weight.data = view
-                    master.append(m.weight)  # keep the original Parameter object as the persistent master
+                for (m, a), src, view in zip(pairs, weights, self._flat_views(flat, weights)):
+                    view.copy_(src)  # one-time copy into the flat master, from wherever the source lives
+                    if a == "weight":
+                        m.weight.data = view
+                        master.append(m.weight)  # keep the original Parameter object as the persistent master
+                    else:
+                        setattr(m, a, view)      # the module reads the flat master — leaving the source bound
+                        master.append(view)      # would keep a second copy on the card, the footprint lost
                 self.cpu_flat[i] = flat
                 self.cpu_master[i] = master
             else:
@@ -1040,12 +1062,15 @@ class LoRAStreamOffloader:
                     f"block {b} swap-weight shape/dtype differs from the streaming template"
                 )
 
-        # preallocate the GPU ring (once); copies happen into these flat buffers, never reallocated
+        # preallocate the GPU ring (once); copies happen into these flat buffers, never reallocated.
+        # A weight pair keeps a Parameter per slot (as it always did); a code pair keeps the plain view —
+        # the kinds mirror the masters, so every module is bound back the way it was taken.
         if self.ring_param is None:
             template_weights = [p.data for p in template]
             self.ring_flat = [torch.empty(self._layout[1], dtype=torch.uint8, device=self.device) for _ in range(self.B)]
             self.ring_param = [
-                [nn.Parameter(view, requires_grad=False) for view in self._flat_views(flat, template_weights)]
+                [(nn.Parameter(view, requires_grad=False) if isinstance(t, nn.Parameter) else view)
+                 for view, t in zip(self._flat_views(flat, template_weights), template)]
                 for flat in self.ring_flat
             ]
 

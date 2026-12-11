@@ -17,13 +17,21 @@ Nothing here loads a tokenizer or a checkpoint: the branch is built at 3 layers 
 tokenizer is `_TinyTokenizer` below. Both stand-ins exist because the real ones cannot be — the
 vendor repo's 293 added ids would have to be downloaded (#397, #174), and neither the prompt side nor
 the mask asks anything of them beyond what the flow calls.
+
+The 4-bit section at the end is the same on synthetic pieces: the packing arithmetic behind an 8 GB
+card's 5.05 GiB (the branch is 8.13 GiB as the file's own int8 codes and 16.25 GiB dense), the
+drift those figures measured on the released branch — the codes 0.88% on the keys, the 4-bit 14.63% —
+and the rule that decides which of the two the branch loads as: the codes where the card can hold
+them, the online 4-bit below that.
 """
+import copy
 import inspect
 import os
 
 import pytest
 import torch
 
+from fizgig.minimax.convrot import dequantize_int8_convrot, quantize_int8_convrot
 from fizgig.sensenova import prompts
 from fizgig.sensenova.branches import key_branch
 from fizgig.sensenova.model import SenseNovaGenTransformer2DModel
@@ -287,6 +295,101 @@ def test_the_compute_dtype_reaches_the_prefix():
     assert keys[0].dtype == torch.bfloat16 and keys[0].shape == (1, 1, 6, 128)
 
 
+# ------------------------------------------------------------------------ the 4-bit text side
+
+ROT = 16          # regular_hadamard needs a power of 4, and 16 divides the tiny width — the released
+                  # file's 64 does not, so the codes' round-trip here is the arithmetic, not the file's basis
+
+
+def _int8_round_trip(w: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+    """One weight through the file's own precision: dense → int8 codes (one code a byte) → the dense
+    decode the matmul sees."""
+    conf = {"format": "int8_tensorwise", "convrot": True, "convrot_groupsize": ROT}
+    q, s = quantize_int8_convrot(w, rot=ROT)
+    return q, dequantize_int8_convrot(q, s, conf, out_dtype=torch.float32).float()
+
+
+def _nf4_round_trip(w: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+    """One weight through the online 4-bit a small card's plan rests on: dense → bnb NF4 (two codes a
+    byte, one fp32 absmax per 64) → the dense decode the matmul sees."""
+    pytest.importorskip("bitsandbytes")
+    import bitsandbytes as bnb
+    p = bnb.nn.Params4bit(w, requires_grad=False, quant_type="nf4")
+    p = p._quantize("cpu")
+    return p, bnb.functional.dequantize_4bit(p, p.quant_state, quant_type="nf4").float()
+
+
+def _quantised_copy(branch, kind: str):
+    """The branch with every Linear's weight replaced by the dequantised form of its quant — the values
+    the matmul sees, so the drift measures the quant, not a forward through a kernel."""
+    out = copy.deepcopy(branch)
+    for m in out.modules():
+        if isinstance(m, torch.nn.Linear):
+            _, d = (_int8_round_trip(m.weight.detach()) if kind == "int8" else _nf4_round_trip(m.weight.detach()))
+            m.weight.data = d
+    return out
+
+
+def test_nf4_packs_two_codes_a_byte_and_halves_the_weight():
+    """The footprint arithmetic behind the 8 GB answer: on the released branch, 16.25 GiB dense, 8.13 GiB
+    as the file's own int8 codes, 5.05 GiB under the online 4-bit — only the last fits, and it fits
+    because bnb stores two 4-bit codes a byte where int8 stores one. On one weight here, with the
+    packing trap pinned: read the wrong way and a `dequantize()` hands back half the values."""
+    w = torch.randn(64, 128, dtype=torch.float32)
+    packed, dense = _nf4_round_trip(w)
+    codes, _ = _int8_round_trip(w)
+    assert packed.numel() * 2 == w.numel()                    # two codes a byte
+    assert codes.numel() == w.numel()                          # one code a byte
+    assert packed.numel() < codes.numel()                      # the ladder 5.05 < 8.13 sits on
+    assert dense.shape == w.shape                              # and the decode is the whole weight, not half
+
+
+def test_every_weight_loses_less_to_the_codes_than_to_the_4bit():
+    """Per weight, the file's own precision beats the online 4-bit by an order of magnitude: measured on
+    the released branch's 296 weights, the codes round-trip at 0.03% mean error (0.04% worst) and the
+    4-bit at 9.31% (11.31% worst). The same ordering here on the tiny branch's 21 Linears — a quant that
+    flips it, or a decode that drifts past the band, has changed what every picture is conditioned on."""
+    branch = _tiny().float()
+    linears = [m for m in branch.modules() if isinstance(m, torch.nn.Linear)]
+    assert len(linears) == 21                                  # 7 in each of the three blocks
+    for i, m in enumerate(linears):
+        w = m.weight.detach()
+        _, d8 = _int8_round_trip(w)
+        _, d4 = _nf4_round_trip(w)
+        e8 = float((d8 - w).norm() / w.norm())
+        e4 = float((d4 - w).norm() / w.norm())
+        assert e8 < e4, (i, e8, e4)
+        assert e8 < 0.02, (i, e8)
+        assert e4 < 0.20, (i, e4)
+
+
+def test_the_4bit_conditioning_drifts_further_than_the_codes_and_keeps_the_contract():
+    """The user-facing number, on synthetic pieces: how far one prompt's conditioning moves. Measured on
+    the released branch (per-block means): the codes 0.88% on the keys and 1.28% on the values against
+    the dense reference; the 4-bit 14.63% and 20.79%. The ordering is what a small card's plan rests on —
+    the 4-bit is the one that fits 8 GB — and the contract must not move with it: same blocks, same
+    shapes, same time. Against the codes the 4-bit drifts the same as against the dense reference,
+    because the codes are the floor."""
+    branch = _tiny().float()
+    ids = torch.randint(0, 151936, (1, 7), generator=torch.Generator().manual_seed(0))
+    with torch.no_grad():
+        dk, dv, dt = branch.preprocess_prefix(ids)
+        ik, iv, it = _quantised_copy(branch, "int8").preprocess_prefix(ids)
+        nk, nv, nt = _quantised_copy(branch, "nf4").preprocess_prefix(ids)
+
+    assert len(dk) == len(ik) == len(nk) == 3
+    assert all(k.shape == n.shape for k, n in zip(dk, nk))
+    assert torch.equal(dt, it) and torch.equal(dt, nt)
+
+    def drift(a, b):
+        return float(sum((x - y).norm() / x.norm() for x, y in zip(a, b)) / len(a))
+
+    assert drift(dk, ik) < drift(dk, nk) and drift(dv, iv) < drift(dv, nv)
+    assert drift(dk, ik) < 0.02 and drift(dv, iv) < 0.02        # the codes stay near the reference
+    assert drift(dk, nk) < 0.20 and drift(dv, nv) < 0.20        # the 4-bit stays usable
+    assert abs(drift(dk, nk) - drift(ik, nk)) < 0.02 and abs(drift(dv, nv) - drift(iv, nv)) < 0.02
+
+
 # ------------------------------------------------------------------- the naming and the DiT contract
 
 _META_SUFFIXES = (".comfy_quant", ".weight_scale")
@@ -341,3 +444,12 @@ def test_one_conditioning_per_caption_and_never_padded():
         assert item["prefix_values"][0].shape == (1, 1, length, 128)
         assert item["prefix_time"].tolist() == [length]
     assert len(lengths) == 3
+
+
+def test_the_branch_form_follows_the_card():
+    # the rule the 8 GB row rests on: the codes where the card can hold them, the online 4-bit below.
+    # On the sizes the planner prices, an 8 GiB card takes the 4-bit and a 12 GiB card keeps the codes.
+    from fizgig.sensenova.driver import _branch_at_4bit
+    assert _branch_at_4bit(8.0)
+    assert not _branch_at_4bit(12.0)
+    assert not _branch_at_4bit(16.0)

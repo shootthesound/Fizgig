@@ -230,6 +230,33 @@ def _sensenova_stream(monkeypatch):
     return dit, item, swap
 
 
+def _sensenova_codes(monkeypatch):
+    """SenseNova's own int8 file on the family's opt-in mover: the same trunk with its block Linears turned into
+    ConvRot shells (built as `_quantised` builds H3's — the file's codes, never a decode), and a swapped block's
+    code tensors parked on the CPU. `send_only_block_swap = True` then streams them host→device through the shared
+    H2D ring, which pairs a resident ConvRot Linear by its own `qdata`/`wscale` (`LoRAStreamOffloader._swap_entry`)
+    — the footprint the small cards are priced at, at the file's own precision."""
+    from fizgig.minimax import convrot      # its rotation matrix is cached per device name: start fresh, as a
+    monkeypatch.setattr(convrot, "_hadamard_cache", {})   # process does (a "cuda" one would outlive the run)
+    dit, item = _sensenova(monkeypatch)
+    for b in dit.layers:
+        for name in ("self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj", "self_attn.o_proj",
+                     "mlp.gate_proj", "mlp.up_proj", "mlp.down_proj"):
+            parent, _, leaf = name.rpartition(".")
+            host = b.get_submodule(parent)
+            lin = getattr(host, leaf)
+            sh = _quantised("int8", lin)
+            sh.compute_dtype = torch.bfloat16      # the trunk is bf16, as the real base is (the H3 sibling this
+            setattr(host, leaf, sh)                # builder copies is float32 through, so its shells stay in it)
+
+    def swap(dit, k):
+        dit.to("cuda")
+        for blk in dit.layers[len(dit.layers) - k:]:      # the mover parks a swapped block's code tensors
+            blk.to("cpu")
+        get_family("sensenova_u16").load_driver().enable_block_swap(dit, k, "cuda", send_only=True)
+    return dit, item, swap
+
+
 FAMILIES = {"minimax": _h3, "krea2": _krea2, "moss_image": _moss, "fibo2": _fibo, "flux3": _flux3, "qwen_image21": _qwen, "zimage": _zimage,
             "klein": _klein, "sensenova_u16": _sensenova}
 
@@ -387,6 +414,22 @@ def test_krea2_stream_trains_as_with_no_swap(swap, batch, monkeypatch):
     streamed blocks on the card than the ring has slots."""
     want = _train("krea2", _krea2, monkeypatch, 0, batch)
     got = _train("krea2", _krea2_stream, monkeypatch, swap, batch)
+    for step, ((wl, wg), (gl, gg)) in enumerate(zip(want, got)):
+        assert wl == pytest.approx(gl, rel=1e-5, abs=1e-6), step
+        for i, (a, b) in enumerate(zip(wg, gg)):
+            assert (a is None) == (b is None), (step, i)
+            if a is not None:
+                assert torch.allclose(a, b, atol=1e-5, rtol=1e-4), (step, i, (a - b).abs().max())
+
+
+@pytest.mark.parametrize("batch", [1, 2])
+@pytest.mark.parametrize("swap", [1, 3, 4])
+def test_sensenova_resident_codes_stream_as_with_no_swap(swap, batch, monkeypatch):
+    """SenseNova's own int8 file on the shared H2D ring: the file's codes ride the ring (the mover pairs a resident
+    ConvRot Linear by its own `qdata`/`wscale`, never a dense decode), and the run matches the same quantised base
+    fully on the card — the parity the family's whole int8 design rests on."""
+    want = _train("sensenova_u16", _sensenova_codes, monkeypatch, 0, batch)
+    got = _train("sensenova_u16", _sensenova_codes, monkeypatch, swap, batch)
     for step, ((wl, wg), (gl, gg)) in enumerate(zip(want, got)):
         assert wl == pytest.approx(gl, rel=1e-5, abs=1e-6), step
         for i, (a, b) in enumerate(zip(wg, gg)):

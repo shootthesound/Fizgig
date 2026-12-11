@@ -12090,7 +12090,8 @@ function pickDraw() {
   if (!d.key) {
     $("pickList").replaceChildren(...fits.map((g) => el("div", {class: "pod-row"}, el("span", {class: "pod-dot"}),
       el("div", {class: "pod-main"}, el("div", {class: "pod-name", text: `${card(g)} · ${g.vram} GB${n === 2 ? " each" : ""}`}),
-        el("div", {class: "field-hint", text: speedText(g)})), el("div", {class: "pod-btns"}, deploy(g)))));
+        el("div", {class: "field-hint", text: [speedText(g), g.note].filter(Boolean).join(". ")})),
+      el("div", {class: "pod-btns"}, deploy(g)))));
     $("pickNote").textContent = "Add your RunPod API key above to see which cards are free right now, their prices and what a run costs on each.";
     return;
   }
@@ -12104,11 +12105,12 @@ function pickDraw() {
     rows.push({g, o, run: g.speed ? o.price * hours / (g.speed * both) : null});
   }
   rows.sort((a, b) => (a.run === null) - (b.run === null) || (a.run ?? a.o.price) - (b.run ?? b.o.price));
-  const shown = S.pick.all ? rows : rows.slice(0, 5);
+  // the best 5, and any card with a note of its own (the B300, for full fine-tunes), which a run's price alone hides
+  const shown = S.pick.all ? rows : rows.filter((r, i) => i < 5 || r.g.note);
   $("pickList").replaceChildren(...shown.map(({g, o, run}, i) => {
     const sub = [`$${o.price.toFixed(2)}/hr`, o.cloud === "secure" ? "Secure Cloud" : "Community Cloud (pick it on RunPod's page)",
       o.stock && o.stock !== "Low" ? `${o.stock.toLowerCase()} stock` : "", speedText(g),
-      run !== null ? `≈ $${run.toFixed(2)} a run` : ""].filter(Boolean).join(" · ");
+      run !== null ? `≈ $${run.toFixed(2)} a run` : ""].filter(Boolean).join(" · ") + (g.note ? `. ${g.note}` : "");
     return el("div", {class: "pod-row"}, el("span", {class: "pod-dot ok"}),
       el("div", {class: "pod-main"}, el("div", {class: "pod-name"}, `${card(g)} · ${g.vram} GB${n === 2 ? " each" : ""}`,
         ...(i === 0 && run !== null ? [el("span", {class: "pick-best", text: "Best value"})] : [])),

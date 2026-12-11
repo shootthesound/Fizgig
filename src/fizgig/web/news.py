@@ -5,6 +5,19 @@ _ARTICLE = "https://github.com/shootthesound/Fizgig/blob/master/docs/NEWS.md"
 
 NEWS = [
     {
+        "date": "11 Dec 2026",
+        "title": "A better Ideogram training adapter, and Krea 2 fine-tuning on a B300",
+        "body": (
+            "Ideogram 4.6 gets a smaller, better training adapter: better likeness, more real skin texture and "
+            "lighting that follows the prompt. The updater switches you over.\n\n"
+            "A full fine-tune of Krea 2 took 49 minutes on a B300 and 7.7 hours on an RTX 5090, and cost less; for a "
+            "LoRA, a 5090 is the better buy. Also a Krea 2 Fine-tune preset and the B300 in the Pods tab."
+        ),
+        "links": [{"text": "Read the write-up",
+                   "href": "https://github.com/shootthesound/Fizgig/blob/master/docs/B300_FINETUNE.md"},
+                  {"text": "Release notes", "href": "https://github.com/shootthesound/Fizgig/releases/tag/v9.9.6"}],
+    },
+    {
         "date": "10 Dec 2026",
         "title": "Ideogram 4.6 training adapter",
         "body": (

@@ -216,6 +216,13 @@ KREA2 = FamilyDescription(
         # 0.5 MP). The loss watch and Adaptive LR are switched off for sliders by the trainer. 20 epochs: a happy/sad
         # prompt slider (16 practice pictures, guidance 2) was right at 20 and had turned +1 into an illustration by 25.
         ("✨ Krea 2 Slider (rank 8, 2e-4)", _preset(8, lr=2e-4, epochs=20, slider=True, mp="0.5")),
+        # Fine-tune: the settings of the B300 / RTX 5090 comparison (8-9 Dec 2026, 2,102 paintings at 1 MP): what
+        # picking Fine-tune sets (Adafactor at a constant 1e-5), 10 rotations, the loss watch off. On a card that holds
+        # the whole model (a B300) a rotation is one epoch; a 32 GB card trains it in two halves, 2 epochs a rotation.
+        ("✨ Krea 2 Fine-tune (1e-5)", {**_preset(4, lr=1e-5, epochs=12, mp="1.0"), "FAMILY_FT": True, "FAMILY_SLIDER": False,
+                                       "OPTIMIZER_TYPE": "adafactor", "OPTIMIZER_ARGS": "", "ADAPTIVE_LR": False,
+                                       "KREA2_LOSS_WATCH": False, "KREA2_PER_IMAGE_LR": False,
+                                       "FAMILY_FT_ROTATIONS": "10", "FAMILY_FT_SAVE_EVERY": "1"}),
     ),
     notes=(
         ("Timesteps: logit-normal with a resolution-dependent shift (mu 0.5 at 256 image tokens to 1.15 at 6400), "

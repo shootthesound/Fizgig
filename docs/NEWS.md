@@ -1,5 +1,15 @@
 # Fizgig news
 
+## 11 Dec 2026: A better Ideogram training adapter, and Krea 2 fine-tuning on a B300
+
+**Ideogram 4.6 gets a better training adapter.** It's smaller (rank 4, 1,000 steps) and gave better likeness, more real skin texture and lighting that follows the prompt more closely. The updater switches you over.
+
+**A full fine-tune, measured on two cards.** I fine-tuned Krea 2 on 2,102 public-domain paintings on an NVIDIA B300 and an RTX 5090, and trained a LoRA on the same data. For a full fine-tune the B300 is a hell of a card: the same training took 49 minutes on it and 7.7 hours on the 5090, and cost about 30% less. For a LoRA, a 5090 is the better buy. [Read the write-up](B300_FINETUNE.md), with the pictures, times, costs and settings. RunPod provided the GPU credits.
+
+**In Fizgig:** a new ✨ Krea 2 Fine-tune preset with the settings from those runs, and the B300 in the Pods tab's list of cards.
+
+[Fizgig v9.9.6 release notes](https://github.com/shootthesound/Fizgig/releases/tag/v9.9.6)
+
 ## 10 Dec 2026: Ideogram 4.6 training adapter
 
 **A training adapter for Ideogram 4.6.** Following last night's release of Ideogram 4.6 support, Ideogram LoRAs and fine-tunes now train with Fizgig's own training adapter, as Qwen Image 2.1 and Z-Image Turbo do. Results are much improved: skin keeps its real texture through training, and likeness arrives sooner.

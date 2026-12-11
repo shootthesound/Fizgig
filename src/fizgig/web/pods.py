@@ -406,7 +406,12 @@ SPEED = {"RTX 5090": 1.0, "RTX 4090": 0.75, "RTX 3090": 0.4, "RTX A6000": 0.45, 
          "RTX PRO 6000 WK": 1.2}
 # without an API key RunPod shares no prices or stock: these, to pick from on its own page
 SHORTLIST = [("RTX 5090", 32), ("RTX 4090", 24), ("L40S", 48), ("RTX PRO 6000", 96), ("A100 SXM", 80),
-             ("H100 SXM", 80)]
+             ("H100 SXM", 80), ("B300", 288)]
+# what a card is for, where it isn't the obvious pick: shown on its row, and its row is always listed. The B300: a
+# Krea 2 full fine-tune on 2,102 pictures, two full passes, took 49 min on it and 7.7 h on an RTX 5090, for about 30%
+# less (RunPod secure cloud, 8-9 Dec 2026); a LoRA trained only about 17% faster on it.
+NOTES = {"B300": "The card for full fine-tunes: it trains the whole model at once. A Krea 2 fine-tune ran 9 times "
+                 "faster on it than on an RTX 5090, and cost less. For a LoRA, a smaller card is the better buy."}
 _offers_cache = {}
 
 
@@ -428,7 +433,8 @@ def offers(key, dc="", count=1) -> dict:
     count = 2 if str(count) == "2" else 1
     if not key:
         return {"key": False, "volumes": [], "count": count, "gpus": [
-            {"gpu": n, "vram": v, "speed": SPEED.get(n), "url": deploy_url(n, count)} for n, v in SHORTLIST]}
+            {"gpu": n, "vram": v, "speed": SPEED.get(n), "url": deploy_url(n, count), "note": NOTES.get(n, "")}
+            for n, v in SHORTLIST]}
     hit = _offers_cache.get((key, dc, count))
     if hit and time.time() - hit[0] < 60:
         return hit[1]
@@ -443,7 +449,7 @@ def offers(key, dc="", count=1) -> dict:
         if not _trains({"id": gid, "displayName": name}) or name not in SPEED:
             continue
         row = {"gpu": name, "vram": int(g.get("memory") or 0), "speed": SPEED.get(name),
-               "url": deploy_url(name, count)}
+               "url": deploy_url(name, count), "note": NOTES.get(name, "")}
         for cloud in ("secure", "community"):
             c = clouds[cloud].get(gid) or {}
             stock = c.get("availability") or "NONE"

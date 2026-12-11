@@ -132,8 +132,10 @@ async function boot() {
   setInterval(loadCheckpoints, 15000);
 }
 
-// fresh (you picked another model at the top): the model's first preset goes over its saved values, so no setting
-// from earlier (an optimizer this model doesn't offer, say) carries over; paths and prompts the preset doesn't set stay.
+// fresh (you picked another model at the top): the model comes back with its own last settings, the preset you
+// picked for it included (#442: it took the model's first preset again, so a look at another model and back swapped
+// a chosen preset for the first one without a word). A model's first visit takes its first preset. Nothing carries
+// over from the model you left: these are this model's own saved values.
 // Back on the model a run is training or paused on: that run's own settings instead
 async function chooseFamily(key, fresh = false) {
   try {                                     // the latest saved, in case another open page changed it
@@ -147,9 +149,9 @@ async function chooseFamily(key, fresh = false) {
   const live = fresh && (training() || (S.run && S.run.state === "paused")) && S.run.family === key && S.run.values;
   if (live) {
     S.values = {...defaults(), ...(S.all[key] || {}), ...live};
-  } else if (S.all[key] && !fresh) {
+  } else if (S.all[key]) {
     S.values = {...defaults(), ...S.all[key]};
-  } else {                              // a first visit or a switch takes the family's first preset
+  } else {                              // a first visit takes the family's first preset
     S.values = {...defaults(), ...(S.all[key] || {})};
     const first = S.fam.form.presets[0];
     if (first) {
@@ -1131,10 +1133,13 @@ async function renderPresets() {
   const names = [...list.builtin, ...list.user];
   sel.value = names.includes(S.values.__preset) ? S.values.__preset : "";
   // the note a model gives one of its presets (MiniMax H3's rank 16: for larger datasets), beside the box
-  const note = () => { $("presetNote").textContent = (Object.fromEntries(S.fam.preset_notes || []))[sel.value] || ""; };
+  const note = () => { $("presetNote").textContent = [(Object.fromEntries(S.fam.preset_notes || []))[sel.value] || "",
+    S.presetBack && S.presetBack === sel.value ? "The normal view starts clean: your settings are back to this preset." : ""]
+    .filter(Boolean).join(" "); };
   note();
   sel.onchange = async () => {
     const name = sel.value;
+    S.presetBack = "";
     note();
     if (!name) return;
     S.values = (await api("/api/preset", {family: S.family, name, values: S.values})).values;
@@ -3198,6 +3203,8 @@ async function ctxNormal(stay) {            // stay: the tab you are on is kept 
         if (k && S.values[k] !== undefined) keep[k] = S.values[k];
     let v = {...defaults()};
     const first = S.fam.form.presets[0];
+    // a clean start puts the model's first preset back: say so beside the preset box when that replaces another (#442)
+    S.presetBack = first && S.values.__preset && S.values.__preset !== first.name ? first.name : "";
     if (first) {
       v = (await api("/api/preset", {family: S.family, name: first.name, values: v})).values;
       v.__preset = first.name;

@@ -19,13 +19,18 @@ class CheckpointedBlock(torch.nn.Module):
 
     _handles_checkpointing = True
 
-    def __init__(self, block, checkpointing: bool):
+    def __init__(self, block, checkpointing: bool, recompute_hook=None):
         super().__init__()
         self.block = block
         self.checkpointing = checkpointing
+        self._recompute_hook = recompute_hook
 
     def forward(self, *args):
         if self.checkpointing and self.training and torch.is_grad_enabled():
+            if self._recompute_hook is not None:
+                hook, blk = self._recompute_hook, self.block
+                return torch.utils.checkpoint.checkpoint(lambda *a, _h=hook, _b=blk: (_h(), _b(*a))[1],
+                                                         *args, use_reentrant=False)
             return torch.utils.checkpoint.checkpoint(self.block, *args, use_reentrant=False)
         return self.block(*args)
 
@@ -269,7 +274,11 @@ def compile_blocks(dit, blocks, blocks_to_swap: int = 0, fp8_scaled: bool = Fals
         for i, block in enumerate(blocks):
             compiled = torch.compile(block, fullgraph=fullgraph)
             compiled.register_forward_pre_hook(_seq_dynamic)
-            blocks[i] = CheckpointedBlock(compiled, checkpointing and i < last_ck)
+            hook = (
+                (lambda _d=dit, _i=i: getattr(getattr(_d, "offloader", None), "ensure_block_resident", lambda *_: None)(_i))
+                if (blocks_to_swap > 0 and allow_stream_swap) else None
+            )
+            blocks[i] = CheckpointedBlock(compiled, checkpointing and i < last_ck, recompute_hook=hook)
             n += 1
         logger.info("[compile] %d blocks compiled (checkpoint OUTSIDE the "
                     "compiled region — recompute reruns the compiled graph, so activation "

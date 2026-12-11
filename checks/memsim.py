@@ -1147,6 +1147,8 @@ def simulated_card(card_gb=32.0, others_gb=0.0, capped=True, expandable=False, c
             yield meter
         finally:
             CURRENT = None
+            if CARD_PRESENT:                   # the real card's limit goes with the simulation: left on, the next
+                _real_cuda["set_per_process_memory_fraction"](1.0)   # check to use the card ran out of memory
 
 
 # ---- a run as the page launches it ------------------------------------------------------------------------------------

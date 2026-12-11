@@ -442,17 +442,18 @@ class SingleStreamDiT(nn.Module):
             self.offloader.set_forward_only(False)
             self.prepare_block_swap_before_forward()
 
-    def forward(
+    def forward_pre_blocks(
         self,
         img: Tensor,
         context: Tensor,
         t: Tensor,
         pos: Tensor,
         mask: Tensor | None = None,
-    ) -> Tensor:
+    ):
+        """Run the DiT frontend before the main SingleStreamBlock stack."""
         img = self.first(img)
-        t = self.tmlp(temb(t, self.config.tdim, device=img.device, dtype=img.dtype))
-        tvec = self.tproj(t)
+        t_emb = self.tmlp(temb(t, self.config.tdim, device=img.device, dtype=img.dtype))
+        tvec = self.tproj(t_emb)
 
         # `mask`/`pos` arrive in image-first order: [img (all valid), text (valid prefix + pad)].
         # The text-only key-padding mask is therefore the tail beyond the image tokens.
@@ -507,8 +508,20 @@ class SingleStreamDiT(nn.Module):
         # Image-first ordering keeps each sample's valid tokens a contiguous prefix, which the
         # shared varlen path requires.
         attn_params = AttentionParams.create_attention_params_from_mask(self.attn_mode, self.split_attn, imglen, txtmask)
-
         freqs = self.posemb(pos)
+        return combined, t_emb, tvec, freqs, attn_params, imglen, fulllen
+
+    def forward(
+        self,
+        img: Tensor,
+        context: Tensor,
+        t: Tensor,
+        pos: Tensor,
+        mask: Tensor | None = None,
+    ) -> Tensor:
+        combined, t, tvec, freqs, attn_params, imglen, fulllen = self.forward_pre_blocks(
+            img, context, t, pos, mask
+        )
         attn_probe.layout((0, imglen), imglen, combined.shape[1], fulllen)    # the padded tail isn't attended
 
         for index, block in enumerate(self.blocks):

@@ -4,7 +4,7 @@
 
 **Ideogram 4.6 gets a better training adapter.** It's smaller (rank 4, 1,000 steps) and gave better likeness, more real skin texture and lighting that follows the prompt more closely. The updater switches you over.
 
-**A full fine-tune, measured on two cards.** I fine-tuned Krea 2 on 2,102 public-domain paintings on an NVIDIA B300 and an RTX 5090, and trained a LoRA on the same data. For a full fine-tune the B300 is a hell of a card: the same training took 49 minutes on it and 7.7 hours on the 5090, and cost about 30% less. For a LoRA, a 5090 is the better buy. [Read the write-up](B300_FINETUNE.md), with the pictures, times, costs and settings. RunPod asked for the test and provided the GPU credits; the method and conclusions are my own.
+**A full fine-tune, measured on two cards.** I fine-tuned Krea 2 on 2,102 public-domain paintings on an NVIDIA B300 and an RTX 5090, and trained a LoRA on the same data. For a full fine-tune the B300 is a hell of a card: the same training took 49 minutes on it and 7.7 hours on the 5090, and cost about 30% less. For a LoRA, a 5090 is the better buy. [Read the write-up](B300_FINETUNE.md), with the pictures, times, costs and settings. RunPod asked for the test and provided the GPU credits. They asked for my own honest results and opinion, and offered none of their own.
 
 **In Fizgig:** a new ✨ Krea 2 Fine-tune preset with the settings from those runs, and the B300 in the Pods tab's list of cards.
 

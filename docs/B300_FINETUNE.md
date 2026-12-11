@@ -1,6 +1,6 @@
 # I fine-tuned Krea 2 on a B300. It's a hell of a card.
 
-*RunPod gave me the GPU credits for these tests. They had no say in the settings, the pictures or what I concluded.*
+*RunPod asked me to run this test and provided the GPU credits. I chose the model, the data and the method, and the results and conclusions are my own, including where the B300 isn't the better buy.*
 
 For a full fine-tune, the B300 is a hell of a card, and a very cost-effective one. The same training that took an RTX 5090 nearly eight hours took the B300 49 minutes, and it cost less. For LoRAs it's a different story: stick with a 5090.
 

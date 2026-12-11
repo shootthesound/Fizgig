@@ -407,7 +407,7 @@ SPEED = {"RTX 5090": 1.0, "RTX 4090": 0.75, "RTX 3090": 0.4, "RTX A6000": 0.45, 
 # without an API key RunPod shares no prices or stock: these, to pick from on its own page
 SHORTLIST = [("RTX 5090", 32), ("RTX 4090", 24), ("L40S", 48), ("RTX PRO 6000", 96), ("A100 SXM", 80),
              ("H100 SXM", 80), ("B300", 288)]
-# what a card is for, where it isn't the obvious pick: shown on its row, and its row is always listed. The B300: a
+# what a card is for, where it isn't the obvious pick: shown on its row, and its row is listed with the best 5 when it is free and passes the filters. The B300: a
 # Krea 2 full fine-tune on 2,102 pictures, two full passes, took 49 min on it and 7.7 h on an RTX 5090, for about 30%
 # less (RunPod secure cloud, 8-9 Dec 2026); a LoRA trained only about 17% faster on it.
 NOTES = {"B300": "The card for full fine-tunes: it trains the whole model at once. A Krea 2 fine-tune ran 9 times "

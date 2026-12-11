@@ -6,7 +6,7 @@
 
 **A Krea 2 Fine-tune preset.** Krea 2's presets now include **✨ Krea 2 Fine-tune (1e-5)**, the exact settings from those runs: Adafactor at a constant 1e-5, 1 megapixel, 10 rotations with a checkpoint after each. It runs on any card Krea 2 fine-tunes on; a card that holds the whole model, like the B300, trains it in one go.
 
-**The B300 in the Pods tab.** The list of RunPod cards to rent now always shows the B300, with a note that it's the card for full fine-tunes.
+**The B300 in the Pods tab.** When a B300 is free on RunPod and fits your filters, the list of cards to rent now shows it next to the best-value cards, with a note that it's the card for full fine-tunes. It used to sit behind Show all.
 
 **It works for every model Fizgig fine-tunes.** Rent the B300, pick your model and load its own fine-tune preset (most models have one, named after the model); for Klein 9B, MiniMax H3 video and Qwen Image 2.1, pick Fine-tune under Kind of training. Fizgig uses the card's memory by itself. The write-up says what to adjust for your own data.
 

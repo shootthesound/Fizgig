@@ -1,11 +1,14 @@
 """The Start tab's News card: newest first. Each item is a date, a title, a body (plain text, paragraphs split on a
-blank line) and optional links ({"text", "href"}). The card shows the newest few; the full articles are docs/NEWS.md."""
+blank line) and optional links ({"text", "href"}). The card shows the newest few; the full articles are docs/NEWS.md.
+An item with "keep_until" (YYYY-MM-DD) stays on the card until that day, however many newer items arrive."""
+import datetime
 
 _ARTICLE = "https://github.com/shootthesound/Fizgig/blob/master/docs/NEWS.md"
 
 NEWS = [
     {
         "date": "11 Dec 2026",
+        "keep_until": "2027-01-01",
         "title": "A better Ideogram training adapter, and Krea 2 fine-tuning on a B300",
         "body": (
             "Ideogram 4.6 gets a smaller, better training adapter: better likeness, more real skin texture and "
@@ -596,3 +599,11 @@ NEWS = [
         "links": [{"text": "Read more", "href": _ARTICLE + "#19-oct-2026-moss-image-training-fixed"}],
     },
 ]
+
+
+def shown(today=None, count=3):
+    """The items the card shows: the newest `count`, with any older item still inside its keep_until taking the last
+    places, so a kept item is never pushed off by newer ones."""
+    today = today or datetime.date.today().isoformat()
+    kept = [n for n in NEWS[count:] if n.get("keep_until", "") > today][:count]
+    return NEWS[:count - len(kept)] + kept

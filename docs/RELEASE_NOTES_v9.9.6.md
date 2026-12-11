@@ -5,7 +5,7 @@
 **How we got here.** A dozen adapters, each used to train the same character LoRA, then rendered on the same prompts and seeds and compared side by side:
 - **Rank:** 32 (a community adapter), 16, 4 and 2. Every step down from 32 to 4 was better; rank 2 held up but was less consistent.
 - **Training length:** 500, 1,000, 3,000 and 4,000 steps. Around 1,000 is the sweet spot; longer training adds a polished, retouched look.
-- **Training data:** real photos only, a third of the model's own renders, and two thirds. A third wins: with none the adapter drifts toward web photos, and with too many the highlights burn out.
+- **Training data:** real photos only, a third of the model's own renders, and two thirds. A third wins: with none the adapter drifts toward its own training photos, and with too many the highlights burn out.
 - **A control:** an adapter with random directions at the same strength. It gets about half the benefit, so the learned part matters.
 - **The prompts:** close-up headshots, hard coloured lighting, storms, golden hour and poses, plus prompts with no trigger word to check the rest of the model was left alone.
 - **How it was judged:** by eye first, backed by face-likeness scores and a skin-texture measure that ignores blown highlights, since shiny skin can pass for detail.

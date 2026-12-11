@@ -77,7 +77,7 @@ I tested Krea 2, but the same goes for every model Fizgig fine-tunes. Rent the B
 
 Nothing else needs changing for the big card. Fizgig sees how much memory it has and trains as much of the model at once as fits; on a B300 that's usually all of it. The two things worth adjusting to your own data:
 
-- **Rotations:** how many full passes the model gets. A rotation trains every part of the model once. More pictures need fewer; start with the preset's number and look at the previews.
+- **Rotations:** how many full passes the model gets. A rotation trains every part of the model once. (On the B300 a rotation and an epoch are the same thing, because the whole model fits in memory at once. On a smaller card the model is trained a piece at a time, so one rotation takes several epochs: two for Krea 2 on an RTX 5090.) More pictures need fewer rotations; start with the preset's number and look at the previews.
 - **Target megapixels:** 1 MP is what I used here. Lower is faster and cheaper.
 
 These numbers are from Krea 2. Other models will differ, but the reason the B300 is quick, holding the whole model in memory at once, applies to all of them.

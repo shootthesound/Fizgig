@@ -124,8 +124,8 @@ BATCH_HINT = ("How many pictures train together each step. Faster when blocks ar
               "like SDXL and Anima. Uses more memory (Auto allows for it). Settings that need 1 grey out. Auto (where "
               "offered): the batch measured fastest for this model at your size, on a 40 GB+ card; 1 elsewhere.")
 GQA_HINT = ("The attention runs each picture's own token count, with no padding, on PyTorch's grouped-query path. "
-            "About 9% faster a step once warm. With Compile Blocks on, each new caption length compiles again the "
-            "first time it is seen, so a short run is slower.")
+            "About 6-9% faster a step once warm. With Compile Blocks on, sequences are trimmed before the compiled "
+            "blocks so distinct caption lengths share at most two compiled graphs (8-aligned and unaligned).")
 SWAP_RING_HINT = ("Blocks held ready on the card when Faster block swap (send-only) streams from RAM. Default 2 "
                   "prefetches 1 block ahead; 3 prefetches 2 ahead (~4% faster on a 5090 / ~5% on a 4080, holding 1 "
                   "more block on the card — ~0.8 GB in bf16); 4 holds 2 more (~6% faster on a 5090).")

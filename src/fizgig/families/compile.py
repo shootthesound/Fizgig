@@ -46,6 +46,10 @@ def _seq_dynamic(_module, args):
             for d in range(1, t.dim()):
                 if t.shape[d] == n:
                     torch._dynamo.maybe_mark_dynamic(t, d)
+        else:
+            m = getattr(t, "attention_mask", None)
+            if torch.is_tensor(m) and m.dim() >= 2 and m.shape[-1] == n:
+                torch._dynamo.maybe_mark_dynamic(m, m.dim() - 1)
 
 
 def find_host_compiler() -> bool:

@@ -1570,6 +1570,10 @@ def state(desc, values, image_folder="", captioner="", speed_file=False, checkpo
         hidden.add("_overtrain_tip")
     if kind != "edit":
         hidden.add("_edit_samples_note")
+    else:
+        # an Edit LoRA run previews on its own card's Test photo: the Samples tab's Reference is not used, and shown
+        # beside it the two looked like a pair to fill in (#449)
+        hidden.add("SAMPLE_REFERENCE")
     ts = _timestep_note(values)
     if ts:
         notes["MAX_TIMESTEP"] = ts

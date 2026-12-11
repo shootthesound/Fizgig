@@ -5,12 +5,12 @@
 **How we got here.** A dozen adapters, each used to train the same character LoRA, then rendered on the same prompts and seeds and compared side by side:
 - **Rank:** 32 (a community adapter), 16, 4 and 2. Every step down from 32 to 4 was better; rank 2 held up but was less consistent.
 - **Training length:** 500, 1,000, 3,000 and 4,000 steps. Around 1,000 is the sweet spot; longer training adds a polished, retouched look.
-- **Training data:** real photos only, a third of the model's own renders, and two thirds. A third wins: with none the adapter drifts toward its own training photos, and with too many the highlights burn out.
+- **Training data:** real images only, a third of the model's own renders, and two thirds. A third wins: with none the adapter drifts toward its own training images, and with too many the highlights burn out.
 - **A control:** an adapter with random directions at the same strength. It gets about half the benefit, so the learned part matters.
 - **The prompts:** close-up headshots, hard coloured lighting, storms, golden hour and poses, plus prompts with no trigger word to check the rest of the model was left alone.
 - **How it was judged:** by eye first, backed by face-likeness scores and a skin-texture measure that ignores blown highlights, since shiny skin can pass for detail.
 
-The recipe that came out of it: rank 4, about 1,000 steps, two thirds real photos and one third the model's own renders. Adapters for other models will follow it.
+The recipe that came out of it: rank 4, about 1,000 steps, two thirds real images and one third the model's own renders. Adapters for other models will follow it.
 
 **A Krea 2 fine-tune, measured on a B300 and an RTX 5090.** I fine-tuned Krea 2 on 2,102 public-domain paintings on both cards, and trained a LoRA on the same data. For a full fine-tune the B300 is a hell of a card: the same training took 49 minutes on it and 7.7 hours on an RTX 5090, and cost about 30% less. For a LoRA, a 5090 is the better buy. The pictures, times, costs and settings are in [the write-up](https://github.com/shootthesound/Fizgig/blob/master/docs/B300_FINETUNE.md). RunPod asked me to run this test and provided the GPU credits. They specifically asked for my own honest results and opinion, and offered none of their own. I chose the model, the data and the method, and the conclusions are mine, including where the B300 isn't the better buy.
 

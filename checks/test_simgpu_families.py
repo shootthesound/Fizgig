@@ -87,6 +87,35 @@ def _klein(monkeypatch):
     return dit.float(), item
 
 
+def _sensenova(monkeypatch):
+    """SenseNova U1.6's generation expert on the shared classic mover: the family builds no offloader of its own
+    (its driver's `enable_block_swap` hands the block list straight to `create_offloader`), so this is the plain
+    exchange path under the driver's own two-blocks-resident rule - `max_blocks_to_swap` is `len(dit.layers) - 2`,
+    which is why the trunk here is 6 blocks and every swap count this file tries sits at or under 4.
+
+    Only the depth, the FFN and the attention shrink. The head cannot shrink with them: `ConvDecoder` is one fixed
+    pixel-shuffle chain (4096 in, then 1024, 256 and 192) and `VisionEmbeddings`' intermediate is 1024, both
+    hardcoded in the model, so the width stays at the released 4096 - and the 8B's 16.33 GB stays out of the process,
+    which is the same reason nothing here may call `loader.load_dit`. bf16 is what the driver runs it in (`_velocity`
+    casts the latent before the DiT call), and the prefix rides as one stacked tensor per side, `(layers, batch, kv,
+    tokens, head)`: the layout `stack_conds` concatenates on dim 1 and the DiT indexes by block. No VAE and no latent
+    space - the latents are the picture's own pixels, so the item below is a small picture, not a latent."""
+    from fizgig.sensenova import model as M
+    for k, v in (("NUM_LAYERS", N), ("INTERMEDIATE_SIZE", 128), ("NUM_HEADS", 4), ("NUM_KV_HEADS", 1)):
+        monkeypatch.setattr(M, k, v)
+    dit = M.SenseNovaGenTransformer2DModel()
+    assert len(dit.layers) == N, len(dit.layers)
+    px, cap, head, kv = 64, 5, 128, 1                    # 64 px = two merged 32x32 patches per side: a 2x2 grid
+
+    def item(g):
+        return (torch.randn(1, 3, px, px, generator=g),
+                {"prefix_keys": torch.randn(N, 1, kv, cap, head, generator=g).to(torch.bfloat16),
+                 "prefix_values": torch.randn(N, 1, kv, cap, head, generator=g).to(torch.bfloat16),
+                 "prefix_time": torch.tensor([float(cap)])})
+
+    return dit.to(torch.bfloat16), item
+
+
 def _h3(monkeypatch):
     """MiniMax H3's classic swap (parking): each swapped block onto the card just in time for its forward and its
     checkpoint recompute (_run_block), then back - set up by its own model, as its loader does."""
@@ -188,8 +217,48 @@ def _krea2_stream(monkeypatch):
     return dit, item, swap
 
 
+def _sensenova_stream(monkeypatch):
+    """The same trunk on the family's opt-in mover: `send_only_block_swap = True` (sensenova/driver.py:223) means a
+    run with the "send-only swap" preference on streams through the shared H2D ring instead of exchanging blocks.
+    `create_offloader` then streams `swap + ring_size` blocks and the ring's two card buffers come out of the
+    resident set (krea2/offloading.py:140) - so every swapped block counts against the peak, which is the layout
+    the family's own train_memory note prices its 20-of-42 swapped measurement with."""
+    dit, item = _sensenova(monkeypatch)
+
+    def swap(dit, k):
+        get_family("sensenova_u16").load_driver().enable_block_swap(dit, k, "cuda", send_only=True)
+    return dit, item, swap
+
+
+def _sensenova_codes(monkeypatch):
+    """SenseNova's own int8 file on the family's opt-in mover: the same trunk with its block Linears turned into
+    ConvRot shells (built as `_quantised` builds H3's — the file's codes, never a decode), and a swapped block's
+    code tensors parked on the CPU. `send_only_block_swap = True` then streams them host→device through the shared
+    H2D ring, which pairs a resident ConvRot Linear by its own `qdata`/`wscale` (`LoRAStreamOffloader._swap_entry`)
+    — the footprint the small cards are priced at, at the file's own precision."""
+    from fizgig.minimax import convrot      # its rotation matrix is cached per device name: start fresh, as a
+    monkeypatch.setattr(convrot, "_hadamard_cache", {})   # process does (a "cuda" one would outlive the run)
+    dit, item = _sensenova(monkeypatch)
+    for b in dit.layers:
+        for name in ("self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj", "self_attn.o_proj",
+                     "mlp.gate_proj", "mlp.up_proj", "mlp.down_proj"):
+            parent, _, leaf = name.rpartition(".")
+            host = b.get_submodule(parent)
+            lin = getattr(host, leaf)
+            sh = _quantised("int8", lin)
+            sh.compute_dtype = torch.bfloat16      # the trunk is bf16, as the real base is (the H3 sibling this
+            setattr(host, leaf, sh)                # builder copies is float32 through, so its shells stay in it)
+
+    def swap(dit, k):
+        dit.to("cuda")
+        for blk in dit.layers[len(dit.layers) - k:]:      # the mover parks a swapped block's code tensors
+            blk.to("cpu")
+        get_family("sensenova_u16").load_driver().enable_block_swap(dit, k, "cuda", send_only=True)
+    return dit, item, swap
+
+
 FAMILIES = {"minimax": _h3, "krea2": _krea2, "moss_image": _moss, "fibo2": _fibo, "flux3": _flux3, "qwen_image21": _qwen, "zimage": _zimage,
-            "klein": _klein}
+            "klein": _klein, "sensenova_u16": _sensenova}
 
 
 def _streamed(block):
@@ -309,7 +378,7 @@ def test_klein_swap_of_one_puts_every_double_block_on_the_card(monkeypatch):
 
 @pytest.mark.parametrize("batch", [1, 2])
 @pytest.mark.parametrize("swap", [1, 4])
-@pytest.mark.parametrize("key", ["moss_image", "qwen_image21", "zimage"])
+@pytest.mark.parametrize("key", ["moss_image", "qwen_image21", "zimage", "sensenova_u16"])
 def test_int8_base_block_swap_trains_as_with_no_swap(key, swap, batch, monkeypatch):
     """The int8 base through the swap: the int8 weights stream, their scales stay with the block."""
     want = _train(key, FAMILIES[key], monkeypatch, 0, batch, precision="int8")
@@ -345,6 +414,22 @@ def test_krea2_stream_trains_as_with_no_swap(swap, batch, monkeypatch):
     streamed blocks on the card than the ring has slots."""
     want = _train("krea2", _krea2, monkeypatch, 0, batch)
     got = _train("krea2", _krea2_stream, monkeypatch, swap, batch)
+    for step, ((wl, wg), (gl, gg)) in enumerate(zip(want, got)):
+        assert wl == pytest.approx(gl, rel=1e-5, abs=1e-6), step
+        for i, (a, b) in enumerate(zip(wg, gg)):
+            assert (a is None) == (b is None), (step, i)
+            if a is not None:
+                assert torch.allclose(a, b, atol=1e-5, rtol=1e-4), (step, i, (a - b).abs().max())
+
+
+@pytest.mark.parametrize("batch", [1, 2])
+@pytest.mark.parametrize("swap", [1, 3, 4])
+def test_sensenova_resident_codes_stream_as_with_no_swap(swap, batch, monkeypatch):
+    """SenseNova's own int8 file on the shared H2D ring: the file's codes ride the ring (the mover pairs a resident
+    ConvRot Linear by its own `qdata`/`wscale`, never a dense decode), and the run matches the same quantised base
+    fully on the card — the parity the family's whole int8 design rests on."""
+    want = _train("sensenova_u16", _sensenova_codes, monkeypatch, 0, batch)
+    got = _train("sensenova_u16", _sensenova_codes, monkeypatch, swap, batch)
     for step, ((wl, wg), (gl, gg)) in enumerate(zip(want, got)):
         assert wl == pytest.approx(gl, rel=1e-5, abs=1e-6), step
         for i, (a, b) in enumerate(zip(wg, gg)):
@@ -410,21 +495,27 @@ def _peak_card_bytes(key, build, monkeypatch, swap):
     return max(seen)
 
 
-@pytest.mark.parametrize("mech", ["exchange", "krea2", "ring-krea2", "parking", "ring-int8", "ring-nf4", "ring-hqq"])
+@pytest.mark.parametrize("mech", ["exchange", "exchange-sensenova", "krea2", "ring-krea2", "ring-sensenova",
+                                  "parking", "ring-int8", "ring-nf4", "ring-hqq"])
 def test_card_memory_saved_per_swapped_block(mech, monkeypatch):
     """What Auto's planner relies on (peak minus GB per swapped block), at the mechanism level: the exchange offloaders
-    (the shared one, Krea 2's) free a whole block per swapped block; H3's parking frees one fewer (a block is always
-    in flight); an H2D ring frees nothing for its first ring_size (2) swapped blocks - their card slots cost a block
-    each - then the same for each one after. (H3 Image's planner figures are a straight line through 10 / 20 swapped
-    blocks, so 1-9 swapped plan on memory a ring doesn't give back: noted for the planner, not changed here.)"""
-    key, build = {"exchange": ("moss_image", _moss), "krea2": ("krea2", _krea2),
+    (the shared one, Krea 2's, SenseNova's) free a whole block per swapped block; H3's parking frees one fewer (a block
+    is always in flight). The two H2D rings differ by where their card slots come from: the shared one (Krea 2's and
+    SenseNova's, built by `create_offloader`) streams `blocks_to_swap + ring_size` so the slots are taken out of the
+    resident set and it frees a whole block per swapped block too; H3's own puts its two slots on top, so it frees
+    nothing for its first ring_size (2) swapped blocks - their card slots cost a block each - then the same for each
+    one after. (H3 Image's planner figures are a straight line through 10 / 20 swapped blocks, so 1-9 swapped plan on
+    memory a ring doesn't give back: noted for the planner, not changed here.)"""
+    key, build = {"exchange": ("moss_image", _moss), "exchange-sensenova": ("sensenova_u16", _sensenova),
+                  "krea2": ("krea2", _krea2),
                   "ring-krea2": ("krea2", _krea2_stream),
+                  "ring-sensenova": ("sensenova_u16", _sensenova_stream),
                   "parking": ("minimax", _h3),
                   "ring-int8": ("minimax", _h3_ring("int8")), "ring-nf4": ("minimax", _h3_ring("nf4")),
                   "ring-hqq": ("minimax", _h3_ring("hqq"))}[mech]
     base = _peak_card_bytes(key, build, monkeypatch, 0)
     saved = {k: base - _peak_card_bytes(key, build, monkeypatch, k) for k in (1, 2, 3, 4)}
-    if mech in ("exchange", "krea2", "ring-krea2", "parking"):
+    if mech in ("exchange", "exchange-sensenova", "krea2", "ring-krea2", "ring-sensenova", "parking"):
         lost = 1 if mech == "parking" else 0
         unit = saved[4] / (4 - lost)
         assert unit > 0

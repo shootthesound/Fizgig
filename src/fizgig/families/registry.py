@@ -18,8 +18,9 @@ from fizgig.families.moss_image import MOSS_IMAGE
 from fizgig.families.fibo2 import FIBO2
 from fizgig.families.vimoo import VIMOO
 from fizgig.families.ideogram46 import IDEOGRAM46
+from fizgig.families.sensenova_u16 import SENSENOVA_U16
 
-FAMILIES = {d.key: d for d in (KLEIN, MINIMAX, MINIMAX_IMAGE, KREA2, QWEN_IMAGE_21, SDXL, ANIMA, ANIMA_29B, ZIMAGE, ZIMAGE_BASE, ACESTEP15, FLUX3, MOSS_IMAGE, FIBO2, VIMOO, IDEOGRAM46)}
+FAMILIES = {d.key: d for d in (KLEIN, MINIMAX, MINIMAX_IMAGE, KREA2, QWEN_IMAGE_21, SDXL, ANIMA, ANIMA_29B, ZIMAGE, ZIMAGE_BASE, ACESTEP15, FLUX3, MOSS_IMAGE, FIBO2, VIMOO, IDEOGRAM46, SENSENOVA_U16)}
 
 def _ft_presets_on_adafactor(d):
     """A built-in Fine-tune preset trains with Adafactor (#312): the family's LoRA presets are on Muon, a LoRA

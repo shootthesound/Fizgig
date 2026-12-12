@@ -14,7 +14,7 @@ Fizgig ships as a ready-made cloud image: the whole app in a browser tab, not a 
 
 ## Requirements
 
-- **GPU** — NVIDIA RTX 30 / 40 / 50-series, or **AMD Radeon** with ROCm (RDNA1 through RDNA4, Strix Point / Halo, Instinct MI300+). **Klein 9B** trains on 10 GB (the 4-bit base below 16 GB), **Flux 3 Image Klein** and **Krea 2** train on 8 GB, **Fibo 2.0** on 12 GB, **MiniMax H3** on 16 GB, **Qwen Image 2.1** on 10 GB, **Ideogram 4.6** on 8 GB — see [VRAM guidance](#vram-guidance). The fp8 Base's VRAM savings apply on NVIDIA Ada+; on AMD, NF4 and INT8 are the primary quant paths.
+- **GPU** — NVIDIA RTX 30 / 40 / 50-series, or **AMD Radeon** with ROCm (RDNA1 through RDNA4, Strix Point / Halo, Instinct MI300+). **Klein 9B** trains on 10 GB (the 4-bit base below 16 GB), **Flux 3 Image Klein** and **Krea 2** train on 8 GB, **Fibo 2.0** on 12 GB, **MiniMax H3** on 16 GB, **Qwen Image 2.1** on 10 GB, **Ideogram 4.6** on 8 GB, and **SenseNova U1.6** on 12 GB — see [VRAM guidance](#vram-guidance). The fp8 Base's VRAM savings apply on NVIDIA Ada+; on AMD, NF4 and INT8 are the primary quant paths.
 - **NVIDIA driver** — 555+ on Windows, 550+ on Linux (CUDA 12.8 wheels).
 - **AMD ROCm** — **Windows:** `install_fizgig_rocm.bat` (supported path; launcher and installer improvements by [@scryptio](https://github.com/scryptio)). **Linux:** `./install_fizgig_rocm.sh`, **highly experimental**: newer gfx such as RDNA4, a desktop compositor sharing the training GPU, and driver resets are common. Use Windows ROCm or NVIDIA Linux for production training. Optional system `amdrocm-amdsmi` gives accurate status-bar VRAM via `amd-smi`.
 - **OS** — Windows 10 / 11 or Linux. macOS handles captioning and image prep; training needs CUDA or ROCm.
@@ -294,6 +294,10 @@ Trains on cards down to **10 GB**. At the presets' 0.5 MP, Auto picks bf16 on 24
 ### Ideogram 4.6
 
 Trains on cards down to **8 GB**. At 0.5 MP, Auto picks bf16 on 32 GB+, INT8 with no block swap on 16–24 GB, 4-bit NF4 on 12 GB, and INT8 with most blocks swapped on 8 GB (previews render at 768 px under 20 GB). Fine-tunes fit 16 GB and up. See [IDEOGRAM46.md](IDEOGRAM46.md).
+
+### SenseNova U1.6
+
+Runs down to a **12 GB** card, and the caption cache is what sets it: that stage needs 11,259 MiB, which fits a 12 GiB card once the base is held in the checkpoint's own INT8 ConvRot codes instead of decoded. With previews on — the way a normal run goes — a step peaks at **12.0 GiB at 0.25 MP and 12.7 GiB at 1.0 MP** on the int8 form and **10.3 GiB** at 1.0 MP on the NF4 one (whole-card readings on an RTX PRO 6000 Blackwell, 5 Dec). Auto plans `nf4, block swap 0` on a simulated 12 GiB card, measuring 10,699 MiB, and `int8, block swap 0` from 16 GiB up. At 8 GiB the 4-bit form is no option — it carries no per-block saving, so it cannot stream — and Auto answers int8 with 36 of the 42 blocks streamed, a plan never run. Disk is the 17.6 GB checkpoint plus a few MB of tokenizer files. See [SENSENOVA_U16.md](SENSENOVA_U16.md).
 
 ### 12 GB cards + previews (Windows): leave the paging file system-managed
 

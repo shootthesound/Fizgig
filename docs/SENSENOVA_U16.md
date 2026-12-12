@@ -1,0 +1,84 @@
+# SenseNova U1.6
+
+[← Back to the README](../README.md)
+
+SenseNova U1.6 is SenseNova's 8B unified image model: one 42-layer transformer that both reads and writes pictures. It works in pixel space, so there is no VAE and no decode step, and its text encoder is the understanding side of the same file — there is no second download for it. Fizgig trains LoRAs on it, with previews, and every LoRA it saves loads in ComfyUI's standard LoRA loader.
+
+SenseNova support is marked experimental, and one build is offered: the INT8 ConvRot checkpoint, the file ComfyUI's SenseNova workflows use.
+
+## Getting set up
+
+1. On the **Preferences** tab, open the SenseNova U1.6 section and press **Download models for me**. It fetches the one checkpoint and the five tokenizer files, and fills in the paths.
+2. On the **Training** tab, pick **SenseNova U1.6** as the Base Model and load the preset.
+
+From the command line:
+
+```bash
+python -m fizgig.scripts.fetch_models --family sensenova_u16
+```
+
+| Model | File | Size |
+|---|---|---|
+| Checkpoint | `sensenova_u1.6_8b_mot_int8_convrot.safetensors` from [Comfy-Org/SenseNova-U1](https://huggingface.co/Comfy-Org/SenseNova-U1) | 17.6 GB |
+| VAE | none — the picture is the latent | — |
+| Text encoder | inside the checkpoint — it is the understanding side of the same file | — |
+
+The tokenizer is five small files from [sensenova/SenseNova-U1.6-8B-MoT](https://huggingface.co/sensenova/SenseNova-U1.6-8B-MoT), the vendor's repo, fetched once through the family's `helper_files` — the same pattern MOSS-Image and Anima use. The checkpoint holds the weights only, so the vocabulary is the one thing that lives outside it; after the fetch, everything runs offline.
+
+**A bf16 file is not offered.** The vendor publishes a 35 GB bf16 build and a sharded form; the family's loader reads the INT8 ConvRot file and refuses a bf16 one from its header.
+
+## The preset
+
+| Preset | Rank | Learning rate | Epochs | Size |
+|---|---|---|---|---|
+| **✨ SenseNova U1.6 (rank 32, full model)** | 32 / alpha 32 | Adaptive LR 5e-5 to 2e-4 | 30 | 0.25 MP |
+
+Muon with Adaptive LR, as every other picture family's preset is: the run that reached likeness was 30 epochs (780 steps) at 0.25 MP on a 26-picture set, over the band 5e-5 to 2e-4. Every epoch is saved, so the count is a starting point and you pick the epoch you want.
+
+- **LoKR is offered** (LoRA (standard) / LoKR (Kronecker), with the LoKR Factor row) — validated: the preset's own settings run with LoKR in place of the plain LoRA came out practically identical, and the saved file validated in ComfyUI (11 Dec 2026).
+- **What the LoRA trains:** the generation side — 42 layers, seven Linears each (attention q/k/v/o and the MLP's gate/up/down), under the `diffusion_model.` prefix ComfyUI's generic loader reads. The understanding side is used for conditioning and never trained.
+
+## Memory: 8 GB and up
+
+**Base precision: Auto** picks INT8 or 4-bit NF4 from your free VRAM and sizes Block Swap to match; a swapped run trains the file's own INT8 codes, with no decode and no re-quantisation.
+
+| Card | Auto plan | Training peak, 1 MP |
+|---|---|---|
+| 8 GB | 4-bit branch, the file's INT8 step with 36 blocks streamed | about 6.5 GB |
+| 12 GB | NF4, no block swap | about 10.7 GB |
+| 16 GB and up | INT8, no block swap | 12.7 GB (0.25 MP: 12.0 GB) |
+
+- **Caption caching peaks at 11.3 GB on the codes** — that stage is what a 12 GB card is sized for, even though the card trains in 10.7 GB. Below 12 GB the codes no longer fit, and the branch comes in at the online 4-bit instead: 5.4 GB measured, about 9% a weight on the conditioning it caches against the codes' 0.03%. That loss is the price of the 8 GB row, and the 8 GB training peak is arithmetic on the planner's figures, not a measured run.
+- A second picture a step costs **0.46 GB** at 1 MP. Each swapped block saves **0.17 GB** (INT8, 1 MP, previews off).
+- System RAM: 32 GB recommended, 16 GB workable with other apps closed.
+
+## Previews
+
+Previews render at 50 steps with CFG 4 against an empty negative prompt — the released template's own default. The thinking pass (the template's self-correction) is off in Fizgig's previews and in training: a preview is for judging the LoRA.
+
+**Fast previews:** the vendor's 8-step Turbo adapter is a Speed-ups entry, fetched with the family. With its strength at 1 the previews render in 8 steps at CFG 1; at 0 they stay on the 50-step arm. It is used for previews only, never in your saved LoRA.
+
+Picture sizes should be multiples of 32.
+
+## Not offered yet
+
+Fine-tuning, masked training, slider LoRAs, edit training and the workbench tabs (Studio, Royale, Extract) — there is no U1.6 workbench engine yet, and the family declares no fine-tune target. INT8 attention and the activation cache are workbench paths, so they wait with it.  Prototype code completed but not pushed.
+
+## In ComfyUI
+
+Load the checkpoint as the model — it is the whole thing, encoder and generator in one file. A LoRA trained in Fizgig loads with the standard LoRA loader. Because the model is pixel-space, the sampler's output is the picture: there is no decode step and no VAE node to wire in.
+
+## Command line
+
+Both cache stages take the checkpoint as `--model` and the trainer takes it as `--dit`, because the one file is the model:
+
+```bash
+python src/fizgig/families/cache.py --family sensenova_u16 --stage latents --dataset_config my_dataset.toml --model /models/sensenova_u1.6_8b_mot_int8_convrot.safetensors
+python src/fizgig/families/cache.py --family sensenova_u16 --stage text    --dataset_config my_dataset.toml --model /models/sensenova_u1.6_8b_mot_int8_convrot.safetensors
+python src/fizgig/families/train.py --family sensenova_u16 --dataset_config my_dataset.toml --dit /models/sensenova_u1.6_8b_mot_int8_convrot.safetensors --output_dir ./output_loras/my_subject --output_name my_subject
+python src/fizgig/scripts/profile_lora.py --family sensenova_u16 --lora my_subject.safetensors
+```
+
+## Licence
+
+The weights are under the Apache License 2.0 ([sensenova/SenseNova-U1.6-8B-MoT](https://huggingface.co/sensenova/SenseNova-U1.6-8B-MoT)), and the Comfy-Org build Fizgig downloads inherits it. Read the terms before redistributing a LoRA trained on the model. The code is separate: five files in `src/fizgig/sensenova/` are ports of ComfyUI's SenseNova implementation and stay under GPL-3.0, not Fizgig's Apache-2.0 — see [Third-party notices](THIRD_PARTY_NOTICES.md).

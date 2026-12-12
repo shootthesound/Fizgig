@@ -344,7 +344,9 @@ def find_replace(folder, find, replace, apply, ext=".txt"):
         new = pat.sub(lambda _m: replace, old)
         changes.append({"name": _caption_name(folder, fp), "old": old[:300], "new": new[:300]})
         if apply:
-            with open(fp, "w", encoding="utf-8") as f:
+            # newline="": the text keeps its own line ends. Written as text, a file saved by a Windows editor
+            # (CR LF) came back with CR CR LF, an empty line between its captions in that editor
+            with open(fp, "w", encoding="utf-8", newline="") as f:
                 f.write(new)
     if apply:
         _mirror_crops([folder], ext)
@@ -384,7 +386,7 @@ def add_text(folder, start, end, trigger, apply, ext=".txt", each_line=False):
             continue
         changes.append({"name": _caption_name(folder, fp), "old": old[:300], "new": new[:300]})
         if apply:
-            with open(fp, "w", encoding="utf-8") as f:
+            with open(fp, "w", encoding="utf-8", newline="") as f:     # its own line ends, as Find & Replace
                 f.write(new)
     if apply:
         _mirror_crops([folder], ext)

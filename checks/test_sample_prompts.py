@@ -115,3 +115,16 @@ def test_trigger_placeholder_takes_the_runs_trigger_word(tmp_path):
         plan.files, plan.dirs = [], []
         launch.train_command(desc, st, plan)
         assert next(body for p, body in plan.files if p.endswith("_prompts.txt")) == want
+
+
+def test_every_models_prompts_hint_names_the_placeholder():
+    """A model with its own text for the Prompts box's hint says {trigger} too, after its own words (#455)."""
+    from fizgig.families import form
+    from fizgig.families.registry import training_families
+    for desc in training_families():
+        row = next((r for s in form.form(desc)["sections"] for r in s["rows"] if r and r.get("key") == "SAMPLE_PROMPT"), None)
+        if row is None:
+            continue
+        own = " ".join(t for k, t in desc.samples_text if k == "banner")
+        assert row["hint"].endswith(form.TRIGGER_HINT), desc.key
+        assert not own or row["hint"].startswith(own), desc.key

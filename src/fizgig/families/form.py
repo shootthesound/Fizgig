@@ -305,6 +305,10 @@ SUBJECTS_HINT = ("Each subject is a folder of its own training {files}, with its
 SUBJECTS_PEOPLE_HINT = ("For people: up to 4 work well, with 2 or 3 of them in one picture. With a person the model "
                         "already knows well in the picture too: 2 is reliable, 3 is hit and miss.")
 
+# the Prompts box's hint ends with this for every model, after the model's own text or the shared one (#455)
+TRIGGER_HINT = ("Write {trigger} where the trigger word goes and each run puts its own in, so one set of prompts "
+                "serves a whole queue.")
+
 def form(desc):
     opts = [o for o in desc.options if o.kind != "fixed"]
     pictures = bool({"photo", "clip"} & set(desc.media))     # sizes and megapixels only mean something for pictures
@@ -836,13 +840,12 @@ def form(desc):
         _row("SAMPLE_ENABLED", "Make previews while training", "check"),
         _row("_prompts_note", " ".join(t for k, t in desc.samples_text if k == "prompts"), "note")
         if any(k == "prompts" for k, _t in desc.samples_text) else None,
-        _row("SAMPLE_PROMPT", "Prompts", "text", default=desc.sample_prompt or None, hint=" ".join(
+        _row("SAMPLE_PROMPT", "Prompts", "text", default=desc.sample_prompt or None, hint=(" ".join(
              t for k, t in desc.samples_text if k == "banner") or
              "One prompt per line: Enter starts the next. Write them as your captions are, trigger word first, e.g. "
              "\"zwxem, a woman in a garden\" or \"zwxem, a harbour at dusk\". The numbers are the gallery's Prompt "
              "1, 2, 3…. End a line with --seed 77 to render that prompt on its own seed every round (two prompts on "
-             "one seed compare with and without the trigger word). Write {trigger} where the trigger word goes and each run "
-             "puts its own in, so one set of prompts serves a whole queue.",
+             "one seed compare with and without the trigger word).") + " " + TRIGGER_HINT,     # a model's own text too
              lines=True),
         _row("_overtrain_tip", "Tip - catch overtraining early: give one prompt something your dataset doesn't have, "
              "a pose, angle, setting or subject none of your pictures show. Early epochs follow it. When the LoRA starts to "

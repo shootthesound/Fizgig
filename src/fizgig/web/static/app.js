@@ -7094,6 +7094,12 @@ async function studioFamily(res, w, h) {
   // which model previews: the follows-the-Samples-tab families say so; others pick fast or full
   $("stDitRow").style.display = L.follows_samples || !L.dit_fast ? "none" : "";
   $("stDitFast").textContent = L.dit_fast; $("stDitFull").textContent = L.dit_full;
+  {   // the Render with choice as it was left, across launches (kept per model by the radios' change listener). A
+      // clip model saved before it was kept: the full model when its speed box was left at 0
+    const left = (stSaved().dit || {})[L.key] || (L.kind === "video" && Number($("stH3Turbo").value) === 0 ? "full" : "");
+    const r = left && document.querySelector(`input[name="stDit"][value="${left}"]`);
+    if (r) r.checked = true;
+  }
   $("stDitNote").textContent = L.follows_samples && L.follow_ck ? L.follow_ck : L.follows_samples ? `Renders ${L.follow_turbo ? "on the " + L.follow_turbo + ", " : ""}` +
     `${L.follow_steps} steps, CFG ${L.follow_cfg}${L.follow_look ? ", " + L.follow_look : ""} - from this model's Samples tab.` :
     !L.dit_fast ? L.dit_full.replace(", slow", "") : "";
@@ -10265,6 +10271,9 @@ function wireStudio() {
   $("stH3Turbo").addEventListener("input", () => { studioNegRow(); studioClipNote(); });
   $("stH3Steps").addEventListener("input", studioClipNote);
   document.querySelectorAll('input[name="stDit"]').forEach((r) => r.addEventListener("change", () => {
+    if (r.checked && S.st.layout) {
+      try { const d = stSaved(); d.dit = d.dit || {}; d.dit[S.st.layout.key] = r.value; localStorage.setItem(ST_KEY, JSON.stringify(d)); } catch (e) { /* private window */ }
+    }
     // a video model renders from the clip row's Steps and speed-LoRA boxes: Preview with sets them - the fast loop
     // (its steps at its strength) or the full model (its own steps, the speed LoRA off, so CFG and the negative apply)
     const L = S.st.layout, V = L && L.kind === "video" ? L.video : null;

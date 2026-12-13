@@ -841,7 +841,8 @@ def form(desc):
              "One prompt per line: Enter starts the next. Write them as your captions are, trigger word first, e.g. "
              "\"zwxem, a woman in a garden\" or \"zwxem, a harbour at dusk\". The numbers are the gallery's Prompt "
              "1, 2, 3…. End a line with --seed 77 to render that prompt on its own seed every round (two prompts on "
-             "one seed compare with and without the trigger word).",
+             "one seed compare with and without the trigger word). Write {trigger} where the trigger word goes and each run "
+             "puts its own in, so one set of prompts serves a whole queue.",
              lines=True),
         _row("_overtrain_tip", "Tip - catch overtraining early: give one prompt something your dataset doesn't have, "
              "a pose, angle, setting or subject none of your pictures show. Early epochs follow it. When the LoRA starts to "

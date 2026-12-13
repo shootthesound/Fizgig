@@ -88,3 +88,30 @@ def test_gallery_uses_the_pictures_prompt_and_redraws_when_records_land():
           "cap(previewFigure({idx:0,epoch:41},['run'],null,{'41':['ep']})).a.text,"
           "cap(previewFigure({idx:0,epoch:9},['run'],null,{'41':['ep']})).a.text]))")
     assert json.loads(subprocess.check_output(["node", "-e", js], text=True)) == ["mine", "ep", "run"]
+
+
+def test_trigger_placeholder_takes_the_runs_trigger_word(tmp_path):
+    """{trigger} in a Samples-tab prompt becomes the run's trigger word, so a queue of runs with different trigger
+    words shares one set of prompts (#455). A prompt without it is unchanged."""
+    from fizgig.families import form, launch
+    from fizgig.families.registry import get as get_family
+    from fizgig.families.sample_prompts import with_trigger
+    assert with_trigger("{trigger}, a woman in a garden", "zwxem") == "zwxem, a woman in a garden"
+    assert with_trigger("a photo of {TRIGGER} at dusk", "zwxem,") == "a photo of zwxem at dusk"
+    assert with_trigger("zwxem, a woman", "other") == "zwxem, a woman"
+    assert with_trigger("{trigger}, a woman", "") == "a woman" and with_trigger("{trigger}, a woman", "trigger_word") == "a woman"
+    assert with_trigger("{trigger}", r"a\1b") == r"a\1b"                       # the word as typed, never a pattern
+
+    class Plan:
+        files, console, dirs = [], [], []
+    desc = get_family("anima")
+    for trig, want in (("zwxem", "zwxem, a woman\na woman\n"), ("ohwx", "ohwx, a woman\na woman\n")):
+        v = {**form.DEFAULTS, "LORA_NAME": "mine", "SAMPLE_ENABLED": True, "SAMPLE_PROMPT": "{trigger}, a woman\na woman",
+             "CAPTION_TRIGGER_WORD": trig}
+        st = form.inputs(desc, v, models={}, python="python", repo_dir=".", image_folder=str(tmp_path),
+                         cache_root=str(tmp_path / "c"), samples_dir=str(tmp_path / "s"))
+        st.update(DATASET_CONFIG=str(tmp_path / "d.toml"), LORA_OUTPUT_DIR=str(tmp_path / "out"))
+        plan = Plan()
+        plan.files, plan.dirs = [], []
+        launch.train_command(desc, st, plan)
+        assert next(body for p, body in plan.files if p.endswith("_prompts.txt")) == want

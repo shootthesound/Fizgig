@@ -1456,13 +1456,14 @@ def _preview_flags(desc, st, plan, cmd):
         plan.dirs.append(samples_dir)
         plan.files.append((prompts, (str(own or "").strip() or "a photo") + "\n"))   # the trainer reads the captions
     else:
-        from fizgig.families.sample_prompts import split_line
+        from fizgig.families.sample_prompts import split_line, with_trigger
         lines = []
         for raw in sm.get("prompts") or []:
             ln = raw.strip()
             if not ln or ln.startswith("#"):
                 continue
             ln, own = split_line(ln)              # inline flags dropped; a --seed N kept for that prompt (#420)
+            ln = with_trigger(ln, st.get("caption_trigger"))      # {trigger}: this run's trigger word (#455)
             if ln:
                 lines.append(ln)
                 own_seeds.append(own)

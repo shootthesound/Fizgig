@@ -5060,6 +5060,10 @@ class Handler(BaseHTTPRequestHandler):
                         _run["values"] = {**(_run.get("values") or {}), **ok_keys}
                 side = os.path.join(out, ".sample_override.json")
                 prompts = [ln.strip() for ln in str(b.get("prompts") or "").splitlines() if ln.strip()]
+                from fizgig.families.sample_prompts import with_trigger
+                with _lock:                      # {trigger}: the running run's trigger word (#455)
+                    _trig = str((_run.get("values") or {}).get("CAPTION_TRIGGER_WORD") or "")
+                prompts = [p for p in (with_trigger(ln, _trig) for ln in prompts) if p]
                 if not b.get("on") or not prompts:
                     try:
                         os.remove(side)

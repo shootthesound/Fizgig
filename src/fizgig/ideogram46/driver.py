@@ -36,7 +36,7 @@ class Ideogram46Driver(FamilyDriver):
         from fizgig.ideogram46.model import load_ideogram46_dit
         return load_ideogram46_dit(path, device=device, keep_convrot=False).eval().requires_grad_(False)
 
-    def load_planned(self, path, device, precision, blocks_to_swap):
+    def load_planned(self, path, device, precision, blocks_to_swap, supports_backward=True):
         """ComfyUI's int8 ConvRot file: its own int8 weights as stored, or decoded to Fizgig's INT8 when blocks
         stream (the offloader moves plain weights). Any other file: the shared load."""
         from fizgig.ideogram46.model import is_convrot, load_ideogram46_dit
@@ -49,7 +49,7 @@ class Ideogram46Driver(FamilyDriver):
         from fizgig.families import quant
         dit = load_ideogram46_dit(path, device="cpu", keep_convrot=False).eval().requires_grad_(False)
         quant.quantize(dit, self, "int8", device, store_device="cpu")
-        self.enable_block_swap(dit, swap, device, False)
+        self.enable_block_swap(dit, swap, device, supports_backward)
         logger.info(f"[precision] {os.path.basename(path)}: decoded to INT8 with {swap} blocks streamed")
         return dit, swap
 

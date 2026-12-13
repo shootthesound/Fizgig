@@ -161,7 +161,10 @@ def load_base(driver, path, device, precision="bf16", blocks_to_swap=0, supports
     """The family's DiT at `precision`, optionally block-swapped. NF4 cannot swap (its weights are not .weight), so
     swap is dropped for it; a family whose driver has no block swap ignores the request. Returns (dit, swapped)."""
     swap = int(blocks_to_swap or 0)
-    own = driver.load_planned(path, device, precision, swap)
+    # a driver's own load streams blocks too, and a training run's blocks are run again in the backward pass
+    kw = ({"supports_backward": supports_backward}
+          if "supports_backward" in inspect.signature(driver.load_planned).parameters else {})
+    own = driver.load_planned(path, device, precision, swap, **kw)
     if own is not None:                               # the driver loads its own tiers (H3: ConvRot int8 / NF4 / HQQ rings)
         return own
     if swap and precision == "nf4":

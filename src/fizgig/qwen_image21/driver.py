@@ -30,7 +30,7 @@ class QwenImage21Driver(FamilyDriver):
         from fizgig.qwen_image21.model import load_qwen21_dit
         return load_qwen21_dit(path, device=device).eval().requires_grad_(False)
 
-    def load_planned(self, path, device, precision, blocks_to_swap):
+    def load_planned(self, path, device, precision, blocks_to_swap, supports_backward=True):
         """A ComfyUI int8 ConvRot file (the Turbo's): its own int8 weights, as stored - the precision is the file's.
         Streaming needs a weight the shared offloader can move, so a swapped load decodes it and takes Fizgig's INT8.
         Any other file: the shared load."""
@@ -44,7 +44,7 @@ class QwenImage21Driver(FamilyDriver):
         from fizgig.families import quant
         dit = load_qwen21_dit(path, device="cpu", keep_convrot=False).eval().requires_grad_(False)
         quant.quantize(dit, self, "int8", device, store_device="cpu")
-        self.enable_block_swap(dit, swap, device, False)
+        self.enable_block_swap(dit, swap, device, supports_backward)
         logger.info(f"[precision] {os.path.basename(path)}: decoded to INT8 with {swap} blocks streamed")
         return dit, swap
 

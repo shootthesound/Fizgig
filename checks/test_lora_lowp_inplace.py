@@ -205,6 +205,36 @@ class TestLoRALowpAndInplaceAddmm(unittest.TestCase):
         leaf_w(x_ng).sum().backward()
         self.assertIsNotNone(leaf_w.base.weight.grad)
 
+        # 9. Custom autograd.Function base returning a view (e.g. INT8 quantized Linear) falls back cleanly
+        class _CustomViewFn(torch.autograd.Function):
+            @staticmethod
+            def forward(ctx, inp, weight):
+                ctx.save_for_backward(weight)
+                return (inp.reshape(-1, inp.shape[-1]) @ weight.t()).reshape(*inp.shape[:-1], weight.shape[0])
+
+            @staticmethod
+            def backward(ctx, grad_out):
+                (weight,) = ctx.saved_tensors
+                return grad_out @ weight, None
+
+        class CustomViewBase(nn.Module):
+            in_features = 32
+            out_features = 64
+
+            def __init__(self):
+                super().__init__()
+                self.weight = nn.Parameter(torch.randn(64, 32, device=dev, dtype=torch.bfloat16), requires_grad=False)
+
+            def forward(self, inp):
+                return _CustomViewFn.apply(inp, self.weight)
+
+        cv_w = fl.LoRALinear(CustomViewBase())
+        cv_w.add("lora", rank=8, alpha=4.0, trainable=True, trainable_dtype=torch.float32)
+        x_cv = torch.randn(2, 10, 32, device=dev, dtype=torch.bfloat16, requires_grad=True)
+        F.silu(cv_w(x_cv)).sum().backward()
+        self.assertIsNotNone(x_cv.grad)
+        self.assertIsNotNone(cv_w.adapters["lora"][0].weight.grad)
+
     def test_compile_fullgraph_uses_lowp_with_low_rank_scale(self):
         from torch._functorch.aot_autograd import aot_module_simplified
 

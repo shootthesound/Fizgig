@@ -239,6 +239,7 @@ class LoRALinear(nn.Module):
                         and out.is_contiguous()
                         and out.dim() >= 2
                         and out.numel() > 0
+                        and out._base is None
                         and out.data_ptr() != x.data_ptr()
                         and not (out.is_leaf and out.requires_grad)
                     ):

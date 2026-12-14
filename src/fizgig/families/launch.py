@@ -1463,7 +1463,10 @@ def _preview_flags(desc, st, plan, cmd):
             if not ln or ln.startswith("#"):
                 continue
             ln, own = split_line(ln)              # inline flags dropped; a --seed N kept for that prompt (#420)
-            ln = with_trigger(ln, st.get("caption_trigger"))      # {trigger}: this run's trigger word (#455)
+            # {trigger}: this run's trigger word (#455) - the folder's on the Captions tab, else the word its
+            # captions open with (a folder captioned elsewhere and never opened there: the server's DOP_FOLDER_TRIGGER)
+            _trig = _s(st.get("caption_trigger"))
+            ln = with_trigger(ln, _trig if _trig and _trig.lower() != "trigger_word" else st.get("DOP_FOLDER_TRIGGER"))
             if ln:
                 lines.append(ln)
                 own_seeds.append(own)

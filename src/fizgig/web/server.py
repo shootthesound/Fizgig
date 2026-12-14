@@ -1169,8 +1169,9 @@ def _multi_person_notes(vals, image_folder, multi_person=True):
         notes[f"_subject{n}_as"] = "\n".join(lines)
     notes["__placeholders"] = found
     if multi_person and fused_rules:          # the previews' prompts, as they will be read
+        from fizgig.families.sample_prompts import with_trigger
         prompts = [ln.strip() for ln in str(vals.get("SAMPLE_PROMPT") or "").splitlines() if ln.strip()]
-        read = [mp.fuse(p, fused_rules) for p in prompts]
+        read = [mp.fuse(with_trigger(p, vals.get("CAPTION_TRIGGER_WORD")), fused_rules) for p in prompts]
         if any(a != b for a, b in zip(prompts, read)):
             notes["SAMPLE_PROMPT"] = "Previews will use: " + " | ".join(read)
     same = sorted({c for c in classes if classes.count(c) > 1})
@@ -2628,8 +2629,11 @@ def run_prompts(out_dir, name) -> list:
     norm = lambda p: os.path.normcase(os.path.abspath(p or "."))
     for r in history.runs():
         if (r.get("lora") or "") == name and norm(r.get("output_dir")) == norm(out_dir):
-            text = str((r.get("values") or {}).get("SAMPLE_PROMPT") or "")
-            return [ln.strip() for ln in text.splitlines() if ln.strip()]
+            from fizgig.families.sample_prompts import with_trigger
+            vals = r.get("values") or {}
+            text = str(vals.get("SAMPLE_PROMPT") or "")              # {trigger}: as its previews read it (#455)
+            lines = [with_trigger(ln.strip(), vals.get("CAPTION_TRIGGER_WORD")) for ln in text.splitlines() if ln.strip()]
+            return [ln for ln in lines if ln]
     return []
 
 

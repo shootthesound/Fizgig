@@ -233,6 +233,8 @@ def _run_sample_prompt(lora, trig):
     if desc and _kind(desc, vals) in ("edit", "slider"):
         return "", ""
     first = next((ln.strip() for ln in str(vals.get("SAMPLE_PROMPT") or "").splitlines() if ln.strip()), "")
+    from fizgig.families.sample_prompts import with_trigger
+    first = with_trigger(first, vals.get("CAPTION_TRIGGER_WORD"))    # {trigger}: as the run's previews read it (#455)
     if not first:
         return "", ""
     words = [trig, str(vals.get("CAPTION_TRIGGER_WORD") or "").strip()]      # a phrase trigger: also each part

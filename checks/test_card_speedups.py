@@ -123,3 +123,24 @@ def test_every_guide_link_on_the_card_lands_on_a_heading():
         text = open(os.path.join(root, "docs", doc), encoding="utf-8").read()
         heads = {slug(m) for m in re.findall(r"^#{1,6} (.+)$", text, re.M)}
         assert anchor in heads, f"{doc}#{anchor} has no heading"
+
+
+def test_bf16_stream_compress_follows_tick_and_env(prefs, monkeypatch):
+    from fizgig.krea2 import offloading
+    from fizgig.web import server
+
+    assert server.PREF_DEFAULTS["bf16_stream_compress"] == "0"
+    assert "bf16_stream_compress" in server.SETTING_PREFS
+
+    monkeypatch.delenv("FIZGIG_BF16_STREAM_COMPRESS", raising=False)
+    assert offloading.bf16_stream_compress_enabled() is False
+    prefs(bf16_stream_compress="1")
+    assert offloading.bf16_stream_compress_enabled() is True
+    prefs(bf16_stream_compress="0")
+    assert offloading.bf16_stream_compress_enabled() is False
+
+    monkeypatch.setenv("FIZGIG_BF16_STREAM_COMPRESS", "1")
+    assert offloading.bf16_stream_compress_enabled() is True
+    prefs(bf16_stream_compress="1")
+    monkeypatch.setenv("FIZGIG_BF16_STREAM_COMPRESS", "0")
+    assert offloading.bf16_stream_compress_enabled() is False

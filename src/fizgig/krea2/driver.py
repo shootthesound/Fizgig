@@ -121,8 +121,8 @@ class Krea2Driver(FamilyDriver):
     def max_blocks_to_swap(self, dit=None):
         return (len(dit.blocks) if dit is not None else self.description.n_blocks) - 2
 
-    def enable_block_swap(self, dit, num_blocks, device, supports_backward=True, send_only=False, ring_size=2, use_pinned_memory=None, fast_lora_stream=None, h2d_only=None):
-        from fizgig.krea2.offloading import BlockSwapConfig
+    def enable_block_swap(self, dit, num_blocks, device, supports_backward=True, send_only=False, ring_size=2, use_pinned_memory=None, fast_lora_stream=None, h2d_only=None, bf16_compress=None):
+        from fizgig.krea2.offloading import BlockSwapConfig, bf16_stream_compress_enabled
         from fizgig.families.quant import pin_swap_ok
         # LoRAStreamOffloader requires frozen base weights: enable H2D-only streaming with double-buffered ring when opted in
         is_frozen = not any(p.requires_grad for p in dit.parameters())
@@ -135,11 +135,23 @@ class Krea2Driver(FamilyDriver):
         cpu_weights = getattr(dit, "_cpu_weight_masters", None) if not supports_backward else None
         gb = sum(p.numel() * p.element_size() for b in dit.blocks[len(dit.blocks) - num_blocks:]
                  for p in (*b.parameters(), *b.buffers())) / 1e9
-        pinned = (cpu_weights is None and pin_swap_ok(gb)) if use_pinned_memory is None else bool(use_pinned_memory)
+        use_bf16_comp = (
+            use_h2d
+            and (bf16_stream_compress_enabled() if bf16_compress is None else bool(bf16_compress))
+            and not getattr(dit, "_int8_quantized", False)
+            and not getattr(dit, "_nf4_quantized", False)
+        )
+        pin_gb = gb * 0.76 if use_bf16_comp else gb
+        pinned = (cpu_weights is None and pin_swap_ok(pin_gb)) if use_pinned_memory is None else bool(use_pinned_memory)
         if cpu_weights is None:
-            logging.getLogger(__name__).info(
-                "[block swap] %d blocks (%.1f GB) %s", num_blocks, gb,
-                "in pinned RAM" if pinned else "in ordinary RAM")
+            if use_bf16_comp:
+                logging.getLogger(__name__).info(
+                    "[block swap] %d blocks (%.1f GB, ~%.1f GB compressed) %s", num_blocks, gb, pin_gb,
+                    "in pinned RAM" if pinned else "in ordinary RAM")
+            else:
+                logging.getLogger(__name__).info(
+                    "[block swap] %d blocks (%.1f GB) %s", num_blocks, gb,
+                    "in pinned RAM" if pinned else "in ordinary RAM")
         dit.enable_block_swap(
             num_blocks,
             BlockSwapConfig(
@@ -149,6 +161,7 @@ class Krea2Driver(FamilyDriver):
                 ring_size=ring_size,
                 use_pinned_memory=pinned,
                 cpu_weights=cpu_weights,
+                bf16_compress=bf16_compress,
             ),
         )
         dit.move_to_device_except_swap_blocks(torch.device(device))

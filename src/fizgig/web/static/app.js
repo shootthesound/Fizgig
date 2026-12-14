@@ -1386,8 +1386,8 @@ function cardSpeedupsCard() {
     box ? el("label", {class: "checkbox-label"}, box, " " + name) : el("div", {class: "speedup-name", text: name}),
     el("div", {class: "speedup-for", text: forWhat}),
     ...notes.map((n) => typeof n === "string" ? el("div", {class: "field-hint", text: n}) : n),
-    el("div", {class: "speedup-more"}, el("a", {href: GUIDE + guide, target: "_blank", rel: "noopener",
-                                                text: "More in the guide"})));
+    guide ? el("div", {class: "speedup-more"}, el("a", {href: GUIDE + guide, target: "_blank", rel: "noopener",
+                                                        text: "More in the guide"})) : null);
   const rows = [];
   if (S.rocm) {
     rows.push(
@@ -1432,6 +1432,12 @@ function cardSpeedupsCard() {
         "compare s/step in the log. Works with or without pinned RAM.",
         "Fine-tunes and other models keep the usual swap. It also stays off for a run with NF4, with gradient " +
         "checkpointing off, or with fewer than 4 blocks swapped, and the log says why. From the next run."),
+      setting(tick("bf16_stream_compress", "0"), "Lossless BF16 block compression (send-only swap)",
+        "For Krea 2 BF16 LoRA training with Faster block swap (send-only) on: shrinks H2D block transfers " +
+        "and pinned RAM by ~25% with bit-exact Triton decompression.", "",
+        "Off by default. Packs BF16 weights' narrow exponent range into 4-bit codes plus a tiny sparse escape table, " +
+        "decompressing in-place on the GPU (~220 MB scratch VRAM, ~5-6 GB less RAM, 100% bit-exact BF16). " +
+        "Only activates on BF16 bases with Faster block swap on; INT8/NF4 skip it automatically. From the next run."),
       ...(S.sysmemOption ? [setting(null, "Stop Windows moving training into system RAM",
         "For training on Windows.", "INSTALL.md#training-suddenly-several-times-slower-windows-shared-gpu-memory",
         "When the card fills up, NVIDIA's driver can quietly move part of a run into system RAM, and training runs " +

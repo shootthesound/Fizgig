@@ -1324,11 +1324,11 @@ class LoRAStreamOffloader:
 
         cpu_device = torch.device("cpu")
         self.cpu_compressed[first_block_idx] = comp
-        placeholders = [
-            nn.Parameter(torch.empty(1, dtype=w.dtype, device=cpu_device).expand(w.shape), requires_grad=False)
-            for w in weights
-        ]
-        self._bind(first_block_idx, placeholders)
+        placeholders = []
+        for m, w in zip(mods, weights):
+            ph = torch.empty(1, dtype=w.dtype, device=cpu_device).expand(w.shape)
+            m.weight.data = ph  # immediately release old GPU storage even if external refs hold Parameter
+            placeholders.append(m.weight)
         self.cpu_master[first_block_idx] = placeholders
         return True
 
@@ -1370,12 +1370,13 @@ class LoRAStreamOffloader:
                         pin_memory=self.use_pinned_memory,
                         pin_device=self.device,
                     )
-                    placeholders = [
-                        nn.Parameter(torch.empty(1, dtype=w.dtype, device=cpu_device).expand(w.shape), requires_grad=False)
-                        for w in weights
-                    ]
-                    self._bind(i, placeholders)
+                    placeholders = []
+                    for m, w in zip(mods, weights):
+                        ph = torch.empty(1, dtype=w.dtype, device=cpu_device).expand(w.shape)
+                        m.weight.data = ph
+                        placeholders.append(m.weight)
                     self.cpu_master[i] = placeholders
+                    del weights, mods
                     continue
 
                 flat = torch.empty(self._layout[1], dtype=torch.uint8, device=cpu_device)
@@ -1408,6 +1409,9 @@ class LoRAStreamOffloader:
         self._alloc_ring([p.data for p in template])
 
         if first_time and self._compressed and self.cpu_compressed:
+            # Flush temporary compression & per-block weight segments before allocating _scratch so
+            # the persistent 222 MiB scratch buffer doesn't pin a ~1 GiB fragmented allocator segment.
+            _clean_memory_on_device(self.device)
             max_scratch = max(c.scratch_nbytes for c in self.cpu_compressed.values())
             self.copier.ensure_scratch(max_scratch)
             raw_gb = sum(c.raw_nbytes for c in self.cpu_compressed.values()) / 1e9

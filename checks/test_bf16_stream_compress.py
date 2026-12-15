@@ -62,7 +62,8 @@ def _run_model(blocks, offloader, x):
 class TestBF16StreamCompress(unittest.TestCase):
     def test_codec_bit_exact_with_special_values(self):
         torch.manual_seed(123)
-        for n_elems in (6, 64, 4096, 65536, 65538):
+        # Cover <1 tile, exact 1 tile, non-multiple-of-8 byte length (1026 elems = 2052B), multi-tile + rem.
+        for n_elems in (6, 64, 100, 1024, 1026, 2500, 4096, 65536, 65538):
             w = (torch.randn(n_elems, dtype=torch.float32) * 0.02).to(torch.bfloat16)
             raw_i16 = w.view(torch.int16).clone()
             # Special IEEE-754 BF16 bit patterns: +0, -0, subnormals, +/-inf, +/-NaN, max/min finite
@@ -81,11 +82,44 @@ class TestBF16StreamCompress(unittest.TestCase):
             self.assertTrue(torch.equal(out_u8, orig_u8), f"cpu decompress mismatch for n_elems={n_elems}")
 
             if comp.compressed_nbytes <= orig_u8.numel():
-                scratch = torch.empty(comp.scratch_nbytes, dtype=torch.uint8)
-                dst = torch.empty_like(orig_u8)
+                # Force multi-wave right-to-left tiled unpack when n_tiles > 4 by capping _TAIL_BUDGET_BYTES.
+                with mock.patch.object(bf16_codec, "_TAIL_BUDGET_BYTES", 4 * bf16_codec.TILE_IN_BYTES):
+                    scratch = torch.empty(comp.scratch_nbytes, dtype=torch.uint8)
+                    dst = torch.empty_like(orig_u8)
+                    self.assertTrue(
+                        bf16_codec.verify_block_roundtrip(comp, orig_u8, scratch, dst),
+                        f"inplace cpu mismatch for n_elems={n_elems}",
+                    )
+                    if torch.cuda.is_available() and bf16_codec.triton_unpack_available():
+                        scratch_g = torch.empty(comp.scratch_nbytes, dtype=torch.uint8, device="cuda")
+                        dst_g = torch.empty_like(orig_u8, device="cuda")
+                        self.assertTrue(
+                            bf16_codec.verify_block_roundtrip(comp, orig_u8.cuda(), scratch_g, dst_g),
+                            f"inplace cuda triton mismatch for n_elems={n_elems}",
+                        )
+
+        # Zero-escape case (all weights share one exponent)
+        ones = torch.ones(10_242, dtype=torch.bfloat16).view(torch.uint8).contiguous()
+        comp_zero = bf16_codec.compress_bf16_flat(ones)
+        self.assertEqual(comp_zero.n_esc, 0)
+        self.assertTrue(torch.equal(bf16_codec.decompress_block_to_cpu(comp_zero), ones))
+        with mock.patch.object(bf16_codec, "_TAIL_BUDGET_BYTES", 4 * bf16_codec.TILE_IN_BYTES):
+            self.assertTrue(
+                bf16_codec.verify_block_roundtrip(
+                    comp_zero,
+                    ones,
+                    torch.empty(comp_zero.scratch_nbytes, dtype=torch.uint8),
+                    torch.empty_like(ones),
+                )
+            )
+            if torch.cuda.is_available() and bf16_codec.triton_unpack_available():
                 self.assertTrue(
-                    bf16_codec.verify_block_roundtrip(comp, orig_u8, scratch, dst),
-                    f"inplace mismatch for n_elems={n_elems}",
+                    bf16_codec.verify_block_roundtrip(
+                        comp_zero,
+                        ones.cuda(),
+                        torch.empty(comp_zero.scratch_nbytes, dtype=torch.uint8, device="cuda"),
+                        torch.empty_like(ones, device="cuda"),
+                    )
                 )
 
     def test_stream_offloader_compressed_bit_exact_and_release(self):

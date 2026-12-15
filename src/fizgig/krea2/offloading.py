@@ -812,8 +812,8 @@ class _CompressedDirectCopier:
       - ``submit`` issues ONE contiguous async H2D ``copy_`` (~622 MiB) on ``copy_stream`` straight into
         ``ring_flat[slot][:compressed_nbytes]``, gated only by ``gate_event`` (no SM or staging lock).
       - ``finalize_on_compute`` runs in ``wait_for_block`` on the compute stream right after
-        ``wait_event(ev_dma)``, unpacking ``ring_flat[slot]`` in-place via a shared ~222 MiB scratch
-        buffer and vectorized right-to-left Triton waves.
+        ``wait_event(ev_dma)``, unpacking ``ring_flat[slot]`` in-place via a shared ~18 MiB scratch
+        buffer and 128-bit coalesced right-to-left tiled Triton waves.
     """
 
     def __init__(self, device: torch.device, debug: bool = False):
@@ -1410,7 +1410,7 @@ class LoRAStreamOffloader:
 
         if first_time and self._compressed and self.cpu_compressed:
             # Flush temporary compression & per-block weight segments before allocating _scratch so
-            # the persistent 222 MiB scratch buffer doesn't pin a ~1 GiB fragmented allocator segment.
+            # the persistent ~18 MiB scratch buffer doesn't pin a fragmented allocator segment.
             _clean_memory_on_device(self.device)
             max_scratch = max(c.scratch_nbytes for c in self.cpu_compressed.values())
             self.copier.ensure_scratch(max_scratch)

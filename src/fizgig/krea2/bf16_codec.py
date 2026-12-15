@@ -6,22 +6,26 @@ and a single contiguous 15-exponent window [e_base .. e_base + 14] covers >99.9%
 of all Krea 2 BF16 block weights.
 
 Encoding packs an entire flat BF16 block (N even elements = 2N bytes) into ONE
-contiguous byte buffer (avoiding small-chunk allocator fragmentation and enabling
-a single async H2D DMA straight into `ring_flat[slot]`):
-  - sm      : uint8[N]       — bit 7 = sign, bits 6..0 = 7-bit mantissa (incompressible 8 bits)
-  - exp4    : uint8[N // 2]  — two 4-bit codes per byte:
-                               0..14 -> exp = code + e_base (single integer add, zero LUT!)
-                               15    -> escaped element (patched verbatim by esc_idx/esc_val)
-  - esc_idx : int32[E]       — element indices of escaped weights (~0.03%-0.09%)
-  - esc_val : int16[E]       — verbatim raw 16-bit BF16 bit pattern for each escaped weight
+contiguous byte buffer (enabling a single async H2D DMA straight into
+`ring_flat[slot]`), organized in cache-friendly 1024-element tiles:
+  - tiles   : n_tiles * 1536 bytes, where each 1024-element tile stores:
+                [1024B sm | 512B exp4] (512B-aligned; 128B coalesced loads)
+              sm   = bit 7 sign | bits 6..0 mantissa (incompressible 8 bits)
+              exp4 = two 4-bit codes per byte:
+                     0..14 -> exp = code + e_base (integer add, zero LUT)
+                     15    -> escaped element (patched verbatim below)
+  - rem     : optional tail (<1024 elements) as [rem_sm | rem_exp4]
+  - esc_idx : int32[E] — element indices of escaped weights (~0.03%-0.09%)
+  - esc_val : int16[E] — verbatim raw 16-bit BF16 bits for each escaped weight
 
 Unpacking runs in-place inside `ring_flat[slot]` on the compute stream right after
 H2D DMA completes (decoupling PCIe Copy Engine 100% from SM execution):
-  1. D2D copy `exp4 + esc` (~208 MiB, ~0.32 ms at HBM speed) into a shared scratch buffer.
-  2. Right-to-left disjoint waves unpack `sm[lo:hi]` -> `ring_flat[2*lo:2*hi]` with a
-     vectorized 4-element-per-lane Triton kernel (`2*lo >= hi` guarantees zero overlap).
-  3. Copy the tiny remaining tail `sm[0:tail]` (<= ~13 MiB) to scratch and unpack `[0:tail)`.
-  4. Single sparse `_patch_escapes_kernel` restores all escaped weights bit-exactly.
+  1. Rescue tiny trailing metadata (`rem + esc`, ~1.5 MiB for Krea 2) into scratch.
+  2. Right-to-left disjoint tiled waves unpack `[lo .. hi)` -> `[2048*lo .. 2048*hi)`
+     via a 128-bit coalesced Triton kernel (`4*lo >= 3*hi` guarantees zero overlap),
+     eliminating the 208 MiB `exp4` D2D copy and shrinking scratch from 222 -> ~18 MiB.
+  3. Copy the remaining small tile prefix (`<= 16 MiB`) into scratch and unpack it.
+  4. Unpack any `<1024`-element remainder and patch all escaped weights bit-exactly.
 """
 
 from __future__ import annotations
@@ -42,7 +46,13 @@ except Exception:
     _HAS_TRITON = False
 
 
-_PACK_SLICE_ELEMS = 16_777_216  # 32 MiB of BF16 per sub-slice -> keeps setup temp VRAM <160 MiB
+TILE_LANES = 128                  # 128 lanes * 8 elems/lane = 1024 BF16 elements per tile
+TILE_ELEMS = TILE_LANES * 8       # 1024 elements
+TILE_IN_BYTES = TILE_LANES * 12   # 1536 bytes: [1024B sm | 512B exp4]
+TILE_OUT_BYTES = TILE_ELEMS * 2   # 2048 bytes: 1024 BF16 outputs
+
+_PACK_SLICE_ELEMS = 16_777_216    # 16384 tiles = 32 MiB BF16 per sub-slice (keeps setup VRAM <160 MiB)
+_TAIL_BUDGET_BYTES = 16 * 1024 * 1024  # <= 16 MiB scratch for the final prefix tiles
 
 
 def triton_unpack_available() -> bool:
@@ -58,22 +68,25 @@ def _align16(n: int) -> int:
     return (n + 15) & ~15
 
 
-def _tail_limit_elems(n_elems: int) -> int:
-    """Element threshold where right-to-left halving stops and the tiny tail is copied to scratch."""
-    if n_elems <= 64:
-        return n_elems
-    return min(n_elems, max(64, ((n_elems // 32) + 31) & ~31))
+def _tail_limit_tiles(n_tiles: int) -> int:
+    """Tile count at which right-to-left 3/4-waves stop and the small prefix is copied to scratch."""
+    if n_tiles <= 0:
+        return 0
+    # Guarantee tail >= 4 (when n_tiles >= 4) so (3 * hi + 3) // 4 < hi strictly decreases every wave.
+    return min(n_tiles, max(4, _TAIL_BUDGET_BYTES // TILE_IN_BYTES))
 
 
 @dataclass
 class CompressedBlock:
-    """Single contiguous compressed buffer for one streaming transformer block."""
+    """Single contiguous tiled compressed buffer for one streaming transformer block."""
 
     packed: torch.Tensor      # 1D contiguous uint8 (pinned or pageable CPU)
     raw_nbytes: int           # uncompressed flat byte length (2 * n_elems, multiple of 4)
     n_elems: int              # number of BF16 elements (even, >= 2)
     e_base: int               # base exponent of contiguous 15-code window [e_base .. e_base + 14]
-    off_exp4: int             # byte offset of exp4 in packed (= _align16(n_elems))
+    n_tiles: int              # number of full 1024-element tiles (n_elems // TILE_ELEMS)
+    rem_elems: int            # trailing elements < TILE_ELEMS (even)
+    off_rem_exp4: int         # byte offset of rem_exp4 in packed (when rem_elems > 0)
     off_idx: int              # byte offset of esc_idx (int32[n_esc]) in packed
     off_val: int              # byte offset of esc_val (int16[n_esc]) in packed
     n_esc: int                # number of escaped BF16 elements
@@ -83,53 +96,104 @@ class CompressedBlock:
         return int(self.packed.numel())
 
     @property
+    def tiled_nbytes(self) -> int:
+        return self.n_tiles * TILE_IN_BYTES
+
+    @property
     def meta_nbytes(self) -> int:
-        return self.compressed_nbytes - self.off_exp4
+        return self.compressed_nbytes - self.tiled_nbytes
 
     @property
     def scratch_nbytes(self) -> int:
-        return _align16(self.meta_nbytes) + _align16(_tail_limit_elems(self.n_elems))
+        tail_bytes = _tail_limit_tiles(self.n_tiles) * TILE_IN_BYTES
+        return _align16(self.meta_nbytes) + _align16(tail_bytes)
 
 
 if _HAS_TRITON:
 
     @triton.jit
-    def _unpack_bf16_4bit_quad_kernel(
-        sm_i32_ptr,       # int32[n_quads]: 4 sm bytes per load
-        exp4_i16_ptr,     # int16[n_quads]: 2 exp4 bytes (4 nibbles) per load
-        out_i64_ptr,      # int64[n_quads]: 4 BF16 outputs (8 bytes) per store
-        e_base,           # runtime int32: base exponent (compiles once for all blocks)
-        n_quads,          # int32: m // 4
-        BLOCK_QUADS: tl.constexpr,
+    def _unpack_bf16_4bit_tiled_kernel(
+        buf_i64_ptr,              # int64 view of ring_flat[: n_tiles * TILE_OUT_BYTES]
+        buf_i32_ptr,              # int32 view of ring_flat[: n_tiles * TILE_OUT_BYTES]
+        sc_i64_ptr,               # int64 view of tail scratch (used when src_is_scratch=True)
+        sc_i32_ptr,               # int32 view of tail scratch (used when src_is_scratch=True)
+        e_base,                   # runtime int32: base exponent (compiles once for all blocks)
+        lo_tile,                  # int32: first tile index in this wave
+        n_tiles,                  # int32: number of tiles in this wave
+        LANES: tl.constexpr,      # TILE_ELEMS // 8 (= 128)
+        src_is_scratch: tl.constexpr,
     ):
-        pid = tl.program_id(0)
-        offs = pid * BLOCK_QUADS + tl.arange(0, BLOCK_QUADS)
-        offs = tl.max_contiguous(tl.multiple_of(offs, BLOCK_QUADS), BLOCK_QUADS)
-        mask = offs < n_quads
-
-        sm4 = tl.load(sm_i32_ptr + offs, mask=mask, other=0).to(tl.uint32)
-        ep4 = tl.load(exp4_i16_ptr + offs, mask=mask, other=0).to(tl.uint32) & 0xFFFF
+        tid = tl.program_id(0)
+        if tid >= n_tiles:
+            return
+        tile_idx = (lo_tile + tid).to(tl.int64)
+        lane = tl.arange(0, LANES)
+        lane = tl.max_contiguous(tl.multiple_of(lane, LANES), LANES)
         eb = e_base.to(tl.uint32)
 
-        sm0 = sm4 & 0xFF
-        sm1 = (sm4 >> 8) & 0xFF
-        sm2 = (sm4 >> 16) & 0xFF
-        sm3 = (sm4 >> 24) & 0xFF
+        # Packed tile layout: [LANES * 8B sm | LANES * 4B exp4] = LANES * 12 bytes
+        # In int64 units: (3 * LANES) // 2; in int32 units: 3 * LANES
+        sm_stride_i64: tl.constexpr = (3 * LANES) // 2
+        ep_stride_i32: tl.constexpr = 3 * LANES
+        ep_off_i32: tl.constexpr = 2 * LANES
 
-        e0 = (ep4 & 0x0F) + eb
-        e1 = ((ep4 >> 4) & 0x0F) + eb
-        e2 = ((ep4 >> 8) & 0x0F) + eb
-        e3 = ((ep4 >> 12) & 0x0F) + eb
+        if src_is_scratch:
+            tid64 = tid.to(tl.int64)
+            sm8 = tl.load(sc_i64_ptr + tid64 * sm_stride_i64 + lane, eviction_policy="evict_first").to(tl.uint64)
+            ep8 = tl.load(
+                sc_i32_ptr + tid64 * ep_stride_i32 + ep_off_i32 + lane, eviction_policy="evict_first"
+            ).to(tl.uint32)
+        else:
+            sm8 = tl.load(buf_i64_ptr + tile_idx * sm_stride_i64 + lane, eviction_policy="evict_first").to(tl.uint64)
+            ep8 = tl.load(
+                buf_i32_ptr + tile_idx * ep_stride_i32 + ep_off_i32 + lane, eviction_policy="evict_first"
+            ).to(tl.uint32)
 
-        u0 = ((sm0 & 0x80) << 8) | (e0 << 7) | (sm0 & 0x7F)
-        u1 = ((sm1 & 0x80) << 8) | (e1 << 7) | (sm1 & 0x7F)
-        u2 = ((sm2 & 0x80) << 8) | (e2 << 7) | (sm2 & 0x7F)
-        u3 = ((sm3 & 0x80) << 8) | (e3 << 7) | (sm3 & 0x7F)
+        sm_lo = (sm8 & 0xFFFFFFFF).to(tl.uint32)
+        sm_hi = (sm8 >> 32).to(tl.uint32)
 
-        lo = u0 | (u1 << 16)
-        hi = u2 | (u3 << 16)
-        out64 = (lo.to(tl.uint64) | (hi.to(tl.uint64) << 32)).to(tl.int64)
-        tl.store(out_i64_ptr + offs, out64, mask=mask)
+        s0 = sm_lo & 0xFF
+        s1 = (sm_lo >> 8) & 0xFF
+        s2 = (sm_lo >> 16) & 0xFF
+        s3 = (sm_lo >> 24) & 0xFF
+        e0 = (ep8 & 0x0F) + eb
+        e1 = ((ep8 >> 4) & 0x0F) + eb
+        e2 = ((ep8 >> 8) & 0x0F) + eb
+        e3 = ((ep8 >> 12) & 0x0F) + eb
+        b0 = ((s0 & 0x80) << 8) | (e0 << 7) | (s0 & 0x7F)
+        b1 = ((s1 & 0x80) << 8) | (e1 << 7) | (s1 & 0x7F)
+        b2 = ((s2 & 0x80) << 8) | (e2 << 7) | (s2 & 0x7F)
+        b3 = ((s3 & 0x80) << 8) | (e3 << 7) | (s3 & 0x7F)
+        o0 = (
+            b0.to(tl.uint64)
+            | (b1.to(tl.uint64) << 16)
+            | (b2.to(tl.uint64) << 32)
+            | (b3.to(tl.uint64) << 48)
+        ).to(tl.int64)
+
+        s4 = sm_hi & 0xFF
+        s5 = (sm_hi >> 8) & 0xFF
+        s6 = (sm_hi >> 16) & 0xFF
+        s7 = (sm_hi >> 24) & 0xFF
+        e4 = ((ep8 >> 16) & 0x0F) + eb
+        e5 = ((ep8 >> 20) & 0x0F) + eb
+        e6 = ((ep8 >> 24) & 0x0F) + eb
+        e7 = ((ep8 >> 28) & 0x0F) + eb
+        b4 = ((s4 & 0x80) << 8) | (e4 << 7) | (s4 & 0x7F)
+        b5 = ((s5 & 0x80) << 8) | (e5 << 7) | (s5 & 0x7F)
+        b6 = ((s6 & 0x80) << 8) | (e6 << 7) | (s6 & 0x7F)
+        b7 = ((s7 & 0x80) << 8) | (e7 << 7) | (s7 & 0x7F)
+        o1 = (
+            b4.to(tl.uint64)
+            | (b5.to(tl.uint64) << 16)
+            | (b6.to(tl.uint64) << 32)
+            | (b7.to(tl.uint64) << 48)
+        ).to(tl.int64)
+
+        out_pair = tl.interleave(o0, o1)
+        lane2 = tl.arange(0, 2 * LANES)
+        lane2 = tl.max_contiguous(tl.multiple_of(lane2, 2 * LANES), 2 * LANES)
+        tl.store(buf_i64_ptr + tile_idx * (2 * LANES) + lane2, out_pair, eviction_policy="evict_first")
 
     @triton.jit
     def _patch_escapes_kernel(
@@ -186,7 +250,7 @@ def compress_bf16_flat(
     pin_device: Optional[torch.device] = None,
     e_base: Optional[int] = None,
 ) -> CompressedBlock:
-    """Compress a contiguous 1D uint8 view of BF16 weights into a single CompressedBlock on CPU."""
+    """Compress a contiguous 1D uint8 view of BF16 weights into a single tiled CompressedBlock on CPU."""
     if flat_u8.dtype != torch.uint8 or flat_u8.ndim != 1 or not flat_u8.is_contiguous():
         raise ValueError("flat_u8 must be a contiguous 1D uint8 tensor")
     raw_nbytes = int(flat_u8.numel())
@@ -198,16 +262,20 @@ def compress_bf16_flat(
     e_base = max(0, min(241, int(e_base)))
 
     n_total = raw_nbytes // 2
-    flat_i16 = flat_u8.view(torch.int16)
-    sub_step = max(2, _PACK_SLICE_ELEMS & ~1)
+    n_tiles = n_total // TILE_ELEMS
+    tiled_elems = n_tiles * TILE_ELEMS
+    rem_elems = n_total - tiled_elems
 
-    sm_parts = []
-    exp4_parts = []
+    flat_i16 = flat_u8.view(torch.int16)
+    sub_step = max(TILE_ELEMS, (_PACK_SLICE_ELEMS // TILE_ELEMS) * TILE_ELEMS)
+
+    tile_parts = []
     idx_parts = []
     val_parts = []
 
-    for s in range(0, n_total, sub_step):
-        s_end = min(n_total, s + sub_step)
+    for s in range(0, tiled_elems, sub_step):
+        s_end = min(tiled_elems, s + sub_step)
+        s_tiles = (s_end - s) // TILE_ELEMS
         sub_i16 = flat_i16[s:s_end]
         u16 = sub_i16.to(torch.int32) & 0xFFFF
         sm = (((u16 >> 8) & 0x80) | (u16 & 0x7F)).to(torch.uint8)
@@ -216,32 +284,54 @@ def compress_bf16_flat(
         in_win = (delta >= 0) & (delta < 15)
         code = torch.where(in_win, delta, 15).to(torch.uint8)
         exp4 = code[0::2] | (code[1::2] << 4)
-        sm_parts.append(sm.cpu())
-        exp4_parts.append(exp4.cpu())
+        tile_chunk = torch.cat(
+            (sm.view(s_tiles, TILE_ELEMS), exp4.view(s_tiles, TILE_ELEMS // 2)),
+            dim=1,
+        ).reshape(-1)
+        tile_parts.append(tile_chunk.cpu())
 
         esc_local = torch.nonzero(~in_win, as_tuple=False).flatten()
         if esc_local.numel() > 0:
             idx_parts.append((esc_local.to(torch.int32) + s).cpu())
             val_parts.append(sub_i16.index_select(0, esc_local).cpu())
+        del u16, sm, exp, delta, in_win, code, exp4, tile_chunk, esc_local
+
+    rem_sm_cpu = None
+    rem_exp4_cpu = None
+    if rem_elems > 0:
+        sub_i16 = flat_i16[tiled_elems:n_total]
+        u16 = sub_i16.to(torch.int32) & 0xFFFF
+        sm = (((u16 >> 8) & 0x80) | (u16 & 0x7F)).to(torch.uint8)
+        exp = (u16 >> 7) & 0xFF
+        delta = exp - e_base
+        in_win = (delta >= 0) & (delta < 15)
+        code = torch.where(in_win, delta, 15).to(torch.uint8)
+        exp4 = code[0::2] | (code[1::2] << 4)
+        rem_sm_cpu = sm.cpu()
+        rem_exp4_cpu = exp4.cpu()
+        esc_local = torch.nonzero(~in_win, as_tuple=False).flatten()
+        if esc_local.numel() > 0:
+            idx_parts.append((esc_local.to(torch.int32) + tiled_elems).cpu())
+            val_parts.append(sub_i16.index_select(0, esc_local).cpu())
         del u16, sm, exp, delta, in_win, code, exp4, esc_local
 
     n_esc = sum(int(p.numel()) for p in idx_parts)
-    off_exp4 = _align16(n_total)
-    off_idx = _align16(off_exp4 + (n_total // 2))
+    tiled_nbytes = n_tiles * TILE_IN_BYTES
+    off_rem_sm = tiled_nbytes
+    off_rem_exp4 = _align16(off_rem_sm + rem_elems)
+    off_idx = _align16(off_rem_exp4 + (rem_elems // 2))
     off_val = _align16(off_idx + 4 * n_esc)
     packed_nbytes = _align16(off_val + 2 * n_esc)
 
     packed = _alloc_cpu_u8(packed_nbytes, pin_memory=pin_memory, pin_device=pin_device)
     pos = 0
-    for p in sm_parts:
+    for p in tile_parts:
         n = int(p.numel())
         packed[pos : pos + n].copy_(p)
         pos += n
-    pos = off_exp4
-    for p in exp4_parts:
-        n = int(p.numel())
-        packed[pos : pos + n].copy_(p)
-        pos += n
+    if rem_elems > 0:
+        packed[off_rem_sm : off_rem_sm + rem_elems].copy_(rem_sm_cpu)
+        packed[off_rem_exp4 : off_rem_exp4 + (rem_elems // 2)].copy_(rem_exp4_cpu)
     if n_esc > 0:
         dst_idx = packed[off_idx : off_idx + 4 * n_esc].view(torch.int32)
         dst_val = packed[off_val : off_val + 2 * n_esc].view(torch.int16)
@@ -257,7 +347,9 @@ def compress_bf16_flat(
         raw_nbytes=raw_nbytes,
         n_elems=n_total,
         e_base=e_base,
-        off_exp4=off_exp4,
+        n_tiles=n_tiles,
+        rem_elems=rem_elems,
+        off_rem_exp4=off_rem_exp4,
         off_idx=off_idx,
         off_val=off_val,
         n_esc=n_esc,
@@ -273,6 +365,8 @@ def _unpack_range_torch(
 ) -> None:
     """Bit-exact PyTorch fallback unpacker for a disjoint [sm, exp4] -> dst slice."""
     m = int(sm_u8.numel())
+    if m == 0:
+        return
     sm = sm_u8.to(torch.int32)
     exp4 = exp4_u8.to(torch.int32)
     e0 = (exp4 & 0x0F) + e_base
@@ -285,38 +379,25 @@ def _unpack_range_torch(
 
 
 @torch.no_grad()
-def _unpack_range_disjoint(
-    sm_u8: torch.Tensor,
-    exp4_u8: torch.Tensor,
-    dst_u8: torch.Tensor,
+def _unpack_tiles_torch(
+    src_tiles_u8: torch.Tensor,
+    dst_tiles_u8: torch.Tensor,
+    n_tiles: int,
     e_base: int,
-    use_triton: bool,
 ) -> None:
-    """Unpack `m` (even) elements from disjoint `sm_u8` + `exp4_u8` into `dst_u8`."""
-    m = int(sm_u8.numel())
-    if m == 0:
+    """Bit-exact PyTorch fallback unpacker for `n_tiles` disjoint packed tiles -> BF16 bytes."""
+    if n_tiles <= 0:
         return
-    if use_triton and m >= 4:
-        n_quads = m // 4
-        m_q = n_quads * 4
-        sm_i32 = sm_u8[:m_q].view(torch.int32)
-        exp4_i16 = exp4_u8[: m_q // 2].view(torch.int16)
-        out_i64 = dst_u8[: 2 * m_q].view(torch.int64)
-        block_quads = 1024
-        grid = (triton.cdiv(n_quads, block_quads),)
-        _unpack_bf16_4bit_quad_kernel[grid](
-            sm_i32,
-            exp4_i16,
-            out_i64,
-            e_base,
-            n_quads,
-            BLOCK_QUADS=block_quads,
-            num_warps=8,
-        )
-        if m_q < m:
-            _unpack_range_torch(sm_u8[m_q:m], exp4_u8[m_q // 2 : m // 2], dst_u8[2 * m_q : 2 * m], e_base)
-        return
-    _unpack_range_torch(sm_u8, exp4_u8, dst_u8, e_base)
+    rows = src_tiles_u8.view(n_tiles, TILE_IN_BYTES)
+    sm = rows[:, :TILE_ELEMS].to(torch.int32)
+    exp4 = rows[:, TILE_ELEMS:].to(torch.int32)
+    e0 = (exp4 & 0x0F) + e_base
+    e1 = ((exp4 >> 4) & 0x0F) + e_base
+    exp = torch.empty((n_tiles, TILE_ELEMS), dtype=torch.int32, device=src_tiles_u8.device)
+    exp[:, 0::2] = e0
+    exp[:, 1::2] = e1
+    u16 = ((sm & 0x80) << 8) | (exp << 7) | (sm & 0x7F)
+    dst_tiles_u8.view(torch.int16).view(n_tiles, TILE_ELEMS).copy_(u16.to(torch.int16))
 
 
 @torch.no_grad()
@@ -327,57 +408,111 @@ def unpack_block_inplace(
 ) -> None:
     """Unpack a CompressedBlock that was DMA'd into `ring_flat_u8[:block.compressed_nbytes]` in-place.
 
-    Uses `scratch_u8` (length >= `block.scratch_nbytes`) to hold `exp4 + esc` (~208 MiB) plus the
-    final small tail of `sm` (<= ~13 MiB), then unpacks right-to-left in strictly disjoint waves
-    (`2 * lo >= hi`) so reads and writes never overlap inside `ring_flat_u8`.
+    Uses `scratch_u8` (length >= `block.scratch_nbytes`, ~18 MiB for Krea 2) to hold only the tiny
+    trailing metadata (`rem + esc`, ~1.5 MiB) plus the final tile prefix (`<= 16 MiB`). All main
+    tiles unpack right-to-left in strictly disjoint waves (`4 * lo >= 3 * hi`), avoiding the old
+    208 MiB `exp4` D2D copy.
     """
-    n = block.n_elems
     meta_len = block.meta_nbytes
     off_tail = _align16(meta_len)
-    tail_lim = _tail_limit_elems(n)
-    if scratch_u8.numel() < off_tail + tail_lim:
-        raise ValueError(f"scratch_u8 too small: need {off_tail + tail_lim}, got {scratch_u8.numel()}")
+    tail_tiles = _tail_limit_tiles(block.n_tiles)
+    tail_bytes = tail_tiles * TILE_IN_BYTES
+    if scratch_u8.numel() < off_tail + tail_bytes:
+        raise ValueError(f"scratch_u8 too small: need {off_tail + tail_bytes}, got {scratch_u8.numel()}")
 
-    # 1. Rescue exp4 + esc_idx + esc_val from ring_flat[off_exp4 : compressed_nbytes] into scratch.
+    # 1. Rescue trailing metadata (rem + esc_idx + esc_val) from ring_flat[tiled_nbytes:] into scratch.
+    tiled_nbytes = block.tiled_nbytes
     meta_dst = scratch_u8[:meta_len]
-    meta_dst.copy_(ring_flat_u8[block.off_exp4 : block.compressed_nbytes])
-    exp4_all = meta_dst[: n // 2]
+    if meta_len > 0:
+        meta_dst.copy_(ring_flat_u8[tiled_nbytes : block.compressed_nbytes])
 
     use_triton = _HAS_TRITON and _is_real_cuda_tensor(ring_flat_u8) and _is_real_cuda_tensor(scratch_u8)
 
-    # 2. Right-to-left disjoint waves: wave [lo, hi) reads sm[lo:hi] and writes out[2*lo:2*hi].
-    #    Because lo >= ceil(hi / 2), 2 * lo >= hi -> strictly zero overlap in ring_flat_u8.
-    hi = n
-    while hi > tail_lim:
-        lo = (((hi + 1) // 2) + 31) & ~31
-        if lo >= hi:
-            break
-        _unpack_range_disjoint(
-            ring_flat_u8[lo:hi],
-            exp4_all[lo // 2 : hi // 2],
-            ring_flat_u8[2 * lo : 2 * hi],
-            block.e_base,
-            use_triton=use_triton,
-        )
-        hi = lo
+    # 2. Unpack full 1024-element tiles right-to-left in strictly disjoint 3/4-waves.
+    if block.n_tiles > 0:
+        if use_triton:
+            tiled_out_u8 = ring_flat_u8[: block.n_tiles * TILE_OUT_BYTES]
+            buf_i64 = tiled_out_u8.view(torch.int64)
+            buf_i32 = tiled_out_u8.view(torch.int32)
+            tail_sc_u8 = scratch_u8[off_tail : off_tail + tail_bytes]
+            sc_i64 = tail_sc_u8.view(torch.int64)
+            sc_i32 = tail_sc_u8.view(torch.int32)
 
-    # 3. Copy the remaining tiny sm[0:hi] tail into scratch and unpack [0:hi) cleanly.
-    if hi > 0:
-        sm_tail = scratch_u8[off_tail : off_tail + hi]
-        sm_tail.copy_(ring_flat_u8[:hi])
-        _unpack_range_disjoint(
-            sm_tail,
-            exp4_all[: hi // 2],
-            ring_flat_u8[: 2 * hi],
-            block.e_base,
-            use_triton=use_triton,
-        )
+            hi = block.n_tiles
+            while hi > tail_tiles:
+                lo = max(tail_tiles, (3 * hi + 3) // 4)
+                if lo >= hi:
+                    break
+                nt = hi - lo
+                _unpack_bf16_4bit_tiled_kernel[(nt,)](
+                    buf_i64,
+                    buf_i32,
+                    sc_i64,
+                    sc_i32,
+                    block.e_base,
+                    lo,
+                    nt,
+                    LANES=TILE_LANES,
+                    src_is_scratch=False,
+                    num_warps=4,
+                )
+                hi = lo
+
+            if hi > 0:
+                hi_bytes = hi * TILE_IN_BYTES
+                tail_sc_u8[:hi_bytes].copy_(ring_flat_u8[:hi_bytes])
+                _unpack_bf16_4bit_tiled_kernel[(hi,)](
+                    buf_i64,
+                    buf_i32,
+                    sc_i64,
+                    sc_i32,
+                    block.e_base,
+                    0,
+                    hi,
+                    LANES=TILE_LANES,
+                    src_is_scratch=True,
+                    num_warps=4,
+                )
+        else:
+            hi = block.n_tiles
+            while hi > tail_tiles:
+                lo = max(tail_tiles, (3 * hi + 3) // 4)
+                if lo >= hi:
+                    break
+                nt = hi - lo
+                _unpack_tiles_torch(
+                    ring_flat_u8[lo * TILE_IN_BYTES : hi * TILE_IN_BYTES],
+                    ring_flat_u8[lo * TILE_OUT_BYTES : hi * TILE_OUT_BYTES],
+                    nt,
+                    block.e_base,
+                )
+                hi = lo
+
+            if hi > 0:
+                hi_bytes = hi * TILE_IN_BYTES
+                tail_sc_u8 = scratch_u8[off_tail : off_tail + hi_bytes]
+                tail_sc_u8.copy_(ring_flat_u8[:hi_bytes])
+                _unpack_tiles_torch(
+                    tail_sc_u8,
+                    ring_flat_u8[: hi * TILE_OUT_BYTES],
+                    hi,
+                    block.e_base,
+                )
+
+    # 3. Unpack trailing <1024-element remainder (if any) from rescued metadata.
+    if block.rem_elems > 0:
+        r = block.rem_elems
+        rel_rem_exp4 = block.off_rem_exp4 - tiled_nbytes
+        rem_sm = meta_dst[:r]
+        rem_exp4 = meta_dst[rel_rem_exp4 : rel_rem_exp4 + (r // 2)]
+        dst_off = block.n_tiles * TILE_OUT_BYTES
+        _unpack_range_torch(rem_sm, rem_exp4, ring_flat_u8[dst_off : dst_off + 2 * r], block.e_base)
 
     # 4. Patch all escaped weights in a single launch.
     if block.n_esc > 0:
         e = block.n_esc
-        rel_idx = block.off_idx - block.off_exp4
-        rel_val = block.off_val - block.off_exp4
+        rel_idx = block.off_idx - tiled_nbytes
+        rel_val = block.off_val - tiled_nbytes
         esc_idx = meta_dst[rel_idx : rel_idx + 4 * e].view(torch.int32)
         esc_val = meta_dst[rel_val : rel_val + 2 * e].view(torch.int16)
         out_i16 = ring_flat_u8[: block.raw_nbytes].view(torch.int16)
@@ -399,10 +534,23 @@ def unpack_block_inplace(
 def decompress_block_to_cpu(block: CompressedBlock) -> torch.Tensor:
     """Decompress a CompressedBlock back into a flat uncompressed uint8 tensor on CPU."""
     out = torch.empty(block.raw_nbytes, dtype=torch.uint8, device="cpu")
-    n = block.n_elems
-    sm = block.packed[:n]
-    exp4 = block.packed[block.off_exp4 : block.off_exp4 + n // 2]
-    _unpack_range_torch(sm, exp4, out, block.e_base)
+    if block.n_tiles > 0:
+        step_tiles = max(1, _PACK_SLICE_ELEMS // TILE_ELEMS)
+        for t0 in range(0, block.n_tiles, step_tiles):
+            t1 = min(block.n_tiles, t0 + step_tiles)
+            _unpack_tiles_torch(
+                block.packed[t0 * TILE_IN_BYTES : t1 * TILE_IN_BYTES],
+                out[t0 * TILE_OUT_BYTES : t1 * TILE_OUT_BYTES],
+                t1 - t0,
+                block.e_base,
+            )
+    if block.rem_elems > 0:
+        r = block.rem_elems
+        off_rem_sm = block.tiled_nbytes
+        rem_sm = block.packed[off_rem_sm : off_rem_sm + r]
+        rem_exp4 = block.packed[block.off_rem_exp4 : block.off_rem_exp4 + (r // 2)]
+        dst_off = block.n_tiles * TILE_OUT_BYTES
+        _unpack_range_torch(rem_sm, rem_exp4, out[dst_off : dst_off + 2 * r], block.e_base)
     if block.n_esc > 0:
         e = block.n_esc
         esc_idx = block.packed[block.off_idx : block.off_idx + 4 * e].view(torch.int32).to(torch.int64)

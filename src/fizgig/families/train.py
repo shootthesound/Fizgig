@@ -12,6 +12,7 @@ Why training adapters exist: on Qwen Image 2.1 a plain LoRA collapsed at lr 5e-4
 Adaptive LR a no-adapter run fell to 37 likeness at step 2000 while Fizgig's adapter held 74-77 (26 Sep 2026).
 """
 import argparse
+import contextlib
 import dataclasses
 import datetime
 import gc
@@ -829,7 +830,8 @@ def _render_previews(driver, dit, net, vae, encoded, out_dir, epoch, *, output_n
         # previews run the blocks uncompiled (Compile Blocks): eval mode, the preview size and the speed LoRA are each a
         # new graph, and building them took ~5 minutes of Triton/MSVC work on the first preview after every start or
         # resume - a handful of eager steps costs seconds. Training keeps its compiled graphs
-        _eager = torch.compiler.set_stance("force_eager")
+        _eager = (torch.compiler.set_stance("force_eager")
+                  if hasattr(torch.compiler, "set_stance") else contextlib.nullcontext())
         _eager.__enter__()
         done.add("eager")
         if getattr(driver, "preview_int8_attention", False):   # the checkpoint asks for INT8 attention, so the

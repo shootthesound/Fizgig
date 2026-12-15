@@ -831,6 +831,9 @@ class _CompressedDirectCopier:
             self._scratch = torch.empty(need, dtype=torch.uint8, device=self.device)
 
     def submit(self, key, dst_flat: torch.Tensor, src_block, gate_event=None, ctx: str = "fwd"):
+        # Bump autograd version counter on current stream BEFORE queuing the copy-stream DMA so
+        # Windows WDDM never treats a post-DMA compute-stream op on dst_flat as a write hazard.
+        dst_flat[:0].zero_()
         ev_a = ev_b = None
         with torch.cuda.stream(self.copy_stream):
             if gate_event is not None:
@@ -845,8 +848,6 @@ class _CompressedDirectCopier:
                 self._xfer[key] = (ev_a, ev_b)
         self._events[key] = self.copy_stream.record_event()
         self._pending_unpack[key] = (dst_flat, src_block)
-        # Bump autograd version counter on current stream without launching a kernel.
-        dst_flat[:0].zero_()
 
     def wait(self, key):
         return self._events.get(key)
@@ -1247,6 +1248,9 @@ class LoRAStreamOffloader:
         self.cpu_master.clear()
         self.cpu_flat.clear()
         self.cpu_compressed.clear()
+        if getattr(self, "_pinned_arena", None) is not None:
+            self._pinned_arena.release()
+            self._pinned_arena = None
         self._compressed = False
         self._layout = None
 
@@ -1271,6 +1275,7 @@ class LoRAStreamOffloader:
             print(f"LoRAStreamOffloader[{self.block_type}]: BF16 compression skipped (non-BF16 base weights)")
             return False
         from fizgig.krea2.bf16_codec import (
+            PinnedSlabArena,
             _is_real_cuda_tensor,
             compress_bf16_flat,
             triton_unpack_available,
@@ -1288,11 +1293,8 @@ class LoRAStreamOffloader:
         for m, view in zip(mods, self._flat_views(scratch, weights)):
             view.copy_(m.weight.data)
 
-        comp = compress_bf16_flat(
-            scratch,
-            pin_memory=self.use_pinned_memory,
-            pin_device=self.device,
-        )
+        # Compress block 0 unpinned first so fallback leaves zero pinned memory in CachingHostAllocator.
+        comp = compress_bf16_flat(scratch, pin_memory=False)
         if comp.compressed_nbytes >= int(comp.raw_nbytes * 0.92):
             print(
                 f"LoRAStreamOffloader[{self.block_type}]: BF16 compression skipped "
@@ -1317,7 +1319,12 @@ class LoRAStreamOffloader:
             return False
 
         self._compressed = True
+        self._pinned_arena = None
         if self.use_pinned_memory:
+            self._pinned_arena = PinnedSlabArena(comp.compressed_nbytes, len(self.stream_idx))
+            dst_pinned = self._pinned_arena.alloc(comp.compressed_nbytes)
+            dst_pinned.copy_(comp.packed)
+            comp.packed = dst_pinned
             self.copier = _CompressedDirectCopier(self.device, debug=self.debug)
         else:
             self.copier = _CompressedStagedCopier(self.device, num_staging=2, debug=self.debug)
@@ -1365,10 +1372,12 @@ class LoRAStreamOffloader:
                     scratch.zero_()
                     for m, view in zip(mods, self._flat_views(scratch, weights)):
                         view.copy_(m.weight.data)
+                    arena = getattr(self, "_pinned_arena", None)
                     self.cpu_compressed[i] = compress_bf16_flat(
                         scratch,
                         pin_memory=self.use_pinned_memory,
                         pin_device=self.device,
+                        allocator=(arena.alloc if arena is not None else None),
                     )
                     placeholders = []
                     for m, w in zip(mods, weights):
@@ -1379,9 +1388,10 @@ class LoRAStreamOffloader:
                     del weights, mods
                     continue
 
-                flat = torch.empty(self._layout[1], dtype=torch.uint8, device=cpu_device)
                 if self.use_pinned_memory:
-                    flat = flat.pin_memory(device=self.device)
+                    flat = torch.empty(self._layout[1], dtype=torch.uint8, device=cpu_device, pin_memory=True)
+                else:
+                    flat = torch.empty(self._layout[1], dtype=torch.uint8, device=cpu_device)
                 master = []
                 for m, view in zip(mods, self._flat_views(flat, weights)):
                     view.copy_(m.weight.data)  # one-time D2H into the flat master
@@ -1418,10 +1428,16 @@ class LoRAStreamOffloader:
             comp_gb = sum(c.compressed_nbytes for c in self.cpu_compressed.values()) / 1e9
             pct = 100.0 * (1.0 - comp_gb / max(1e-9, raw_gb))
             scratch_mb = max_scratch / (1024**2)
+            arena = getattr(self, "_pinned_arena", None)
+            slab_str = (
+                f", pinned_slabs={arena.total_allocated_bytes / (1024 ** 3):.1f} GiB"
+                if arena is not None and arena.total_allocated_bytes > 0
+                else ""
+            )
             print(
                 f"LoRAStreamOffloader[{self.block_type}]: lossless BF16 compression ON — "
                 f"{len(self.cpu_compressed)} blocks: {raw_gb:.2f} GB -> {comp_gb:.2f} GB "
-                f"(-{pct:.1f}% PCIe H2D & RAM, pinned={self.use_pinned_memory}, "
+                f"(-{pct:.1f}% PCIe H2D & RAM, pinned={self.use_pinned_memory}{slab_str}, "
                 f"scratch={scratch_mb:.0f} MiB, 1-DMA in-place unpack, bit-exact verified)"
             )
 

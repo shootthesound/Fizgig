@@ -55,6 +55,44 @@ _PACK_SLICE_ELEMS = 16_777_216    # 16384 tiles = 32 MiB BF16 per sub-slice (kee
 _TAIL_BUDGET_BYTES = 16 * 1024 * 1024  # <= 16 MiB scratch for the final prefix tiles
 
 
+if _HAS_TRITON:
+    @triton.jit
+    def _sm_copy_i64_kernel(src_ptr, dst_ptr, n_i64, BLOCK: tl.constexpr):
+        pid = tl.program_id(0)
+        offs = pid * BLOCK + tl.arange(0, BLOCK)
+        mask = offs < n_i64
+        vals = tl.load(src_ptr + offs, mask=mask)
+        tl.store(dst_ptr + offs, vals, mask=mask)
+
+
+def sm_copy_u8(dst_u8: torch.Tensor, src_u8: torch.Tensor) -> None:
+    """Copy a contiguous 1D uint8 CUDA tensor using compute SMs instead of ``cudaMemcpyAsync(DtoD)``.
+
+    On NVIDIA GeForce GPUs (e.g. RTX 4080), contiguous ``Tensor.copy_()`` dispatches to the shared
+    hardware Copy Engine and stalls behind in-flight PCIe H2D/D2H transfers. Launching a tiny
+    64-bit vectorized Triton kernel keeps compute-stream staging 100% off the Copy Engine.
+    """
+    n = int(src_u8.numel())
+    if n <= 0:
+        return
+    if _HAS_TRITON and _is_real_cuda_tensor(dst_u8) and _is_real_cuda_tensor(src_u8):
+        n8 = n // 8
+        if n8 > 0 and (dst_u8.data_ptr() % 8 == 0) and (src_u8.data_ptr() % 8 == 0):
+            block = 1024
+            _sm_copy_i64_kernel[(triton.cdiv(n8, block),)](
+                src_u8[: n8 * 8].view(torch.int64),
+                dst_u8[: n8 * 8].view(torch.int64),
+                n8,
+                BLOCK=block,
+                num_warps=8,
+            )
+            rem = n - n8 * 8
+            if rem > 0:
+                dst_u8[n8 * 8 : n].copy_(src_u8[n8 * 8 : n])
+            return
+    dst_u8.copy_(src_u8)
+
+
 def triton_unpack_available() -> bool:
     return _HAS_TRITON
 
@@ -233,13 +271,92 @@ def find_optimal_ebase(flat_u8: torch.Tensor, slice_elems: int = _PACK_SLICE_ELE
 
 
 def _alloc_cpu_u8(nbytes: int, pin_memory: bool, pin_device: Optional[torch.device]) -> torch.Tensor:
-    buf = torch.empty(nbytes, dtype=torch.uint8, device="cpu")
     if pin_memory:
         try:
-            buf = buf.pin_memory(device=pin_device) if pin_device is not None else buf.pin_memory()
-        except TypeError:
-            buf = buf.pin_memory()
-    return buf
+            return torch.empty(nbytes, dtype=torch.uint8, device="cpu", pin_memory=True)
+        except Exception:
+            return torch.empty(nbytes, dtype=torch.uint8, device="cpu").pin_memory()
+    return torch.empty(nbytes, dtype=torch.uint8, device="cpu")
+
+
+class PinnedSlabArena:
+    """Packs multiple variable-size pinned uint8 allocations into power-of-2 slabs so PyTorch's
+    CachingHostAllocator does not round every individual block up to the next power of 2
+    (e.g. 28 x 652 MB -> 28 x 1 GiB = 28 GiB wastes ~10 GiB vs ~18 GiB packed)."""
+
+    def __init__(
+        self,
+        est_block_bytes: int,
+        total_blocks: int,
+        *,
+        align: int = 256,
+        max_slab_bytes: Optional[int] = None,
+    ):
+        self.est_block_bytes = max(1, int(est_block_bytes))
+        self.remaining_blocks = max(1, int(total_blocks))
+        self.align = int(align)
+        if max_slab_bytes is None:
+            # 8 GiB slabs pack 13 x 622 MiB at 98.7% utilization on high-RAM hosts; fall back to 4 GiB if tight.
+            max_slab_bytes = 1 << 33  # 8 GiB
+            try:
+                import psutil
+                if psutil.virtual_memory().available < 32 * (1024 ** 3):
+                    max_slab_bytes = 1 << 32  # 4 GiB
+            except Exception:
+                max_slab_bytes = 1 << 32
+        self.max_slab_bytes = int(max_slab_bytes)
+        self._slabs: list[torch.Tensor] = []
+        self._cur: Optional[torch.Tensor] = None
+        self._pos: int = 0
+
+    def _align_up(self, n: int) -> int:
+        return (n + self.align - 1) & ~(self.align - 1)
+
+    def _new_slab(self, min_bytes: int):
+        # Estimate total bytes still needed (with 1% safety slack for escape count variance).
+        est_need = max(min_bytes, int(self.remaining_blocks * self.est_block_bytes * 1.01))
+        min_pow2 = 1 << max(20, (min_bytes - 1).bit_length())
+        cap = max(min_pow2, self.max_slab_bytes)
+        # Largest power-of-2 <= min(cap, est_need) when est_need >= min_pow2, else min_pow2.
+        slab_bytes = min_pow2
+        while (slab_bytes << 1) <= cap and (slab_bytes << 1) <= est_need:
+            slab_bytes <<= 1
+        # If one extra doubling fits ALL remaining blocks cleanly without wasting >= half the slab,
+        # avoid opening a tiny tail slab unless splitting saves memory.
+        if slab_bytes < est_need and (slab_bytes << 1) <= cap:
+            rem_after = est_need - slab_bytes
+            tail_pow2 = 1 << max(20, (rem_after - 1).bit_length())
+            if (slab_bytes << 1) <= slab_bytes + tail_pow2:
+                slab_bytes <<= 1
+        while True:
+            try:
+                slab = torch.empty(slab_bytes, dtype=torch.uint8, device="cpu", pin_memory=True)
+                break
+            except RuntimeError:
+                if slab_bytes <= min_pow2:
+                    raise
+                slab_bytes >>= 1
+        self._slabs.append(slab)
+        self._cur = slab
+        self._pos = 0
+
+    def alloc(self, nbytes: int) -> torch.Tensor:
+        need = self._align_up(int(nbytes))
+        if self._cur is None or self._pos + need > self._cur.numel():
+            self._new_slab(need)
+        view = self._cur[self._pos : self._pos + int(nbytes)]
+        self._pos += need
+        self.remaining_blocks = max(0, self.remaining_blocks - 1)
+        return view
+
+    @property
+    def total_allocated_bytes(self) -> int:
+        return sum(int(s.numel()) for s in self._slabs)
+
+    def release(self):
+        self._slabs.clear()
+        self._cur = None
+        self._pos = 0
 
 
 @torch.no_grad()
@@ -249,6 +366,7 @@ def compress_bf16_flat(
     pin_memory: bool = False,
     pin_device: Optional[torch.device] = None,
     e_base: Optional[int] = None,
+    allocator=None,
 ) -> CompressedBlock:
     """Compress a contiguous 1D uint8 view of BF16 weights into a single tiled CompressedBlock on CPU."""
     if flat_u8.dtype != torch.uint8 or flat_u8.ndim != 1 or not flat_u8.is_contiguous():
@@ -323,7 +441,11 @@ def compress_bf16_flat(
     off_val = _align16(off_idx + 4 * n_esc)
     packed_nbytes = _align16(off_val + 2 * n_esc)
 
-    packed = _alloc_cpu_u8(packed_nbytes, pin_memory=pin_memory, pin_device=pin_device)
+    packed = (
+        allocator(packed_nbytes)
+        if allocator is not None
+        else _alloc_cpu_u8(packed_nbytes, pin_memory=pin_memory, pin_device=pin_device)
+    )
     pos = 0
     for p in tile_parts:
         n = int(p.numel())
@@ -421,10 +543,11 @@ def unpack_block_inplace(
         raise ValueError(f"scratch_u8 too small: need {off_tail + tail_bytes}, got {scratch_u8.numel()}")
 
     # 1. Rescue trailing metadata (rem + esc_idx + esc_val) from ring_flat[tiled_nbytes:] into scratch.
+    # Use sm_copy_u8 so compute-stream staging never contends with Copy-Engine H2D DMAs.
     tiled_nbytes = block.tiled_nbytes
     meta_dst = scratch_u8[:meta_len]
     if meta_len > 0:
-        meta_dst.copy_(ring_flat_u8[tiled_nbytes : block.compressed_nbytes])
+        sm_copy_u8(meta_dst, ring_flat_u8[tiled_nbytes : block.compressed_nbytes])
 
     use_triton = _HAS_TRITON and _is_real_cuda_tensor(ring_flat_u8) and _is_real_cuda_tensor(scratch_u8)
 
@@ -460,7 +583,7 @@ def unpack_block_inplace(
 
             if hi > 0:
                 hi_bytes = hi * TILE_IN_BYTES
-                tail_sc_u8[:hi_bytes].copy_(ring_flat_u8[:hi_bytes])
+                sm_copy_u8(tail_sc_u8[:hi_bytes], ring_flat_u8[:hi_bytes])
                 _unpack_bf16_4bit_tiled_kernel[(hi,)](
                     buf_i64,
                     buf_i32,

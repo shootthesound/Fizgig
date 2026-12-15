@@ -111,7 +111,7 @@ DEFAULTS = {
     "FAMILY_FT_FUSED": True, "FAMILY_FT_REG_DIR": "", "FAMILY_FT_REG_MULT": "0.2",
     "FAMILY_REG_ON": False, "FAMILY_REG_DIR": "", "FAMILY_REG_CAPTION": "", "FAMILY_REG_MULT": "1.0", "FAMILY_REG_USE": REG_MATCH,
     "DATASET_MEGAPIXELS": "0.25", "DATASET_CAPTION_EXT": ".txt", "ENABLE_BUCKET": True, "BUCKET_NO_UPSCALE": True,
-    "ENABLE_CACHE": True, "NATIVE_GQA": False, "SWAP_RING_SIZE": "2 (default)", "MASKED_TRAINING": False, "MASK_FLOOR": "0.1 (recommended)", "MASK_PRIOR": "Off", "BACKGROUND_KEPT": "Auto", "FACE_BOOST": False, "FACE_BOOST_AREA": "Face and hair",
+    "ENABLE_CACHE": True, "NATIVE_GQA": False, "SWAP_RING_SIZE": "2 (default)", "SWIGLU_ACT_OFFLOAD": False, "UNCKPT_TAIL_BLOCKS": "Off (0)", "MASKED_TRAINING": False, "MASK_FLOOR": "0.1 (recommended)", "MASK_PRIOR": "Off", "BACKGROUND_KEPT": "Auto", "FACE_BOOST": False, "FACE_BOOST_AREA": "Face and hair",
     "METADATA_TITLE": "", "METADATA_AUTHOR": "", "METADATA_DESCRIPTION": "", "METADATA_LICENSE": "",
     "METADATA_TAGS": "", "METADATA_TRIGGER_PHRASE": "", "METADATA_THUMBNAIL": "",
     "SAMPLE_ENABLED": True, "SAMPLE_PROMPT": "A high quality photo", "SAMPLE_SEED": "1234",
@@ -129,6 +129,14 @@ GQA_HINT = ("The attention runs each picture's own token count, with no padding,
 SWAP_RING_HINT = ("Blocks held ready on the card when Faster block swap (send-only) streams from RAM. Default 2 "
                   "prefetches 1 block ahead; 3 prefetches 2 ahead (~4% faster on a 5090 / ~5% on a 4080, holding 1 "
                   "more block on the card — ~0.8 GB in bf16); 4 holds 2 more (~6% faster on a 5090).")
+ACT_OFFLOAD_HINT = ("For BF16 LoRA training with Faster block swap (send-only): offloads each block's pruned SwiGLU "
+                    "activations over full-duplex PCIe to pinned RAM instead of recomputing them in backward "
+                    "(100% lossless). Uses a fixed ~0.7 GB GPU ring (no fragmentation across bucket sizes) and "
+                    "~7-9 GB host RAM at 1 MP. Independent of tail GPU blocks below.")
+TAIL_GPU_HINT = ("Keep the last N transformer blocks fully uncheckpointed in free VRAM (zero recompute, zero PCIe "
+                 "or RAM overhead; ~0.7 GB VRAM per block at 1 MP). Off (0) keeps VRAM minimal; Auto sizes from "
+                 "live free VRAM with Windows headroom; or pick a fixed count to combine with or test separately "
+                 "from SwiGLU offload.")
 BATCH_OFF = "Off while Batch size is above 1: it reads one picture a step."
 
 TRAINING_ORDER = ("model", "output", "params", "edit", "slider", "finetune", "memory", "optimizer", "other")
@@ -744,6 +752,11 @@ def form(desc):
         _row("COMPILE_BLOCKS", "Compile Blocks", "choice", desc.compile_hint, ["Auto", "On", "Off"])
         if desc.compiles else None,
         _row("NATIVE_GQA", "Attention without padding", "check", GQA_HINT) if desc.native_gqa else None,
+        _row("SWIGLU_ACT_OFFLOAD", "Async SwiGLU activation offload", "check", ACT_OFFLOAD_HINT)
+        if desc.swiglu_act_offload else None,
+        _row("UNCKPT_TAIL_BLOCKS", "Uncheckpointed tail blocks (VRAM)", "choice", TAIL_GPU_HINT,
+             ["Off (0)", "Auto", "1", "2", "3", "4", "6", "8"], default="Off (0)")
+        if desc.swiglu_act_offload else None,
         _row("RESUME_TRAINING", "Resume Training", "folder", "Empty for a normal run. The easy way to carry "
              "a run on is Continue on Runs & outputs: from its newest save, with its own settings (a run that trained "
              "all its epochs asks how far to go). Here, a state folder (myLora-000012-state) continues that run with "
@@ -1747,6 +1760,9 @@ def state(desc, values, image_folder="", captioner="", speed_file=False, checkpo
                 notes.setdefault(k, BATCH_OFF)
     if desc.swap_ring_size and not send_only:      # the ring only exists with Faster block swap on in Preferences
         hidden.add("SWAP_RING_SIZE")
+    if desc.swiglu_act_offload and not send_only:  # Krea 2 activation management requires send-only LoRAStreamOffloader
+        hidden.add("SWIGLU_ACT_OFFLOAD")
+        hidden.add("UNCKPT_TAIL_BLOCKS")
     return {"hidden": sorted(hidden), "disabled": sorted(disabled), "notes": notes, "kind": kind,
             "media": sorted(media), "turbo_file": bool(speed_file), "force": force, "actions": actions,
             "shown": shown, "checkpoint_file": bool(checkpoint_file), "labels": labels, "checkpoint_turbo": ck_turbo,
@@ -1919,6 +1935,8 @@ def inputs(desc, values, *, models, python, repo_dir, image_folder, cache_root, 
         blocks_swap=s("BLOCKS_SWAP"), enable_cache=b("ENABLE_CACHE"), resuming=bool(s("RESUME_TRAINING")),
         block_swap_ring_size=s("SWAP_RING_SIZE") if desc.swap_ring_size else "2 (default)",
         native_gqa=b("NATIVE_GQA"),
+        swiglu_act_offload=b("SWIGLU_ACT_OFFLOAD") if desc.swiglu_act_offload else False,
+        unckpt_tail_blocks=s("UNCKPT_TAIL_BLOCKS") if desc.swiglu_act_offload else "Off (0)",
         send_only_swap=bool(send_only_swap),
         loss_watch={"detect": b("KREA2_LOSS_WATCH") and desc.loss_watch,
                     "per_image_lr": b("KREA2_PER_IMAGE_LR") and desc.loss_watch,

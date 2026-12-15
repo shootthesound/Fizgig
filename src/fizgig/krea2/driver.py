@@ -55,22 +55,93 @@ class Krea2Driver(FamilyDriver):
     def compile_targets(self, dit):
         return dit.blocks
 
+    @staticmethod
+    def _compile_txtfusion_layerwise(dit):
+        """Compile TextFusionTransformer's unmasked layerwise blocks (input shape (B*L_txt, L, D),
+        no attention mask / no uniform_seqlen) with dim-0 dynamic so caption length never triggers recompiles."""
+        tf = getattr(dit, "txtfusion", None)
+        blocks = getattr(tf, "layerwise_blocks", None)
+        if not blocks:
+            return
+        import torch
+        def _batch_dyn(_m, args):
+            x = args[0] if args else None
+            if torch.is_tensor(x) and x.dim() == 3:
+                torch._dynamo.maybe_mark_dynamic(x, 0)
+        for i, blk in enumerate(blocks):
+            if not isinstance(blk, torch._dynamo.eval_frame.OptimizedModule):
+                c = torch.compile(blk, fullgraph=True)
+                c.register_forward_pre_hook(_batch_dyn)
+                blocks[i] = c
+
+    def setup_hybrid_act_offload(
+        self,
+        dit,
+        *,
+        max_seq_len: int,
+        batch_size: int = 1,
+        want_compile: bool = False,
+        blocks_to_swap: int = 0,
+        upcoming_vram_gb: float = 0.0,
+        swiglu_act_offload: bool = False,
+        unckpt_tail_blocks: str = "0",
+    ):
+        """Enable decoupled Krea 2 BF16 activation management (ring-safe Linears + optional async
+        SwiGLU full-duplex PCIe offload + optional uncheckpointed tail blocks in VRAM)."""
+        from fizgig.krea2.act_offloading import (
+            apply_krea2_hybrid_act_offload,
+            krea2_act_offload_enabled,
+        )
+        if not krea2_act_offload_enabled(
+            swiglu_act_offload=swiglu_act_offload,
+            unckpt_tail_blocks=unckpt_tail_blocks,
+        ):
+            return None
+        compiled = False
+        if want_compile:
+            from fizgig.families.compile import ready_to_compile
+            compiled = ready_to_compile(blocks_to_swap, False, allow_stream_swap=True)
+        plan = apply_krea2_hybrid_act_offload(
+            dit,
+            max_seq_len=max_seq_len,
+            batch_size=batch_size,
+            compiled=compiled,
+            fullgraph=True,
+            upcoming_vram_gb=upcoming_vram_gb,
+            swiglu_act_offload=swiglu_act_offload,
+            unckpt_tail_blocks=unckpt_tail_blocks,
+        )
+        if plan is not None and compiled:
+            from fizgig.krea2 import attention as _attn
+            _attn.COMPILED_BLOCKS = True
+            self._compile_txtfusion_layerwise(dit)
+        return plan
+
     def compile_blocks(self, dit, boundary="inside", blocks_to_swap=0):
         """The shared compile, then the attention stops trimming to each sequence's own length (it would recompile
         every block for every new length; krea2/attention.py COMPILED_BLOCKS). Under LoRAStreamOffloader (send-only
         swap), base weights stay in fixed GPU ring slots, so compiling with checkpoint outside is safe."""
+        import torch
+        from fizgig.krea2 import attention as _attn
+        if getattr(dit, "_hybrid_act_plan", None) is not None:
+            if any(
+                isinstance(getattr(b, attr, None), torch._dynamo.eval_frame.OptimizedModule)
+                for b in self.compile_targets(dit)
+                for attr in ("block", "_full", "_attn")
+            ):
+                _attn.COMPILED_BLOCKS = True
+            return
         from fizgig.krea2.offloading import LoRAStreamOffloader
         stream_swap = blocks_to_swap > 0 and isinstance(getattr(dit, "offloader", None), LoRAStreamOffloader)
         super().compile_blocks(dit, boundary=("outside" if stream_swap else boundary),
                                blocks_to_swap=blocks_to_swap, allow_stream_swap=stream_swap)
         if stream_swap and getattr(dit.offloader, "supports_backward", False) and hasattr(dit.offloader, "reattach_backward_hooks"):
             dit.offloader.reattach_backward_hooks(list(dit.blocks), use_pre_hook=True)
-        import torch
-        from fizgig.krea2 import attention as _attn
         if any(isinstance(b, torch._dynamo.eval_frame.OptimizedModule)
                or isinstance(getattr(b, "block", None), torch._dynamo.eval_frame.OptimizedModule)
                for b in self.compile_targets(dit)):
             _attn.COMPILED_BLOCKS = True
+            self._compile_txtfusion_layerwise(dit)
 
     def compile_plan(self, mode, total_steps, precision, blocks_to_swap, mp=0.25):
         """Krea 2's own measured rule (utils/capabilities: should_compile / compile_boundary) - its compiled-memory
@@ -170,6 +241,9 @@ class Krea2Driver(FamilyDriver):
         dit.switch_block_swap_for_training()
 
     def block_swap_mode(self, dit, inference):
+        act_off = getattr(dit, "_act_offloader", None)
+        if act_off is not None:
+            act_off.reset_step_state()
         if inference:
             dit.switch_block_swap_for_inference()
         else:

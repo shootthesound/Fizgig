@@ -1340,6 +1340,12 @@ def train_command(desc, inputs, plan):
         rs = swap_ring_size(st.get("block_swap_ring_size"))
         if swap and desc.swap_ring_size and rs != 2:
             cmd += ["--block_swap_ring_size", str(rs)]
+        if swap and desc.swiglu_act_offload:
+            if st.get("swiglu_act_offload"):
+                cmd += ["--swiglu_act_offload"]
+            tail = _unckpt_tail_blocks(st.get("unckpt_tail_blocks"))
+            if tail != "0":
+                cmd += ["--unckpt_tail_blocks", tail]
     if desc.ema_default:
         ema = str(st.get("FAMILY_EMA", "") or desc.ema_default).split(" ")[0]
         if ema != "Off":
@@ -1696,6 +1702,17 @@ def swap_ring_size(val):
     """The trainer's --block_swap_ring_size for SWAP_RING_SIZE (default 2)."""
     m = re.search(r"\d+", _s(val))
     return max(1, int(m.group(0))) if m else 2
+
+
+def _unckpt_tail_blocks(val):
+    """The trainer's --unckpt_tail_blocks value for UNCKPT_TAIL_BLOCKS ('0' | 'auto' | '<int>')."""
+    s = _s(val).lower()
+    if s in ("", "0", "off", "off (0)", "false", "none"):
+        return "0"
+    if s == "auto":
+        return "auto"
+    m = re.search(r"\d+", s)
+    return str(int(m.group(0))) if m else "0"
 
 
 def train_side(mp):

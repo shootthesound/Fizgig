@@ -278,7 +278,6 @@ class TestLoRALowpAndInplaceAddmm(unittest.TestCase):
 
             # Single dynamic graph compiled cleanly with fullgraph=True (1 fw + 1 bw)
             self.assertEqual(len(graphs), 2)
-            fw_gm, bw_gm = graphs[0][1], graphs[1][1]
             # Verify no out-of-place addmm in compiled graph and scale mul only hits rank-16 (not 128/256)
             for _, gm in graphs:
                 for node in gm.graph.nodes:
@@ -287,10 +286,8 @@ class TestLoRALowpAndInplaceAddmm(unittest.TestCase):
                         if "aten.mul.Tensor" in str(node.target):
                             val = node.meta.get("val")
                             if hasattr(val, "shape") and any(isinstance(a, (int, float)) for a in node.args):
-                                # scalar mul on activations must be on rank-16 bottleneck (never full width 128/256)
                                 self.assertEqual(val.shape[-1], 16)
             if alpha == 16.0:
-                # scale == 1.0: zero scalar aten.mul.Tensor in either fw or bw from LoRA
                 for _, gm in graphs:
                     scalar_muls = [
                         n for n in gm.graph.nodes
@@ -302,7 +299,6 @@ class TestLoRALowpAndInplaceAddmm(unittest.TestCase):
                     ]
                     self.assertEqual(len(scalar_muls), 0)
             else:
-                # scale == 0.5: exactly 8 rank-16 scalar muls in fw and 8 in bw (one per LoRALinear)
                 for kind, gm in graphs:
                     rank_muls = [
                         n for n in gm.graph.nodes
@@ -313,6 +309,61 @@ class TestLoRALowpAndInplaceAddmm(unittest.TestCase):
                         and n.meta["val"].shape[-1] == 16
                     ]
                     self.assertEqual(len(rank_muls), 8, f"{kind} expected 8 rank-16 muls, got {len(rank_muls)}")
+
+    def test_bf16_trainable_lora_eager_inplace(self):
+        dev = "cuda" if torch.cuda.is_available() else "cpu"
+        captured = {}
+
+        class SpyLinear(nn.Linear):
+            def forward(self, inp):
+                o = super().forward(inp)
+                captured["ptr"] = o.data_ptr()
+                return o
+
+        torch.manual_seed(11)
+        base = SpyLinear(32, 64, bias=False, device=dev, dtype=torch.bfloat16)
+        base.weight.requires_grad_(False)
+        wrapped = fl.LoRALinear(base)
+        wrapped.add("lora", rank=8, alpha=4.0, trainable=True, trainable_dtype=torch.bfloat16)
+        with torch.no_grad():
+            wrapped.adapters["lora"][1].weight.normal_(0.0, 0.05)
+
+        x = torch.randn(2, 8, 32, device=dev, dtype=torch.bfloat16, requires_grad=True)
+        y = wrapped(x)
+        self.assertEqual(y.data_ptr(), captured["ptr"])
+        F.silu(y).sum().backward()
+        self.assertEqual(wrapped.adapters["lora"][0].weight.grad.dtype, torch.bfloat16)
+        self.assertIsNotNone(x.grad)
+
+    def test_frozen_bf16_lora_inplace_no_grad_and_inference_mode(self):
+        dev = "cuda" if torch.cuda.is_available() else "cpu"
+        captured = {}
+
+        class SpyLinear(nn.Linear):
+            def forward(self, inp):
+                o = super().forward(inp)
+                captured["ptr"] = o.data_ptr()
+                return o
+
+        torch.manual_seed(3)
+        base = SpyLinear(32, 64, bias=False, device=dev, dtype=torch.bfloat16)
+        base.weight.requires_grad_(False)
+        wrapped = fl.LoRALinear(base)
+        wrapped.add("speed", rank=8, alpha=8.0, trainable=False, strength=0.75)
+        with torch.no_grad():
+            wrapped.adapters["speed"][1].weight.normal_(0.0, 0.05)
+
+        x = torch.randn(2, 8, 32, device=dev, dtype=torch.bfloat16)
+        with torch.no_grad():
+            ref = torch.add(base(x), wrapped.adapters["speed"](x), alpha=0.75)
+            y_ng = wrapped(x)
+            self.assertEqual(y_ng.data_ptr(), captured["ptr"])
+            self.assertTrue(torch.allclose(y_ng.float(), ref.float(), atol=2e-2, rtol=1e-2))
+        with torch.inference_mode():
+            x_inf = x.clone()
+            y_inf = wrapped(x_inf)
+            self.assertEqual(y_inf.data_ptr(), captured["ptr"])
+            self.assertTrue(torch.allclose(y_inf.float(), ref.float(), atol=2e-2, rtol=1e-2))
 
 
 if __name__ == "__main__":

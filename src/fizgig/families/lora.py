@@ -111,66 +111,81 @@ METER = _MeterSlot()
 
 
 
+def _can_inplace_addmm(out: torch.Tensor, x: torch.Tensor) -> bool:
+    """True when `out` is a fresh, contiguous, non-view Eager buffer safe for in-place `addmm_`."""
+    return (
+        not torch.compiler.is_compiling()
+        and out.dtype == x.dtype
+        and out.is_contiguous()
+        and out.dim() >= 2
+        and out.numel() > 0
+        and out._base is None
+        and out.data_ptr() != x.data_ptr()
+        and not (out.is_leaf and out.requires_grad)
+    )
+
+
 class _LoraLowp(torch.autograd.Function):
     """A trainable LoRA as OneTrainer computes it (#221): the weights stay fp32 (the optimizer's copy), the multiplies run
     in the activations' bf16, and the backward keeps the layer's input once in bf16 (plus the rank-r intermediate), not
     an fp32 copy - what made the checkpoint-inside-compile placement double MOSS's peak.
 
     Scaling is applied on the rank-r bottleneck (skipping scale == 1.0) so alpha != rank never allocates a full-width
-    scaled activation or gradient temporary."""
+    scaled activation or gradient temporary. All GEMMs run in explicit 2D `torch.mm` to avoid redundant non-contiguous
+    gradient copies in backward."""
 
     @staticmethod
     def forward(ctx, x, wd, wu, scale):
-        xd = F.linear(x, wd.to(x.dtype))
+        x2 = x.reshape(-1, x.shape[-1])
+        xd2 = torch.mm(x2, wd.to(x.dtype).t())
         if scale != 1.0:
-            xd = xd * scale
-        out = F.linear(xd, wu.to(x.dtype))
-        ctx.save_for_backward(x, xd, wd, wu)
+            xd2 = xd2 * scale
+        out = torch.mm(xd2, wu.to(x.dtype).t()).reshape(*x.shape[:-1], wu.shape[0])
+        ctx.save_for_backward(x, xd2, wd, wu)
         ctx.scale = scale
         return out
 
     @staticmethod
     def backward(ctx, g):
-        x, xd, wd, wu = ctx.saved_tensors
-        g = g.to(x.dtype)
-        gxd = g @ wu.to(x.dtype)
-        g2, xd2, x2 = (a.reshape(-1, a.shape[-1]) for a in (g, xd, x))
-        dwu = (g2.t() @ xd2).to(wu.dtype)
+        x, xd2, wd, wu = ctx.saved_tensors
+        g2 = g.to(x.dtype).reshape(-1, g.shape[-1])
+        x2 = x.reshape(-1, x.shape[-1])
+        gxd2 = torch.mm(g2, wu.to(x.dtype))
+        dwu = torch.mm(g2.t(), xd2).to(wu.dtype)
         if ctx.scale != 1.0:
-            gxd = gxd * ctx.scale
-        gxd2 = gxd.reshape(-1, gxd.shape[-1])
-        dx = gxd @ wd.to(x.dtype) if ctx.needs_input_grad[0] else None
-        return (dx, (gxd2.t() @ x2).to(wd.dtype), dwu, None)
+            gxd2 = gxd2 * ctx.scale
+        dx = torch.mm(gxd2, wd.to(x.dtype)).reshape(x.shape) if ctx.needs_input_grad[0] else None
+        return (dx, torch.mm(gxd2.t(), x2).to(wd.dtype), dwu, None)
 
 
 class _LoraAddmmInplace(torch.autograd.Function):
-    """Eager in-place cuBLAS addmm epilogue for trainable FP32 LoRA: accumulates `(scale * (x @ wd^T)) @ wu^T`
+    """Eager in-place cuBLAS addmm epilogue for trainable LoRA: accumulates `(scale * (x @ wd^T)) @ wu^T`
     directly into the fresh contiguous base output buffer (zero full-width lora_out or residual-add temporaries)
-    while saving only FP32 weight references and BF16 activations (zero extra weight copies)."""
+    while saving only weight references and BF16 activations (zero extra weight copies)."""
 
     @staticmethod
     def forward(ctx, out, x, wd, wu, scale):
-        xd = F.linear(x, wd.to(x.dtype))
+        x2 = x.reshape(-1, x.shape[-1])
+        xd2 = torch.mm(x2, wd.to(x.dtype).t())
         if scale != 1.0:
-            xd = xd * scale
-        out.reshape(-1, out.shape[-1]).addmm_(xd.reshape(-1, xd.shape[-1]), wu.to(x.dtype).t())
+            xd2 = xd2 * scale
+        out.reshape(-1, out.shape[-1]).addmm_(xd2, wu.to(x.dtype).t())
         ctx.mark_dirty(out)
-        ctx.save_for_backward(x, xd, wd, wu)
+        ctx.save_for_backward(x, xd2, wd, wu)
         ctx.scale = scale
         return out
 
     @staticmethod
     def backward(ctx, g):
-        x, xd, wd, wu = ctx.saved_tensors
-        g_bf = g.to(x.dtype)
-        gxd = g_bf @ wu.to(x.dtype)
-        g2, xd2, x2 = (a.reshape(-1, a.shape[-1]) for a in (g_bf, xd, x))
-        dwu = (g2.t() @ xd2).to(wu.dtype)
+        x, xd2, wd, wu = ctx.saved_tensors
+        g2 = g.to(x.dtype).reshape(-1, g.shape[-1])
+        x2 = x.reshape(-1, x.shape[-1])
+        gxd2 = torch.mm(g2, wu.to(x.dtype))
+        dwu = torch.mm(g2.t(), xd2).to(wu.dtype)
         if ctx.scale != 1.0:
-            gxd = gxd * ctx.scale
-        gxd2 = gxd.reshape(-1, gxd.shape[-1])
-        dx = gxd @ wd.to(x.dtype) if ctx.needs_input_grad[1] else None
-        return (g if ctx.needs_input_grad[0] else None), dx, (gxd2.t() @ x2).to(wd.dtype), dwu, None
+            gxd2 = gxd2 * ctx.scale
+        dx = torch.mm(gxd2, wd.to(x.dtype)).reshape(x.shape) if ctx.needs_input_grad[1] else None
+        return (g if ctx.needs_input_grad[0] else None), dx, torch.mm(gxd2.t(), x2).to(wd.dtype), dwu, None
 
 
 class LoRALinear(nn.Module):
@@ -228,27 +243,26 @@ class LoRALinear(nn.Module):
                 if isinstance(ad, (LoKR, LoHa)):
                     out = out + (s * ad(x)).to(out.dtype)
                     continue
-                if ad[0].weight.requires_grad and ad[0].weight.dtype != x.dtype and x.dtype in (torch.bfloat16, torch.float16):
+                wd, wu = ad[0].weight, ad[1].weight
+                if wd.requires_grad and x.dtype in (torch.bfloat16, torch.float16) and wd.dtype in (torch.float32, x.dtype):
                     sf = float(s)
                     # Eager: true in-place cuBLAS addmm directly into base's fresh output buffer (zero extra full-width
-                    # allocation, zero saved BF16 weight copies). Under torch.compile, Dynamo dead-code-eliminates this
+                    # allocation, zero saved weight copies). Under torch.compile, Dynamo dead-code-eliminates this
                     # branch and Inductor fuses base + _LoraLowp into downstream Triton epilogues without out-of-place addmm.
-                    if (
-                        not torch.compiler.is_compiling()
-                        and out.dtype == x.dtype
-                        and out.is_contiguous()
-                        and out.dim() >= 2
-                        and out.numel() > 0
-                        and out._base is None
-                        and out.data_ptr() != x.data_ptr()
-                        and not (out.is_leaf and out.requires_grad)
-                    ):
-                        out = _LoraAddmmInplace.apply(out, x, ad[0].weight, ad[1].weight, sf)
-                    else:
+                    if _can_inplace_addmm(out, x):
+                        out = _LoraAddmmInplace.apply(out, x, wd, wu, sf)
+                        continue
+                    if wd.dtype != x.dtype:
                         # fp32 weights (the optimizer's copy), bf16 multiplies, the input kept once in bf16 for the backward (#221)
-                        out = out + _LoraLowp.apply(x, ad[0].weight, ad[1].weight, sf).to(out.dtype)
+                        lora_out = _LoraLowp.apply(x, wd, wu, sf)
+                        out = out + (lora_out if out.dtype == lora_out.dtype else lora_out.to(out.dtype))
+                        continue
+                if not wd.requires_grad and not torch.is_grad_enabled() and wd.dtype == x.dtype and _can_inplace_addmm(out, x):
+                    # Frozen inference/preview adapter (e.g. Turbo LoRA): in-place addmm forms the sum in fp32 and rounds once
+                    xd2 = torch.mm(x.reshape(-1, x.shape[-1]), wd.t())
+                    out.reshape(-1, out.shape[-1]).addmm_(xd2, wu.t(), alpha=float(s))
                     continue
-                lx = ad(x.to(ad[0].weight.dtype))
+                lx = ad(x.to(wd.dtype))
                 if lx.dtype == out.dtype:
                     # a frozen adapter in the model's dtype: ONE fused add, the strength formed in fp32 and the sum
                     # rounded once - the old loaders' LoRAInfModule epilogue, so a preview at strength 0.75 matches them

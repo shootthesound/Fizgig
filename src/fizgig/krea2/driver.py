@@ -63,6 +63,8 @@ class Krea2Driver(FamilyDriver):
         stream_swap = blocks_to_swap > 0 and isinstance(getattr(dit, "offloader", None), LoRAStreamOffloader)
         super().compile_blocks(dit, boundary=("outside" if stream_swap else boundary),
                                blocks_to_swap=blocks_to_swap, allow_stream_swap=stream_swap)
+        if stream_swap and getattr(dit.offloader, "supports_backward", False) and hasattr(dit.offloader, "reattach_backward_hooks"):
+            dit.offloader.reattach_backward_hooks(list(dit.blocks), use_pre_hook=True)
         import torch
         from fizgig.krea2 import attention as _attn
         if any(isinstance(b, torch._dynamo.eval_frame.OptimizedModule)

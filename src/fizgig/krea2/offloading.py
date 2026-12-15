@@ -1171,7 +1171,14 @@ class LoRAStreamOffloader:
             torch.cuda.current_stream().wait_stream(self.copier.copy_stream)
             return
         if not self.debug:
-            torch.cuda.current_stream().wait_event(ev)  # compute waits for H2D (GPU-side, does not block CPU)
+            if self._wddm_pace and not ev.query():
+                # On Windows WDDM, GPU-side wait_event(ev) on an in-flight copy_stream event stalls
+                # compute until the entire queued H2D tail on copy_stream drains (+35-55 ms freeze).
+                # Host-side ev.synchronize() wakes as soon as THIS block's DMA finishes, letting
+                # compute launch immediately while subsequent prefetches keep streaming on copy_stream.
+                ev.synchronize()
+            else:
+                torch.cuda.current_stream().wait_event(ev)  # compute waits for H2D (GPU-side, does not block CPU)
             return
         # debug: measure the actual GPU stall (idle time the compute stream spends on wait_event)
         s = torch.cuda.current_stream()

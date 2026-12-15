@@ -362,11 +362,15 @@ class Krea2Driver(FamilyDriver):
         target, _, _ = patchify_block(noise - latent, patch)
         if keep is not None:
             target = target[:, keep]
-        base = prior_base(prior, loss_mask, lambda: self._forward(dit, noised, t, cond, keep))
+        # Move any CPU-resident mask / diff_ref to GPU BEFORE self._forward() so pageable H2D never
+        # triggers a blocking cudaStreamSynchronize while the 28-block forward + D2H pipeline drains.
+        loss_mask_dev = loss_mask.to(device=latent.device, dtype=torch.float32) if loss_mask is not None else None
+        diff_ref_dev = diff_ref.to(device=latent.device, dtype=DTYPE) if (diff_ref is not None and diff_weight > 0.0) else None
+        base = prior_base(prior, loss_mask_dev, lambda: self._forward(dit, noised, t, cond, keep))
         pred = self._forward(dit, noised, t, cond, keep)
         w = None
-        if diff_ref is not None and diff_weight > 0.0:
-            d, _, _ = patchify_block((latent - diff_ref.to(device=latent.device, dtype=DTYPE)).abs(), patch)
+        if diff_ref_dev is not None:
+            d, _, _ = patchify_block((latent - diff_ref_dev).abs(), patch)
             d = d.float().mean(dim=-1)
             dm = d.mean(dim=1, keepdim=True)
             r = (d / dm.clamp_min(1e-8)).clamp(max=8.0)
@@ -374,8 +378,8 @@ class Krea2Driver(FamilyDriver):
             w = w / w.mean(dim=1, keepdim=True).clamp_min(1e-8)
             w = torch.where(dm > 1e-6, w, torch.ones_like(w))      # identical pair: uniform, never all-zero
         mw = None
-        if loss_mask is not None:                                  # a token's weight: its patch's average
-            mw = patchify_block(loss_mask.to(latent.device).float(), patch)[0].mean(dim=-1)
+        if loss_mask_dev is not None:                              # a token's weight: its patch's average
+            mw = patchify_block(loss_mask_dev, patch)[0].mean(dim=-1)
             if keep is not None:
                 mw = mw[:, keep]
         if per:
@@ -395,15 +399,16 @@ class Krea2Driver(FamilyDriver):
         n_tokens = (latents.shape[-2] // patch) * (latents.shape[-1] // patch)
         noise = torch.randn(latents.shape, generator=generator)
         t = self._sample_t(n_tokens, generator, min_t, max_t)
+        loss_mask_dev = loss_mask.to(device=latents.device, dtype=torch.float32) if loss_mask is not None else None
         keep = None
         from fizgig.families import thinning
-        frac = thinning.wanted(self, loss_mask, refs, diff_ref, latents.shape[0])
+        frac = thinning.wanted(self, loss_mask_dev, refs, diff_ref, latents.shape[0])
         if frac is not None:                                       # Background kept: part of the background left out
             text_len = int(cond["attention_mask"].bool().sum())
-            keep = thinning.kept_tokens(self, logging.getLogger(__name__), loss_mask.float().to(latents.device), patch,
+            keep = thinning.kept_tokens(self, logging.getLogger(__name__), loss_mask_dev, patch,
                                         text_len, generator, frac)
         loss = self.loss_at(dit, latents, noise, t, cond, diff_ref=diff_ref, diff_weight=diff_weight,
-                            loss_mask=loss_mask, prior=prior, keep=keep)
+                            loss_mask=loss_mask_dev, prior=prior, keep=keep)
         return loss, {"t": float(t.mean())}
 
     def training_loss_batch(self, dit, latents, cond, generator, *, min_t=0.0, max_t=1.0, loss_mask=None):

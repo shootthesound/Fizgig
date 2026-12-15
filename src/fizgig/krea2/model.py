@@ -303,8 +303,9 @@ class SingleStreamBlock(nn.Module):
 
     def forward(self, x: Tensor, vec: Tensor, freqs: Tensor, attn_params: AttentionParams | None = None) -> Tensor:
         prescale, preshift, pregate, postscale, postshift, postgate = self.mod(vec)
-        x = x + pregate * self.attn((1 + prescale) * self.prenorm(x) + preshift, freqs, attn_params)
-        x = x + postgate * self.mlp((1 + postscale) * self.postnorm(x) + postshift)
+        from fizgig.krea2.act_offloading import fused_rmsnorm_mod
+        x = x + pregate * self.attn(fused_rmsnorm_mod(x, self.prenorm, prescale, preshift), freqs, attn_params)
+        x = x + postgate * self.mlp(fused_rmsnorm_mod(x, self.postnorm, postscale, postshift))
 
         return x
 

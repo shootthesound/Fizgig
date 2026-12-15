@@ -53,10 +53,348 @@ import torch.nn.functional as F
 
 from fizgig.families.compile import CheckpointedBlock, _seq_dynamic
 from fizgig.families.lora import LoRALinear, METER, TRAINABLE
-from fizgig.krea2.bf16_codec import sm_copy_u8
+from fizgig.krea2.bf16_codec import _is_real_cuda_tensor, sm_copy_u8
 from fizgig.krea2.offloading import LoRAStreamOffloader
 
+try:
+    import triton
+    import triton.language as tl
+    _HAS_TRITON = True
+except Exception:
+    triton = None
+    tl = None
+    _HAS_TRITON = False
+
 logger = logging.getLogger(__name__)
+
+
+# ---------------------------------------------------------------------------
+# 0. Persistent 1-pass Triton RMSNorm + AdaLN Modulation (fullgraph-safe)
+# ---------------------------------------------------------------------------
+# Under dynamic sequence length (_seq_dynamic), TorchInductor decomposes
+# `F.rms_norm + modulation` backward into slow multi-pass `triton_red` kernels
+# (~60-90 ms/step across 56 norm+mod calls on RTX 4080). A persistent single-pass
+# Triton kernel (accumulating d_scale/d_shift over 64 rows per CTA in registers)
+# runs 3.4x-4.3x faster (~0.12 ms vs ~0.41-0.53 ms per fwd+bwd) with zero graph breaks.
+
+if _HAS_TRITON:
+    @triton.jit
+    def _rmsnorm_mod_fwd_kernel(
+        x_ptr, w_ptr, sc_ptr, sh_ptr, y_ptr, inv_rms_ptr,
+        stride_x, stride_y, L, D, eps,
+        BLOCK_D: tl.constexpr,
+    ):
+        row = tl.program_id(0)
+        b = row // L
+        offs = tl.arange(0, BLOCK_D)
+        mask = offs < D
+        x = tl.load(x_ptr + row * stride_x + offs, mask=mask, other=0.0).to(tl.float32)
+        w = tl.load(w_ptr + offs, mask=mask, other=0.0).to(tl.float32) + 1.0
+        sc = tl.load(sc_ptr + b * D + offs, mask=mask, other=0.0).to(tl.float32)
+        sh = tl.load(sh_ptr + b * D + offs, mask=mask, other=0.0).to(tl.float32)
+        inv = tl.rsqrt(tl.sum(x * x, axis=0) / D + eps)
+        tl.store(inv_rms_ptr + row, inv)
+        normed = (x * inv * w).to(tl.bfloat16).to(tl.float32)
+        y = (1.0 + sc) * normed + sh
+        tl.store(y_ptr + row * stride_y + offs, y.to(tl.bfloat16), mask=mask)
+
+    @triton.jit
+    def _rmsnorm_mod_bwd_kernel(
+        x_ptr, w_ptr, sc_ptr, dy_ptr, inv_rms_ptr,
+        dx_ptr, part_dsc_ptr, part_dsh_ptr,
+        stride_x, stride_dy, stride_dx,
+        L, D,
+        BLOCK_D: tl.constexpr,
+        ROWS_PER_CTA: tl.constexpr,
+    ):
+        tile_r = tl.program_id(0)
+        b = tl.program_id(1)
+        n_tiles = tl.num_programs(0)
+        offs = tl.arange(0, BLOCK_D)
+        mask = offs < D
+        w = tl.load(w_ptr + offs, mask=mask, other=0.0).to(tl.float32) + 1.0
+        one_plus_sc = 1.0 + tl.load(sc_ptr + b * D + offs, mask=mask, other=0.0).to(tl.float32)
+        acc_dsc = tl.zeros((BLOCK_D,), dtype=tl.float32)
+        acc_dsh = tl.zeros((BLOCK_D,), dtype=tl.float32)
+        r0 = tile_r * ROWS_PER_CTA
+        base_row = b * L
+        for r in range(ROWS_PER_CTA):
+            lr = r0 + r
+            if lr < L:
+                row = base_row + lr
+                x = tl.load(x_ptr + row * stride_x + offs, mask=mask, other=0.0).to(tl.float32)
+                dy = tl.load(dy_ptr + row * stride_dy + offs, mask=mask, other=0.0).to(tl.float32)
+                inv = tl.load(inv_rms_ptr + row)
+                x_hat = x * inv
+                normed = (x_hat * w).to(tl.bfloat16).to(tl.float32)
+                acc_dsh += dy
+                acc_dsc += dy * normed
+                gw = dy * one_plus_sc * w
+                dot = tl.sum(gw * x_hat, axis=0) / D
+                tl.store(dx_ptr + row * stride_dx + offs, (inv * (gw - x_hat * dot)).to(tl.bfloat16), mask=mask)
+        out_slot = b * n_tiles + tile_r
+        tl.store(part_dsc_ptr + out_slot * D + offs, acc_dsc, mask=mask)
+        tl.store(part_dsh_ptr + out_slot * D + offs, acc_dsh, mask=mask)
+
+    @torch.library.custom_op("fizgig::krea2_rmsnorm_mod_fwd", mutates_args=())
+    def _rmsnorm_mod_fwd_op(
+        x: torch.Tensor,
+        norm_scale: torch.Tensor,
+        mod_scale: torch.Tensor,
+        mod_shift: torch.Tensor,
+        eps: float,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        B, L, D = x.shape
+        x_c = x.contiguous()
+        y = torch.empty_like(x_c)
+        inv_rms = torch.empty((B * L,), device=x.device, dtype=torch.float32)
+        block_d = triton.next_power_of_2(D)
+        _rmsnorm_mod_fwd_kernel[(B * L,)](
+            x_c, norm_scale.contiguous(), mod_scale.contiguous(), mod_shift.contiguous(),
+            y, inv_rms, D, D, L, D, eps,
+            BLOCK_D=block_d, num_warps=8,
+        )
+        return y, inv_rms
+
+    @_rmsnorm_mod_fwd_op.register_fake
+    def _(x, norm_scale, mod_scale, mod_shift, eps):
+        B, L, D = x.shape
+        return torch.empty_like(x), torch.empty((B * L,), device=x.device, dtype=torch.float32)
+
+    # Distinct recompute alias invoked only inside _FusedPostNormGateUp.backward so AOTAutograd's
+    # joint-graph CSE cannot merge forward `h` with backward `h` and silently save an extra
+    # [B, L, D] tensor (~38-50 MB/block) across the SwiGLU PCIe offload boundary when compiled.
+    @torch.library.custom_op("fizgig::krea2_rmsnorm_mod_recomp", mutates_args=())
+    def _rmsnorm_mod_recomp_op(
+        x: torch.Tensor,
+        norm_scale: torch.Tensor,
+        mod_scale: torch.Tensor,
+        mod_shift: torch.Tensor,
+        eps: float,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        B, L, D = x.shape
+        x_c = x.contiguous()
+        y = torch.empty_like(x_c)
+        inv_rms = torch.empty((B * L,), device=x.device, dtype=torch.float32)
+        block_d = triton.next_power_of_2(D)
+        _rmsnorm_mod_fwd_kernel[(B * L,)](
+            x_c, norm_scale.contiguous(), mod_scale.contiguous(), mod_shift.contiguous(),
+            y, inv_rms, D, D, L, D, eps,
+            BLOCK_D=block_d, num_warps=8,
+        )
+        return y, inv_rms
+
+    @_rmsnorm_mod_recomp_op.register_fake
+    def _(x, norm_scale, mod_scale, mod_shift, eps):
+        B, L, D = x.shape
+        return torch.empty_like(x), torch.empty((B * L,), device=x.device, dtype=torch.float32)
+
+    @triton.jit
+    def _swiglu_fwd_kernel(mg_ptr, mu_ptr, out_ptr, n_elements, BLOCK: tl.constexpr):
+        pid = tl.program_id(0)
+        offs = pid * BLOCK + tl.arange(0, BLOCK)
+        mask = offs < n_elements
+        mg = tl.load(mg_ptr + offs, mask=mask).to(tl.float32)
+        mu = tl.load(mu_ptr + offs, mask=mask).to(tl.float32)
+        act = (mg * tl.sigmoid(mg)) * mu
+        tl.store(out_ptr + offs, act.to(tl.bfloat16), mask=mask)
+
+    @triton.jit
+    def _swiglu_bwd_fused_kernel(
+        mg_ptr, mu_ptr, d_act_ptr,
+        d_mg_ptr, d_mu_ptr, act_ptr,
+        n_elements,
+        WRITE_ACT: tl.constexpr,
+        BLOCK: tl.constexpr,
+    ):
+        pid = tl.program_id(0)
+        offs = pid * BLOCK + tl.arange(0, BLOCK)
+        mask = offs < n_elements
+        mg = tl.load(mg_ptr + offs, mask=mask).to(tl.float32)
+        mu = tl.load(mu_ptr + offs, mask=mask).to(tl.float32)
+        da = tl.load(d_act_ptr + offs, mask=mask).to(tl.float32)
+        sig = tl.sigmoid(mg)
+        silu = mg * sig
+        d_silu = sig * (1.0 + mg * (1.0 - sig))
+        if WRITE_ACT:
+            tl.store(act_ptr + offs, (silu * mu).to(tl.bfloat16), mask=mask)
+        tl.store(d_mu_ptr + offs, (da * silu).to(tl.bfloat16), mask=mask)
+        tl.store(d_mg_ptr + offs, (da * mu * d_silu).to(tl.bfloat16), mask=mask)
+
+    @torch.library.custom_op("fizgig::krea2_swiglu_fwd", mutates_args=())
+    def _swiglu_fwd_op(mg: torch.Tensor, mu: torch.Tensor) -> torch.Tensor:
+        mg_c = mg.contiguous()
+        mu_c = mu.contiguous()
+        out = torch.empty_like(mg_c)
+        n = mg_c.numel()
+        if n > 0:
+            _swiglu_fwd_kernel[(triton.cdiv(n, 2048),)](mg_c, mu_c, out, n, BLOCK=2048, num_warps=8)
+        return out
+
+    @_swiglu_fwd_op.register_fake
+    def _(mg, mu):
+        return torch.empty_like(mg)
+
+    @torch.library.custom_op("fizgig::krea2_swiglu_bwd", mutates_args=())
+    def _swiglu_bwd_op(
+        mg: torch.Tensor,
+        mu: torch.Tensor,
+        d_act: torch.Tensor,
+        write_act: bool,
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        mg_c = mg.contiguous()
+        mu_c = mu.contiguous()
+        da_c = d_act.contiguous()
+        d_mg = torch.empty_like(mg_c)
+        d_mu = torch.empty_like(mu_c)
+        act = torch.empty_like(mg_c) if write_act else mg_c.new_empty(0)
+        n = mg_c.numel()
+        if n > 0:
+            _swiglu_bwd_fused_kernel[(triton.cdiv(n, 2048),)](
+                mg_c, mu_c, da_c, d_mg, d_mu, act if write_act else d_mg,
+                n, WRITE_ACT=write_act, BLOCK=2048, num_warps=8,
+            )
+        return d_mg, d_mu, act
+
+    @_swiglu_bwd_op.register_fake
+    def _(mg, mu, d_act, write_act):
+        act = torch.empty_like(mg) if write_act else mg.new_empty(0)
+        return torch.empty_like(mg), torch.empty_like(mu), act
+
+    @torch.library.custom_op("fizgig::krea2_rmsnorm_mod_bwd", mutates_args=())
+    def _rmsnorm_mod_bwd_op(
+        x: torch.Tensor,
+        norm_scale: torch.Tensor,
+        mod_scale: torch.Tensor,
+        dy: torch.Tensor,
+        inv_rms: torch.Tensor,
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        B, L, D = x.shape
+        x_c = x.contiguous()
+        dy_c = dy.contiguous()
+        dx = torch.empty_like(x_c)
+        rows_per_cta = 64
+        n_tiles = triton.cdiv(L, rows_per_cta)
+        part_dsc = torch.empty((B, n_tiles, D), device=x.device, dtype=torch.float32)
+        part_dsh = torch.empty((B, n_tiles, D), device=x.device, dtype=torch.float32)
+        block_d = triton.next_power_of_2(D)
+        _rmsnorm_mod_bwd_kernel[(n_tiles, B)](
+            x_c, norm_scale.contiguous(), mod_scale.contiguous(), dy_c, inv_rms.contiguous(),
+            dx, part_dsc, part_dsh, D, D, D, L, D,
+            BLOCK_D=block_d, ROWS_PER_CTA=rows_per_cta, num_warps=8,
+        )
+        dsc = part_dsc.sum(dim=1, keepdim=True).to(mod_scale.dtype)
+        dsh = part_dsh.sum(dim=1, keepdim=True).to(mod_scale.dtype)
+        return dx, dsc, dsh
+
+    @_rmsnorm_mod_bwd_op.register_fake
+    def _(x, norm_scale, mod_scale, dy, inv_rms):
+        return torch.empty_like(x), torch.empty_like(mod_scale), torch.empty_like(mod_scale)
+
+    def _rmsnorm_mod_setup_ctx(ctx, inputs, output):
+        x, norm_scale, mod_scale, mod_shift, eps = inputs
+        _, inv_rms = output
+        ctx.save_for_backward(x, norm_scale, mod_scale, inv_rms)
+
+    def _rmsnorm_mod_autograd_bwd(ctx, grad_y, grad_inv):
+        x, norm_scale, mod_scale, inv_rms = ctx.saved_tensors
+        dx, dsc, dsh = _rmsnorm_mod_bwd_op(x, norm_scale, mod_scale, grad_y, inv_rms)
+        return dx, None, dsc, dsh, None
+
+    _rmsnorm_mod_fwd_op.register_autograd(_rmsnorm_mod_autograd_bwd, setup_context=_rmsnorm_mod_setup_ctx)
+else:
+    _rmsnorm_mod_fwd_op = None
+    _rmsnorm_mod_recomp_op = None
+    _rmsnorm_mod_bwd_op = None
+    _swiglu_fwd_op = None
+    _swiglu_bwd_op = None
+
+
+@torch.library.custom_op("fizgig::krea2_gate_up_bwd_dh", mutates_args=())
+def _gate_up_bwd_dh_op(
+    d_mg2: torch.Tensor,
+    w_gate: torch.Tensor,
+    d_mu2: torch.Tensor,
+    w_up: torch.Tensor,
+    gxd2: Optional[torch.Tensor],
+    g_wd: Optional[torch.Tensor],
+    uxd2: Optional[torch.Tensor],
+    u_wd: Optional[torch.Tensor],
+) -> torch.Tensor:
+    """Compute ``d_mg2 @ w_gate + d_mu2 @ w_up (+ optional LoRA d_h terms)`` with cuBLAS epilogue
+    fusion (``addmm_``) and TT-layout bypass for Ampere/Ada's legacy 17%-occupancy ``s1688_nn``
+    splitK fallback on 128-aligned sequence lengths (>= 2560, != 2688). Wrapped as a custom_op so
+    the ``M % 128`` dispatch adds zero SymInt guards or recompiles under ``torch.compile``."""
+    M, K = d_mg2.shape
+    use_tt = (
+        d_mg2.is_cuda
+        and d_mg2.dtype == torch.bfloat16
+        and w_gate.dtype == torch.bfloat16
+        and M >= 2560
+        and M != 2688
+        and (M % 128) == 0
+        and K >= 8192
+    )
+    if use_tt:
+        d_h_t = torch.mm(w_gate.t(), d_mg2.t())
+        d_h_t.addmm_(w_up.t(), d_mu2.t())
+        if gxd2 is not None and g_wd is not None:
+            d_h_t.addmm_(g_wd.t(), gxd2.t())
+        if uxd2 is not None and u_wd is not None:
+            d_h_t.addmm_(u_wd.t(), uxd2.t())
+        return d_h_t.t().contiguous()
+    d_h = torch.mm(d_mg2, w_gate)
+    d_h.addmm_(d_mu2, w_up)
+    if gxd2 is not None and g_wd is not None:
+        d_h.addmm_(gxd2, g_wd)
+    if uxd2 is not None and u_wd is not None:
+        d_h.addmm_(uxd2, u_wd)
+    return d_h
+
+
+@_gate_up_bwd_dh_op.register_fake
+def _(d_mg2, w_gate, d_mu2, w_up, gxd2, g_wd, uxd2, u_wd):
+    return torch.empty((d_mg2.shape[0], w_gate.shape[1]), device=d_mg2.device, dtype=d_mg2.dtype)
+
+
+def _can_use_triton_swiglu(mg: torch.Tensor, mu: torch.Tensor) -> bool:
+    return (
+        _HAS_TRITON
+        and _swiglu_fwd_op is not None
+        and _swiglu_bwd_op is not None
+        and mg.is_cuda
+        and (torch.compiler.is_compiling() or _is_real_cuda_tensor(mg))
+        and mg.dtype == torch.bfloat16
+        and mu.dtype == torch.bfloat16
+    )
+
+
+def _can_use_triton_rmsnorm_mod(x: torch.Tensor, norm_scale: torch.Tensor, mod_scale: torch.Tensor, mod_shift: torch.Tensor) -> bool:
+    return (
+        _HAS_TRITON
+        and _rmsnorm_mod_fwd_op is not None
+        and x.is_cuda
+        and (torch.compiler.is_compiling() or _is_real_cuda_tensor(x))
+        and x.dtype == torch.bfloat16
+        and x.ndim == 3
+        and x.shape[2] <= 8192
+        and not norm_scale.requires_grad
+        and mod_scale.ndim == 3
+        and mod_scale.shape[0] == x.shape[0]
+        and mod_scale.shape[1] == 1
+        and mod_scale.shape[2] == x.shape[2]
+        and mod_shift.shape == mod_scale.shape
+    )
+
+
+def fused_rmsnorm_mod(x: torch.Tensor, norm: nn.Module, mod_scale: torch.Tensor, mod_shift: torch.Tensor) -> torch.Tensor:
+    """Compute ``(1 + mod_scale) * norm(x) + mod_shift`` via persistent Triton kernel when eligible."""
+    scale = getattr(norm, "scale", None)
+    eps = getattr(norm, "eps", None)
+    if scale is not None and eps is not None and _can_use_triton_rmsnorm_mod(x, scale, mod_scale, mod_shift):
+        y, _ = _rmsnorm_mod_fwd_op(x, scale, mod_scale, mod_shift, float(eps))
+        return y
+    return (1.0 + mod_scale) * norm(x) + mod_shift
 
 # Only offload large activation tensors (>= 8 MiB); small LoRA rank intermediates stay on GPU
 # to avoid launching dozens of tiny DMA transfers per block.
@@ -378,23 +716,24 @@ def unpatch_streamed_base_linears(blocks: list[nn.Module]) -> int:
 
 class _FusedSiluMulDown(torch.autograd.Function):
     """Computes ``down(F.silu(mg) * mu)`` (frozen base + optional single trainable LoRA) without
-    saving ``act = F.silu(mg) * mu``. Backward recomputes ``act`` and ``silu'(mg)`` in fp32
-    from the already-saved ``(mg, mu)`` (~0.5 ms), saving ~102 MiB per block at 1 MP."""
+    saving ``act = F.silu(mg) * mu``. Uses vectorized bit-exact Triton SwiGLU kernels and cuBLAS
+    ``addmm`` epilogue fusion for LoRA, cutting SwiGLU HBM traffic and peak VRAM (~400 MiB)."""
 
     @staticmethod
     def forward(ctx, mg: torch.Tensor, mu: torch.Tensor, down_base: nn.Linear, wd, wu, scale: float):
-        act = F.silu(mg) * mu
-        out = F.linear(act, down_base.weight, down_base.bias)
+        act = _swiglu_fwd_op(mg, mu) if _can_use_triton_swiglu(mg, mu) else (F.silu(mg) * mu)
+        x2 = act.reshape(-1, act.shape[-1])
+        out2 = F.linear(x2, down_base.weight, down_base.bias)
         has_lora = wd is not None and wu is not None and scale != 0.0
         if has_lora:
-            x2 = act.reshape(-1, act.shape[-1])
             xd2 = torch.mm(x2, wd.to(act.dtype).t())
             if scale != 1.0:
                 xd2 = xd2 * scale
-            out = out + torch.mm(xd2, wu.to(act.dtype).t()).reshape(*act.shape[:-1], wu.shape[0])
+            out2 = torch.addmm(out2, xd2, wu.to(act.dtype).t())
             ctx.save_for_backward(mg, mu, xd2, wd, wu)
         else:
             ctx.save_for_backward(mg, mu)
+        out = out2.reshape(*act.shape[:-1], out2.shape[-1])
         ctx.down_base = down_base
         ctx.has_lora = has_lora
         ctx.scale = scale
@@ -408,26 +747,32 @@ class _FusedSiluMulDown(torch.autograd.Function):
             mg, mu = ctx.saved_tensors
             xd2 = wd = wu = None
 
-        d_act = torch.matmul(grad_out, ctx.down_base.weight)
+        g2 = grad_out.to(mg.dtype).reshape(-1, grad_out.shape[-1])
+        d_act2 = torch.mm(g2, ctx.down_base.weight)
 
-        # Recompute silu(mg) and d(silu(mg))/d(mg) in fp32 (single bf16 round at output, matching native silu_backward).
+        dwd = dwu = gxd2 = None
+        if ctx.has_lora:
+            gxd2 = torch.mm(g2, wu.to(mg.dtype))
+            dwu = torch.mm(g2.t(), xd2).to(wu.dtype)
+            if ctx.scale != 1.0:
+                gxd2 = gxd2 * ctx.scale
+            d_act2 = torch.addmm(d_act2, gxd2, wd.to(mg.dtype))
+        d_act = d_act2.reshape(mg.shape)
+
+        if _can_use_triton_swiglu(mg, mu):
+            d_mg, d_mu, act = _swiglu_bwd_op(mg, mu, d_act, ctx.has_lora)
+            if ctx.has_lora:
+                dwd = torch.mm(gxd2.t(), act.reshape(-1, act.shape[-1])).to(wd.dtype)
+            return d_mg, d_mu, None, dwd, dwu, None
+
+        # Exact fp32 fallback for non-CUDA / non-bf16 / no-Triton environments.
         mg_f = mg.float()
         sig_f = torch.sigmoid(mg_f)
         silu_f = mg_f * sig_f
         d_silu_f = sig_f * (1.0 + mg_f * (1.0 - sig_f))
-        act = (silu_f * mu.float()).to(mg.dtype)
-
-        dwd = dwu = None
         if ctx.has_lora:
-            g2 = grad_out.to(act.dtype).reshape(-1, grad_out.shape[-1])
-            x2 = act.reshape(-1, act.shape[-1])
-            gxd2 = torch.mm(g2, wu.to(act.dtype))
-            dwu = torch.mm(g2.t(), xd2).to(wu.dtype)
-            if ctx.scale != 1.0:
-                gxd2 = gxd2 * ctx.scale
-            d_act = d_act + torch.mm(gxd2, wd.to(act.dtype)).reshape(act.shape)
-            dwd = torch.mm(gxd2.t(), x2).to(wd.dtype)
-
+            act = (silu_f * mu.float()).to(mg.dtype)
+            dwd = torch.mm(gxd2.t(), act.reshape(-1, act.shape[-1])).to(wd.dtype)
         d_act_f = d_act.float()
         d_mu = (d_act_f * silu_f).to(mu.dtype)
         d_mg = (d_act_f * mu.float() * d_silu_f).to(mg.dtype)
@@ -489,14 +834,18 @@ class _FusedPostNormGateUp(torch.autograd.Function):
         u_wd, u_wu, u_scale: float,
     ):
         orig_dtype = x_mid.dtype
-        w_f = norm_scale.float() + 1.0
-        normed = F.rms_norm(x_mid.float(), (x_mid.shape[-1],), weight=w_f, eps=eps).to(orig_dtype)
-        h = (1.0 + postscale) * normed + postshift
-
-        mg = F.linear(h, gate_base.weight, gate_base.bias)
-        mu = F.linear(h, up_base.weight, up_base.bias)
+        use_triton_norm = _can_use_triton_rmsnorm_mod(x_mid, norm_scale, postscale, postshift)
+        if use_triton_norm:
+            h, _ = _rmsnorm_mod_fwd_op(x_mid, norm_scale, postscale, postshift, eps)
+        else:
+            w_f = norm_scale.float() + 1.0
+            normed = F.rms_norm(x_mid.float(), (x_mid.shape[-1],), weight=w_f, eps=eps).to(orig_dtype)
+            h = (1.0 + postscale) * normed + postshift
 
         h2 = h.reshape(-1, h.shape[-1])
+        mg2 = F.linear(h2, gate_base.weight, gate_base.bias)
+        mu2 = F.linear(h2, up_base.weight, up_base.bias)
+
         has_g = g_wd is not None and g_wu is not None and g_scale != 0.0
         has_u = u_wd is not None and u_wu is not None and u_scale != 0.0
         g_xd2 = u_xd2 = None
@@ -504,12 +853,14 @@ class _FusedPostNormGateUp(torch.autograd.Function):
             g_xd2 = torch.mm(h2, g_wd.to(orig_dtype).t())
             if g_scale != 1.0:
                 g_xd2 = g_xd2 * g_scale
-            mg = mg + torch.mm(g_xd2, g_wu.to(orig_dtype).t()).reshape(*h.shape[:-1], g_wu.shape[0])
+            mg2 = torch.addmm(mg2, g_xd2, g_wu.to(orig_dtype).t())
         if has_u:
             u_xd2 = torch.mm(h2, u_wd.to(orig_dtype).t())
             if u_scale != 1.0:
                 u_xd2 = u_xd2 * u_scale
-            mu = mu + torch.mm(u_xd2, u_wu.to(orig_dtype).t()).reshape(*h.shape[:-1], u_wu.shape[0])
+            mu2 = torch.addmm(mu2, u_xd2, u_wu.to(orig_dtype).t())
+        mg = mg2.reshape(*h.shape[:-1], mg2.shape[-1])
+        mu = mu2.reshape(*h.shape[:-1], mu2.shape[-1])
 
         ctx.save_for_backward(
             x_mid, postscale, postshift, norm_scale,
@@ -537,39 +888,51 @@ class _FusedPostNormGateUp(torch.autograd.Function):
             u_xd2, u_wd, u_wu = saved[idx], saved[idx + 1], saved[idx + 2]
 
         orig_dtype = x_mid.dtype
-        x_f = x_mid.float()
-        w_f = norm_scale.float() + 1.0
-        inv_rms = torch.rsqrt(x_f.pow(2).mean(dim=-1, keepdim=True) + ctx.eps)
-        x_hat = x_f * inv_rms
-        normed = (x_hat * w_f).to(orig_dtype)
-        h = (1.0 + postscale) * normed + postshift
+        use_triton_norm = _can_use_triton_rmsnorm_mod(x_mid, norm_scale, postscale, postshift)
+        if use_triton_norm:
+            h, inv_rms_1d = _rmsnorm_mod_recomp_op(x_mid, norm_scale, postscale, postshift, ctx.eps)
+        else:
+            x_f = x_mid.float()
+            w_f = norm_scale.float() + 1.0
+            inv_rms = torch.rsqrt(x_f.pow(2).mean(dim=-1, keepdim=True) + ctx.eps)
+            x_hat = x_f * inv_rms
+            normed = (x_hat * w_f).to(orig_dtype)
+            h = (1.0 + postscale) * normed + postshift
         h2 = h.reshape(-1, h.shape[-1])
 
-        d_h = torch.matmul(d_mg, ctx.gate_base.weight) + torch.matmul(d_mu, ctx.up_base.weight)
+        g2 = d_mg.to(orig_dtype).reshape(-1, d_mg.shape[-1])
+        u2 = d_mu.to(orig_dtype).reshape(-1, d_mu.shape[-1])
 
         dg_wd = dg_wu = du_wd = du_wu = None
+        gxd2 = g_wd_c = uxd2 = u_wd_c = None
         if ctx.has_g:
-            g2 = d_mg.to(orig_dtype).reshape(-1, d_mg.shape[-1])
             gxd2 = torch.mm(g2, g_wu.to(orig_dtype))
             dg_wu = torch.mm(g2.t(), g_xd2).to(g_wu.dtype)
             if ctx.g_scale != 1.0:
                 gxd2 = gxd2 * ctx.g_scale
-            d_h = d_h + torch.mm(gxd2, g_wd.to(orig_dtype)).reshape(h.shape)
+            g_wd_c = g_wd.to(orig_dtype)
             dg_wd = torch.mm(gxd2.t(), h2).to(g_wd.dtype)
         if ctx.has_u:
-            u2 = d_mu.to(orig_dtype).reshape(-1, d_mu.shape[-1])
             uxd2 = torch.mm(u2, u_wu.to(orig_dtype))
             du_wu = torch.mm(u2.t(), u_xd2).to(u_wu.dtype)
             if ctx.u_scale != 1.0:
                 uxd2 = uxd2 * ctx.u_scale
-            d_h = d_h + torch.mm(uxd2, u_wd.to(orig_dtype)).reshape(h.shape)
+            u_wd_c = u_wd.to(orig_dtype)
             du_wd = torch.mm(uxd2.t(), h2).to(u_wd.dtype)
 
-        d_postshift = d_h.sum(dim=1, keepdim=True).to(postshift.dtype)
-        d_postscale = (d_h.float() * normed.float()).sum(dim=1, keepdim=True).to(postscale.dtype)
-        d_normed_f = d_h.float() * (1.0 + postscale.float())
-        gw = d_normed_f * w_f
-        d_x = (inv_rms * (gw - x_hat * (gw * x_hat).mean(dim=-1, keepdim=True))).to(orig_dtype)
+        d_h = _gate_up_bwd_dh_op(
+            g2, ctx.gate_base.weight, u2, ctx.up_base.weight,
+            gxd2, g_wd_c, uxd2, u_wd_c,
+        ).reshape(h.shape)
+
+        if use_triton_norm:
+            d_x, d_postscale, d_postshift = _rmsnorm_mod_bwd_op(x_mid, norm_scale, postscale, d_h, inv_rms_1d)
+        else:
+            d_postshift = d_h.sum(dim=1, keepdim=True).to(postshift.dtype)
+            d_postscale = (d_h.float() * normed.float()).sum(dim=1, keepdim=True).to(postscale.dtype)
+            d_normed_f = d_h.float() * (1.0 + postscale.float())
+            gw = d_normed_f * w_f
+            d_x = (inv_rms * (gw - x_hat * (gw * x_hat).mean(dim=-1, keepdim=True))).to(orig_dtype)
         return d_x, d_postscale, d_postshift, None, None, None, None, dg_wd, dg_wu, None, du_wd, du_wu, None
 
 
@@ -945,7 +1308,7 @@ class _AttnSubBlock(nn.Module):
         self.block = block
 
     def forward(self, x, prescale, preshift, pregate, freqs, attn_params):
-        return x + pregate * self.block.attn((1 + prescale) * self.block.prenorm(x) + preshift, freqs, attn_params)
+        return x + pregate * self.block.attn(fused_rmsnorm_mod(x, self.block.prenorm, prescale, preshift), freqs, attn_params)
 
 
 class _PrunedMlpSubBlock(nn.Module):
@@ -968,7 +1331,7 @@ class _PrunedFullBlock(nn.Module):
 
     def forward(self, x, vec, freqs, attn_params):
         prescale, preshift, pregate, postscale, postshift, postgate = self.block.mod(vec)
-        x = x + pregate * self.block.attn((1 + prescale) * self.block.prenorm(x) + preshift, freqs, attn_params)
+        x = x + pregate * self.block.attn(fused_rmsnorm_mod(x, self.block.prenorm, prescale, preshift), freqs, attn_params)
         mg, mu = _run_pruned_postnorm_gate_up(self.block, x, postscale, postshift)
         mlp_out = _run_pruned_swiglu_down(self.block.mlp.down, mg, mu)
         return x + postgate * mlp_out

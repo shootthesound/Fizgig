@@ -54,7 +54,7 @@ import torch.nn.functional as F
 from fizgig.families.compile import CheckpointedBlock, _seq_dynamic
 from fizgig.families.lora import LoRALinear, METER, TRAINABLE
 from fizgig.krea2.bf16_codec import _is_real_cuda_tensor, sm_copy_u8
-from fizgig.krea2.offloading import LoRAStreamOffloader
+from fizgig.krea2.offloading import LoRAStreamOffloader, _wddm_pace_enabled
 
 try:
     import triton
@@ -1053,6 +1053,7 @@ class SwiGLUActivationOffloader:
         self.offload_blocks = set(offload_blocks)
         self.min_bytes = int(min_bytes)
         self.skip_ptrs = set(skip_ptrs or ())
+        self._wddm_pace = _wddm_pace_enabled()
         self.d2h_stream = torch.cuda.Stream(device=self.device)
         self.h2d_stream = h2d_stream if h2d_stream is not None else torch.cuda.Stream(device=self.device)
 
@@ -1185,7 +1186,12 @@ class SwiGLUActivationOffloader:
             if bidx not in self._h2d_waited:
                 ev = self._h2d_done_ev.get(bidx)
                 if ev is not None:
-                    torch.cuda.current_stream().wait_event(ev)
+                    if self._wddm_pace and not ev.query():
+                        # Avoid Windows WDDM stalling compute_stream until the entire queued
+                        # tail on shared h2d_stream drains (+36 ms freeze on block N-3 backward).
+                        ev.synchronize()
+                    else:
+                        torch.cuda.current_stream().wait_event(ev)
                 self._h2d_waited.add(bidx)
             slot_b = self._h2d_slot[bidx]
             off, nbytes, shape, dtype = self._records[bidx][ridx]

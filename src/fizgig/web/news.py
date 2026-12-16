@@ -7,6 +7,19 @@ _ARTICLE = "https://github.com/shootthesound/Fizgig/blob/master/docs/NEWS.md"
 
 NEWS = [
     {
+        "date": "16 Dec 2026",
+        "title": "An Ideogram training crash fixed, and one set of sample prompts for a whole queue",
+        "body": (
+            "Ideogram 4.6 trains again from the smaller download: a run from ComfyUI's int8 file on a card that "
+            "needs block swap stopped at its first step.\n\n"
+            "Write {trigger} in a Samples prompt and each run puts its own trigger word there, so one set of "
+            "prompts serves a whole queue. Also: switching models keeps your preset, and Studio remembers which "
+            "model it renders with."
+        ),
+        "links": [{"text": "Read more", "href": _ARTICLE + "#16-dec-2026-an-ideogram-training-crash-fixed-and-one-set-of-sample-prompts-for-a-whole-queue"},
+                  {"text": "Release notes", "href": "https://github.com/shootthesound/Fizgig/releases/tag/v9.9.7"}],
+    },
+    {
         "date": "11 Dec 2026",
         "keep_until": "2027-01-01",
         "title": "A better Ideogram training adapter, and Krea 2 fine-tuning on a B300",

@@ -1,5 +1,15 @@
 # Fizgig news
 
+## 16 Dec 2026: An Ideogram training crash fixed, and one set of sample prompts for a whole queue
+
+**Ideogram 4.6 trains again from the smaller download.** A run from ComfyUI's int8 file on a card that needs block swap stopped at its first step. That's fixed, and for Qwen Image 2.1's int8 file too.
+
+**`{trigger}` in sample prompts.** Write `{trigger}` in a prompt on the Samples tab and each run puts its own trigger word there, so one set of prompts serves every run in a queue.
+
+**Also:** switching models keeps your preset, Studio remembers which model it renders with, the Learning Rate box says what a bigger dataset needs, and a round of smaller fixes.
+
+[Fizgig v9.9.7 release notes](https://github.com/shootthesound/Fizgig/releases/tag/v9.9.7)
+
 ## 11 Dec 2026: A better Ideogram training adapter, and Krea 2 fine-tuning on a B300
 
 **Ideogram 4.6 gets a better training adapter.** It's smaller (rank 4, 1,000 steps) and gave better likeness, more real skin texture and lighting that follows the prompt more closely. The updater switches you over.

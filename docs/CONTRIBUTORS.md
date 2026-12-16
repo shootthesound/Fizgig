@@ -123,6 +123,9 @@ Windows machines** ([#104](https://github.com/shootthesound/Fizgig/issues/104) â
 in different orders, so picking "GPU 0" could train on a different card. The GPU chooser now
 carries each card's UUID, which is the same across NVML, nvidia-smi and torch.
 
+In v9.9.7, a **resume after the dataset's size changed** takes its place from the epoch, so the step count
+and "Left in epoch" are right ([#460](https://github.com/shootthesound/Fizgig/pull/460)).
+
 ## spaghettified26
 
 [spaghettified26](https://github.com/spaghettified26) added **masked training for MiniMax H3
@@ -146,7 +149,11 @@ longer hangs ([#197](https://github.com/shootthesound/Fizgig/pull/197)), and Ctr
 
 ## knoic
 
-[knoic](https://github.com/knoic) built Krea 2's **Faster block swap (send-only)** ([#403](https://github.com/shootthesound/Fizgig/pull/403), v9.8.7): for LoRA training the swapped blocks are only copied to the card, never back, through a GPU ring that costs no extra VRAM, with the same results. 1.5x on an RTX 5090. In v9.9.3 Krea 2 **compiles with Faster block swap** ([#426](https://github.com/shootthesound/Fizgig/pull/426)), and **Attention without padding** runs each picture's own token count on PyTorch's grouped-query path, 9% faster a step ([#427](https://github.com/shootthesound/Fizgig/pull/427)).
+[knoic](https://github.com/knoic) built Krea 2's **Faster block swap (send-only)** ([#403](https://github.com/shootthesound/Fizgig/pull/403), v9.8.7): for LoRA training the swapped blocks are only copied to the card, never back, through a GPU ring that costs no extra VRAM, with the same results. 1.5x on an RTX 5090. In v9.9.3 Krea 2 **compiles with Faster block swap** ([#426](https://github.com/shootthesound/Fizgig/pull/426)), and **Attention without padding** runs each picture's own token count on PyTorch's grouped-query path, 9% faster a step ([#427](https://github.com/shootthesound/Fizgig/pull/427)). In v9.9.7, Attention without padding **no longer recompiles for every caption length** ([#445](https://github.com/shootthesound/Fizgig/pull/445)).
+
+## rafa-br34
+
+[rafa-br34](https://github.com/rafa-br34) fixed **previews on torch builds without `set_stance`** ([#464](https://github.com/shootthesound/Fizgig/pull/464), v9.9.7): the first preview raised an error there and previews stayed off for the run.
 
 ## vishnuteja7054
 
@@ -243,12 +250,12 @@ Since November:
 - [AlexWolfgangDRG](https://github.com/AlexWolfgangDRG): AMD previews that reserved 30 GB on a 16 GB card ([#404](https://github.com/shootthesound/Fizgig/issues/404)), and the app window when WebView2 breaks ([#406](https://github.com/shootthesound/Fizgig/issues/406))
 - [dkspwndj](https://github.com/dkspwndj): the memory AMD caching held on to ([#389](https://github.com/shootthesound/Fizgig/issues/389))
 - [spinolover](https://github.com/spinolover): block swap slowing down through a run ([#405](https://github.com/shootthesound/Fizgig/issues/405))
-- [AlonDan](https://github.com/AlonDan): drag and drop ([#392](https://github.com/shootthesound/Fizgig/issues/392))
+- [AlonDan](https://github.com/AlonDan): drag and drop ([#392](https://github.com/shootthesound/Fizgig/issues/392)) and the preset kept when you switch models ([#442](https://github.com/shootthesound/Fizgig/issues/442))
 - [axymeus](https://github.com/axymeus): LoRA Royale's sheet of listed epochs and starred epochs ([#401](https://github.com/shootthesound/Fizgig/issues/401))
 - [pomoe136](https://github.com/pomoe136): split backgrounds with LoRA Isolation ([#407](https://github.com/shootthesound/Fizgig/issues/407))
 - [tsk5cb-cmyk](https://github.com/tsk5cb-cmyk): Studio in two tabs ([#395](https://github.com/shootthesound/Fizgig/issues/395))
 - [bkrew](https://github.com/bkrew): auto-recaption that corrects your caption ([#244](https://github.com/shootthesound/Fizgig/issues/244))
-- [CognitiveDiffusion](https://github.com/CognitiveDiffusion): clip captions from several frames ([#351](https://github.com/shootthesound/Fizgig/issues/351)) and Studio's oversized mix saves ([#411](https://github.com/shootthesound/Fizgig/issues/411))
+- [CognitiveDiffusion](https://github.com/CognitiveDiffusion): clip captions from several frames ([#351](https://github.com/shootthesound/Fizgig/issues/351)) and Studio's oversized mix saves ([#411](https://github.com/shootthesound/Fizgig/issues/411)) and the Learning Rate box's hint for bigger datasets ([#461](https://github.com/shootthesound/Fizgig/issues/461))
 - [mart-hill](https://github.com/mart-hill): edited captions after Continue ([#409](https://github.com/shootthesound/Fizgig/issues/409))
 - [sam00778](https://github.com/sam00778): bringing back CAME, which became the Style presets' optimizer ([#416](https://github.com/shootthesound/Fizgig/issues/416))
 - [Aymenbayoss](https://github.com/Aymenbayoss): a Studio save that never finished ([#413](https://github.com/shootthesound/Fizgig/issues/413))
@@ -261,6 +268,9 @@ Since November:
 - [axymeus](https://github.com/axymeus): a missing Turbo LoRA that previews skipped quietly ([#421](https://github.com/shootthesound/Fizgig/issues/421))
 - [DanPli](https://github.com/DanPli): RefMod Toolkit's mod list ([#424](https://github.com/shootthesound/Fizgig/issues/424)), and Prodigy + Schedule-Free with the recipe behind it ([#429](https://github.com/shootthesound/Fizgig/issues/429))
 - [Elzoz92](https://github.com/Elzoz92): updating without other models' files ([#430](https://github.com/shootthesound/Fizgig/issues/430))
+- [elen07zz](https://github.com/elen07zz) and [tj5miniop](https://github.com/tj5miniop): the Ideogram 4.6 run that stopped at its first step, and the log that showed why ([#453](https://github.com/shootthesound/Fizgig/issues/453))
+- [amoszach](https://github.com/amoszach): `{trigger}` in sample prompts ([#455](https://github.com/shootthesound/Fizgig/issues/455))
+- [CoreyCorza](https://github.com/CoreyCorza): the Samples Reference row on Edit LoRAs ([#449](https://github.com/shootthesound/Fizgig/issues/449))
 - WiseDuck (by email): Gizmo's **Prepare a folder** and clips at any audio sample rate
 - u/Obvious-Bad7548 on r/StableDiffusion: the LCM sampler recipe for H3 Image
 

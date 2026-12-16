@@ -786,12 +786,13 @@ class _StagedCopier:
 
 
 def _wddm_pace_enabled() -> bool:
-    """Windows WDDM 1-block CPU pacing for pinned async H2D offloading.
+    """Windows WDDM sliding-window CPU pacing for pinned async H2D offloading.
 
-    On Windows WDDM, letting the CPU enqueue >1 block of cross-stream compute<->copy dependencies
+    On Windows WDDM, letting the CPU enqueue unbounded cross-stream compute<->copy dependencies
     ahead of the GPU causes WDDM's scheduler to flatten adjacent blocks into serial ping-pong
-    barriers. Waiting for the previous block's completion event before submitting the next block
-    restores hardware overlap. Set FIZGIG_WDDM_PACE=0 to disable for A/B testing.
+    barriers. Bounding in-flight blocks to a small sliding window (default 2 via
+    FIZGIG_WDDM_PACE_DEPTH=2) keeps >=1 buffered block in the CUDA queue while preventing WDDM
+    batch flattening. Set FIZGIG_WDDM_PACE=0 to disable for A/B testing.
     """
     import os
     import sys
@@ -903,8 +904,10 @@ class LoRAStreamOffloader:
         self.free_event = [None] * self.B  # slot -> cuda.Event recording when compute finished using the slot
         self._module_cache = {}  # block_idx -> [modules with swap weights]
         self._wddm_pace = bool(use_pinned_memory and _wddm_pace_enabled())
-        self._fwd_pace_ev: Optional[torch.cuda.Event] = None
-        self._bwd_pace_ev: Optional[torch.cuda.Event] = None
+        import os as _os
+        self._pace_depth = max(1, int(_os.environ.get("FIZGIG_WDDM_PACE_DEPTH", "2")))
+        self._fwd_pace_q: list[torch.cuda.Event] = []
+        self._bwd_pace_q: list[torch.cuda.Event] = []
 
         self._wait_ctx = "fwd"  # context tag for wait/load timing ("fwd" while in the forward loop, "bwd" in hooks)
         if self.debug:
@@ -916,10 +919,8 @@ class LoRAStreamOffloader:
             for i, block in enumerate(blocks):
                 if self._wddm_pace and self.is_stream[i]:
                     def _wddm_bwd_pre(_m, _go, _self=self):
-                        ev = _self._bwd_pace_ev
-                        if ev is not None:
-                            ev.synchronize()
-                            _self._bwd_pace_ev = None
+                        while len(_self._bwd_pace_q) >= _self._pace_depth:
+                            _self._bwd_pace_q.pop(0).synchronize()
                         return None
                     self.remove_handles.append(block.register_full_backward_pre_hook(_wddm_bwd_pre))
                 hook = self._create_backward_hook(i)
@@ -1006,8 +1007,8 @@ class LoRAStreamOffloader:
 
     def set_forward_only(self, forward_only: bool):
         self.copier.sync()
-        self._fwd_pace_ev = None
-        self._bwd_pace_ev = None
+        self._fwd_pace_q.clear()
+        self._bwd_pace_q.clear()
         self.forward_only = forward_only
 
     def remove_hooks(self):
@@ -1030,9 +1031,9 @@ class LoRAStreamOffloader:
             if use_pre_hook:
                 if self.is_stream[i]:
                     def _pre(_m, _go, _i=i):
-                        if self._wddm_pace and self._bwd_pace_ev is not None:
-                            self._bwd_pace_ev.synchronize()
-                            self._bwd_pace_ev = None
+                        if self._wddm_pace:
+                            while len(self._bwd_pace_q) >= self._pace_depth:
+                                self._bwd_pace_q.pop(0).synchronize()
                         prev_ctx = self._wait_ctx
                         self._wait_ctx = "bwd"
                         try:
@@ -1047,7 +1048,7 @@ class LoRAStreamOffloader:
                         if j - self.B >= 0:
                             self._load(j - self.B, (j - self.B) % self.B, "bwd")
                         if self._wddm_pace and j > 0:
-                            self._bwd_pace_ev = self.free_event[j % self.B]
+                            self._bwd_pace_q.append(self.free_event[j % self.B])
                         return None
 
                     self.remove_handles.append(block.register_full_backward_pre_hook(_pre))
@@ -1055,10 +1056,8 @@ class LoRAStreamOffloader:
                 continue
             if self._wddm_pace and self.is_stream[i]:
                 def _wddm_bwd_pre(_m, _go, _self=self):
-                    ev = _self._bwd_pace_ev
-                    if ev is not None:
-                        ev.synchronize()
-                        _self._bwd_pace_ev = None
+                    while len(_self._bwd_pace_q) >= _self._pace_depth:
+                        _self._bwd_pace_q.pop(0).synchronize()
                     return None
                 self.remove_handles.append(block.register_full_backward_pre_hook(_wddm_bwd_pre))
             hook = self._create_backward_hook(i)
@@ -1133,8 +1132,8 @@ class LoRAStreamOffloader:
         # after a completed backward pass the ring already holds ranks 0..B-1, so these loads become
         # no-op rebinds (see _load) instead of redundant cold-start transfers.
         self.free_event = [None] * self.B
-        self._fwd_pace_ev = None
-        self._bwd_pace_ev = None
+        self._fwd_pace_q.clear()
+        self._bwd_pace_q.clear()
         self.copier.reset()
         for k in range(self.B):
             self._load(k, k)
@@ -1151,13 +1150,13 @@ class LoRAStreamOffloader:
             return
         ctx = self._wait_ctx
         if ctx == "fwd" and block_idx == self.stream_idx[0]:
-            self._fwd_pace_ev = None
-            self._bwd_pace_ev = None
+            self._fwd_pace_q.clear()
+            self._bwd_pace_q.clear()
             if self.debug:
                 self._dbg_boundary()  # a forward pass is starting -> finalize the previous step's stats
-        elif self._wddm_pace and ctx == "fwd" and self._fwd_pace_ev is not None:
-            self._fwd_pace_ev.synchronize()
-            self._fwd_pace_ev = None
+        elif self._wddm_pace and ctx == "fwd":
+            while len(self._fwd_pace_q) >= self._pace_depth:
+                self._fwd_pace_q.pop(0).synchronize()
         j = self.rank[block_idx]
         slot = j % self.B
         if self.in_slot[slot] != block_idx:
@@ -1214,7 +1213,7 @@ class LoRAStreamOffloader:
             for k in range(self.B):
                 self._load(k, k, "fwd")
         if self._wddm_pace and j + 1 < self.S:
-            self._fwd_pace_ev = self.free_event[j % self.B]
+            self._fwd_pace_q.append(self.free_event[j % self.B])
 
     def _create_backward_hook(self, block_index: int):
         prefetch = self.is_stream[block_index]
@@ -1234,7 +1233,7 @@ class LoRAStreamOffloader:
                     self.wait_for_block(self.stream_idx[j - 1])
                     self._wait_ctx = "fwd"
                 if self._wddm_pace and j > 0:
-                    self._bwd_pace_ev = self.free_event[j % self.B]
+                    self._bwd_pace_q.append(self.free_event[j % self.B])
             elif wait_prev:
                 self._wait_ctx = "bwd"
                 self.wait_for_block(block_index - 1)  # ensure the next block to run is ready

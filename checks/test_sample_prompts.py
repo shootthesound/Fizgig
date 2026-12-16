@@ -128,3 +128,13 @@ def test_every_models_prompts_hint_names_the_placeholder():
         own = " ".join(t for k, t in desc.samples_text if k == "banner")
         assert row["hint"].endswith(form.TRIGGER_HINT), desc.key
         assert not own or row["hint"].startswith(own), desc.key
+
+
+def test_every_models_learning_rate_box_says_what_a_big_dataset_needs():
+    """The Learning Rate box's hint (#461): the presets suit small sets, and a larger one wants a lower rate."""
+    from fizgig.families import form
+    from fizgig.families.registry import training_families
+    for desc in training_families():
+        row = next((r for s in form.form(desc)["sections"] for r in s["rows"] if r and r.get("key") == "LEARNING_RATE"), None)
+        assert row is None or row["hint"] == form.LR_HINT, desc.key
+    assert "under 100 images" in form.LR_HINT and "1e-5" in form.LR_HINT

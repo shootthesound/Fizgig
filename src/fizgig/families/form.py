@@ -305,6 +305,12 @@ SUBJECTS_HINT = ("Each subject is a folder of its own training {files}, with its
 SUBJECTS_PEOPLE_HINT = ("For people: up to 4 work well, with 2 or 3 of them in one picture. With a person the model "
                         "already knows well in the picture too: 2 is reliable, 3 is hit and miss.")
 
+# the Learning Rate box, every model (#461: a 2,000-image set needed a tenth of the preset's rate)
+LR_HINT = ("The presets suit datasets of under 100 images. With a bigger set, each epoch has many more steps, so the "
+           "same rate can push too hard. Try a lower one. From a preset at 1e-4, try 5e-5, and for several hundred "
+           "images or more go as low as 1e-5. From a preset at 5e-5, try 2e-5, then 5e-6. If you use Adaptive LR, "
+           "setting its Min LR to 1e-5 may help, as that gives it room to ease off by itself.")
+
 # the Prompts box's hint ends with this for every model, after the model's own text or the shared one (#455)
 TRIGGER_HINT = ("Write {trigger} where the trigger word goes and each run puts its own in, so one set of prompts "
                 "serves a whole queue.")
@@ -346,7 +352,7 @@ def form(desc):
              note_table=True, full=True, child=True),
         _row("MULTI_CAPTION", "Several captions per picture (one per line)", "check", MULTI_CAPTION_HINT,
              default=False, note_info=True, full=True) if desc.multi_caption else None,
-        _row("LEARNING_RATE", "Learning Rate", default=DEFAULTS["LEARNING_RATE"]),
+        _row("LEARNING_RATE", "Learning Rate", hint=LR_HINT, default=DEFAULTS["LEARNING_RATE"]),
     ]
     if desc.adaptive_lr:
         params += [

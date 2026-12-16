@@ -122,6 +122,68 @@ class TestBF16StreamCompress(unittest.TestCase):
                     )
                 )
 
+    def test_huff8_codec_bit_exact_and_fallback(self):
+        if not (torch.cuda.is_available() and bf16_codec.triton_unpack_available()):
+            self.skipTest("CUDA + Triton required for huff8 codec test")
+        torch.manual_seed(42)
+        chunk = bf16_codec.HUFF_CHUNK_ELEMS
+        specials = [0x0000, -0x8000, 0x0001, -0x7FFF, 0x7F80, -0x80, 0x7FC0, -0x40, 0x7F7F, -0x81]
+
+        # Test multi-wave in-place GPU unpack + CPU decompress on both exact-chunk and remainder sizes.
+        for n_elems in (12 * chunk, 14 * chunk + 778):
+            w = (torch.randn(n_elems, dtype=torch.float32) * 0.02).to(torch.bfloat16)
+            raw_i16 = w.view(torch.int16).clone()
+            for idx, val in enumerate(specials):
+                raw_i16[idx * 4099] = val
+                raw_i16[n_elems - 1 - idx] = val
+            orig_cpu = raw_i16.view(torch.uint8).contiguous()
+            orig_gpu = orig_cpu.cuda()
+
+            # Force multi-wave unpack by capping _TAIL_BUDGET_BYTES to ~4 chunks (tail_chunks ~ 5 < n_tiles).
+            with mock.patch.object(bf16_codec, "_TAIL_BUDGET_BYTES", 4 * bf16_codec.HUFF_CHUNK_OUT_BYTES):
+                with mock.patch.dict(os.environ, {"FIZGIG_BF16_WEIGHT_CODEC": "huff"}):
+                    comp = bf16_codec.compress_bf16_flat(orig_gpu)
+                self.assertEqual(comp.codec, "huff8")
+                self.assertLess(comp.compressed_nbytes, comp.raw_nbytes * 0.72)
+                self.assertLess(comp.tail_chunks, comp.n_tiles)
+
+                # GPU in-place wave unpack
+                scratch_g = torch.empty(comp.scratch_nbytes, dtype=torch.uint8, device="cuda")
+                dst_g = torch.empty_like(orig_gpu)
+                self.assertTrue(
+                    bf16_codec.verify_block_roundtrip(comp, orig_gpu, scratch_g, dst_g),
+                    f"huff8 GPU roundtrip mismatch for n_elems={n_elems}",
+                )
+
+                # CPU NumPy decompress (used by offloader.release())
+                out_cpu = bf16_codec.decompress_block_to_cpu(comp)
+                self.assertTrue(
+                    torch.equal(out_cpu, orig_cpu),
+                    f"huff8 CPU decompress mismatch for n_elems={n_elems}",
+                )
+
+        # Single-exponent corner case (1-bit codes -> minimum words/lane, tests w_idx < max_w guard).
+        ones_gpu = torch.ones(10 * chunk + 12, dtype=torch.bfloat16, device="cuda").view(torch.uint8).contiguous()
+        with mock.patch.object(bf16_codec, "_TAIL_BUDGET_BYTES", 4 * bf16_codec.HUFF_CHUNK_OUT_BYTES):
+            with mock.patch.dict(os.environ, {"FIZGIG_BF16_WEIGHT_CODEC": "huff"}):
+                comp_ones = bf16_codec.compress_bf16_flat(ones_gpu)
+            self.assertEqual(comp_ones.codec, "huff8")
+            self.assertTrue(
+                bf16_codec.verify_block_roundtrip(
+                    comp_ones,
+                    ones_gpu,
+                    torch.empty(comp_ones.scratch_nbytes, dtype=torch.uint8, device="cuda"),
+                    torch.empty_like(ones_gpu),
+                )
+            )
+            self.assertTrue(torch.equal(bf16_codec.decompress_block_to_cpu(comp_ones), ones_gpu.cpu()))
+
+        # Explicit 4bit override must select 4bit codec cleanly.
+        with mock.patch.dict(os.environ, {"FIZGIG_BF16_WEIGHT_CODEC": "4bit"}):
+            comp_4b = bf16_codec.compress_bf16_flat(ones_gpu)
+        self.assertEqual(comp_4b.codec, "4bit")
+        self.assertTrue(torch.equal(bf16_codec.decompress_block_to_cpu(comp_4b), ones_gpu.cpu()))
+
     def test_stream_offloader_compressed_bit_exact_and_release(self):
         for ring_size in (2, 3):
             for pinned in (False, True):

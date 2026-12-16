@@ -30,6 +30,8 @@ H2D DMA completes (decoupling PCIe Copy Engine 100% from SM execution):
 
 from __future__ import annotations
 
+import heapq
+import os
 from dataclasses import dataclass
 from typing import Optional
 
@@ -51,8 +53,26 @@ TILE_ELEMS = TILE_LANES * 8       # 1024 elements
 TILE_IN_BYTES = TILE_LANES * 12   # 1536 bytes: [1024B sm | 512B exp4]
 TILE_OUT_BYTES = TILE_ELEMS * 2   # 2048 bytes: 1024 BF16 outputs
 
+# Per-chunk 8-bit-capped canonical Huffman BF16 weight codec (~67.5-68.2% vs 75.1% for 4-bit)
+HUFF_LANES = 128
+HUFF_GPL = 128                                    # 128 groups * 4 elems = 512 elems/lane
+HUFF_CHUNK_ELEMS = HUFF_LANES * HUFF_GPL * 4      # 65,536 BF16 elems per chunk
+HUFF_CHUNK_SM_I32 = HUFF_CHUNK_ELEMS // 4         # 16,384 int32s (64 KiB sm per chunk)
+HUFF_CHUNK_OUT_BYTES = HUFF_CHUNK_ELEMS * 2       # 131,072 bytes (128 KiB raw BF16 per chunk)
+HUFF_MAX_WORDS = HUFF_GPL + 4                     # 132 uint32 words max per lane
+
 _PACK_SLICE_ELEMS = 16_777_216    # 16384 tiles = 32 MiB BF16 per sub-slice (keeps setup VRAM <160 MiB)
 _TAIL_BUDGET_BYTES = 16 * 1024 * 1024  # <= 16 MiB scratch for the final prefix tiles
+
+
+def bf16_weight_huffman_enabled() -> bool:
+    """True when 8-bit-capped canonical Huffman BF16 weight compression is enabled (default on CUDA+Triton)."""
+    env = os.environ.get("FIZGIG_BF16_WEIGHT_CODEC", "").strip().lower()
+    if env in ("4bit", "tiled", "0", "off", "false"):
+        return False
+    if env in ("huff", "huff8", "1", "on", "true"):
+        return True
+    return _HAS_TRITON
 
 
 if _HAS_TRITON:
@@ -116,18 +136,24 @@ def _tail_limit_tiles(n_tiles: int) -> int:
 
 @dataclass
 class CompressedBlock:
-    """Single contiguous tiled compressed buffer for one streaming transformer block."""
+    """Single contiguous compressed buffer for one streaming transformer block (``4bit`` or ``huff8``)."""
 
     packed: torch.Tensor      # 1D contiguous uint8 (pinned or pageable CPU)
     raw_nbytes: int           # uncompressed flat byte length (2 * n_elems, multiple of 4)
     n_elems: int              # number of BF16 elements (even, >= 2)
-    e_base: int               # base exponent of contiguous 15-code window [e_base .. e_base + 14]
-    n_tiles: int              # number of full 1024-element tiles (n_elems // TILE_ELEMS)
-    rem_elems: int            # trailing elements < TILE_ELEMS (even)
-    off_rem_exp4: int         # byte offset of rem_exp4 in packed (when rem_elems > 0)
+    e_base: int               # base exponent of contiguous 15-code window (for 4bit codec)
+    n_tiles: int              # number of full tiles (4bit) or full 64K-elem chunks (huff8)
+    rem_elems: int            # trailing elements < tile/chunk size (even)
+    off_rem_exp4: int         # byte offset of rem_exp4 (4bit) or rem_raw (huff8)
     off_idx: int              # byte offset of esc_idx (int32[n_esc]) in packed
     off_val: int              # byte offset of esc_val (int16[n_esc]) in packed
     n_esc: int                # number of escaped BF16 elements
+    codec: str = "4bit"       # "4bit" (1024-elem fixed tiles) or "huff8" (64K-elem canonical Huffman)
+    chunks_nbytes: int = 0    # (huff8) byte length of packed chunk stream before metadata
+    off_lut: int = 0          # (huff8) byte offset of uint16[256] decode LUT
+    off_coff: int = 0         # (huff8) byte offset of int32[n_tiles + 1] chunk u32 offsets
+    tail_chunks: int = 0      # (huff8) prefix chunk count copied into scratch for final wave
+    chunk_u32_off_cpu: Optional[list[int]] = None  # (huff8) CPU copy of chunk u32 offsets for zero-sync waves
 
     @property
     def compressed_nbytes(self) -> int:
@@ -135,6 +161,8 @@ class CompressedBlock:
 
     @property
     def tiled_nbytes(self) -> int:
+        if self.codec == "huff8":
+            return self.chunks_nbytes
         return self.n_tiles * TILE_IN_BYTES
 
     @property
@@ -143,6 +171,9 @@ class CompressedBlock:
 
     @property
     def scratch_nbytes(self) -> int:
+        if self.codec == "huff8" and self.chunk_u32_off_cpu is not None:
+            tail_bytes = self.chunk_u32_off_cpu[self.tail_chunks] * 4
+            return _align16(self.meta_nbytes) + _align16(tail_bytes)
         tail_bytes = _tail_limit_tiles(self.n_tiles) * TILE_IN_BYTES
         return _align16(self.meta_nbytes) + _align16(tail_bytes)
 
@@ -246,6 +277,400 @@ if _HAS_TRITON:
         idx = tl.load(esc_idx_ptr + offs, mask=mask, other=0)
         val = tl.load(esc_val_ptr + offs, mask=mask, other=0)
         tl.store(out_i16_ptr + idx, val, mask=mask)
+
+    @triton.jit
+    def _huff_encode_vec4_kernel(
+        src_i64_ptr,            # int64[N // 4]: 4 BF16 elems per load
+        sm_i32_ptr,             # int32[N // 4]: 4 sm bytes per store
+        exp_to_sym_ptr,         # uint8[256]
+        sym_code_ptr,           # uint16[16]
+        sym_len_ptr,            # uint8[16]
+        bit_out_ptr,            # uint32[n_chunks * LANES * MAX_WORDS]
+        lane_words_ptr,         # uint16[n_chunks * LANES]
+        n_chunks,
+        LANES: tl.constexpr,
+        GROUPS_PER_LANE: tl.constexpr,
+        MAX_WORDS: tl.constexpr,
+    ):
+        cid = tl.program_id(0).to(tl.int64)
+        if cid >= n_chunks:
+            return
+        lane = tl.arange(0, LANES).to(tl.int64)
+        base_g = cid * (LANES * GROUPS_PER_LANE)
+        out_word_base = (cid * LANES + lane) * MAX_WORDS
+
+        bitbuf = tl.zeros((LANES,), dtype=tl.uint64)
+        nbits = tl.zeros((LANES,), dtype=tl.int32)
+        wpos = tl.zeros((LANES,), dtype=tl.int32)
+
+        for g in range(GROUPS_PER_LANE):
+            g_idx = base_g + g * LANES + lane
+            w = tl.load(src_i64_ptr + g_idx).to(tl.uint64)
+            u0 = (w & 0xFFFF).to(tl.uint32)
+            u1 = ((w >> 16) & 0xFFFF).to(tl.uint32)
+            u2 = ((w >> 32) & 0xFFFF).to(tl.uint32)
+            u3 = ((w >> 48) & 0xFFFF).to(tl.uint32)
+
+            s0 = ((u0 >> 8) & 0x80) | (u0 & 0x7F)
+            s1 = ((u1 >> 8) & 0x80) | (u1 & 0x7F)
+            s2 = ((u2 >> 8) & 0x80) | (u2 & 0x7F)
+            s3 = ((u3 >> 8) & 0x80) | (u3 & 0x7F)
+            sm4 = (s0 | (s1 << 8) | (s2 << 16) | (s3 << 24)).to(tl.int32)
+            tl.store(sm_i32_ptr + g_idx, sm4)
+
+            sym0 = tl.load(exp_to_sym_ptr + ((u0 >> 7) & 0xFF).to(tl.int32)).to(tl.int32)
+            bitbuf = bitbuf | (tl.load(sym_code_ptr + sym0).to(tl.uint64) << nbits.to(tl.uint64))
+            nbits = nbits + tl.load(sym_len_ptr + sym0).to(tl.int32)
+
+            sym1 = tl.load(exp_to_sym_ptr + ((u1 >> 7) & 0xFF).to(tl.int32)).to(tl.int32)
+            bitbuf = bitbuf | (tl.load(sym_code_ptr + sym1).to(tl.uint64) << nbits.to(tl.uint64))
+            nbits = nbits + tl.load(sym_len_ptr + sym1).to(tl.int32)
+
+            sym2 = tl.load(exp_to_sym_ptr + ((u2 >> 7) & 0xFF).to(tl.int32)).to(tl.int32)
+            bitbuf = bitbuf | (tl.load(sym_code_ptr + sym2).to(tl.uint64) << nbits.to(tl.uint64))
+            nbits = nbits + tl.load(sym_len_ptr + sym2).to(tl.int32)
+
+            sym3 = tl.load(exp_to_sym_ptr + ((u3 >> 7) & 0xFF).to(tl.int32)).to(tl.int32)
+            bitbuf = bitbuf | (tl.load(sym_code_ptr + sym3).to(tl.uint64) << nbits.to(tl.uint64))
+            nbits = nbits + tl.load(sym_len_ptr + sym3).to(tl.int32)
+
+            flush = nbits >= 32
+            tl.store(bit_out_ptr + out_word_base + wpos.to(tl.int64), (bitbuf & 0xFFFFFFFF).to(tl.uint32), mask=flush)
+            bitbuf = tl.where(flush, bitbuf >> 32, bitbuf)
+            nbits = tl.where(flush, nbits - 32, nbits)
+            wpos = wpos + flush.to(tl.int32)
+
+        has_rem = nbits > 0
+        tl.store(bit_out_ptr + out_word_base + wpos.to(tl.int64), (bitbuf & 0xFFFFFFFF).to(tl.uint32), mask=has_rem)
+        wpos = wpos + has_rem.to(tl.int32)
+        tl.store(lane_words_ptr + cid * LANES + lane, wpos.to(tl.uint16))
+
+    @triton.jit
+    def _huff_pack_perchunk_kernel(
+        sm_i32_ptr,             # int32[n_chunks * LANES * GROUPS_PER_LANE]
+        bit_tmp_ptr,            # uint32[n_chunks * LANES * MAX_WORDS]
+        lane_words_ptr,         # uint16[n_chunks * LANES]
+        chunk_u32_off_ptr,      # int32[n_chunks + 1]: u32 offset of each chunk in packed_u32
+        chunk_maxw_ptr,         # uint16[n_chunks]: max words (>= 2) per lane in this chunk
+        packed_u32_ptr,         # uint32[total_chunk_u32s]
+        n_chunks,
+        LANES: tl.constexpr,
+        GROUPS_PER_LANE: tl.constexpr,
+        MAX_WORDS: tl.constexpr,
+    ):
+        cid = tl.program_id(0).to(tl.int64)
+        if cid >= n_chunks:
+            return
+        lane = tl.arange(0, LANES).to(tl.int64)
+        dst_base = tl.load(chunk_u32_off_ptr + cid).to(tl.int64)
+        sm_base = cid * (LANES * GROUPS_PER_LANE)
+        for g in range(GROUPS_PER_LANE):
+            val = tl.load(sm_i32_ptr + sm_base + g * LANES + lane).to(tl.uint32)
+            tl.store(packed_u32_ptr + dst_base + g * LANES + lane, val)
+        bit_dst = dst_base + (LANES * GROUPS_PER_LANE)
+        src_base = (cid * LANES + lane) * MAX_WORDS
+        nw = tl.load(lane_words_ptr + cid * LANES + lane).to(tl.int32)
+        max_w = tl.load(chunk_maxw_ptr + cid).to(tl.int32)
+        for w in range(max_w):
+            bval = tl.load(bit_tmp_ptr + src_base + w, mask=(w < nw), other=0)
+            tl.store(packed_u32_ptr + bit_dst + w * LANES + lane, bval)
+
+    @triton.jit
+    def _huff_decode_wave_kernel(
+        dst_i64_ptr,            # int64[n_chunks * LANES * GROUPS_PER_LANE] output BF16
+        src_u32_ptr,            # uint32 view of ring_flat (or tail scratch when decoding prefix)
+        chunk_u32_off_ptr,      # int32[n_chunks + 1] (rescued in scratch)
+        lut_u16_ptr,            # uint16[256] (rescued in scratch): (clen << 8) | exp_byte
+        lo_chunk,               # int32: first chunk index in this wave
+        n_wave_chunks,          # int32: number of chunks in this wave
+        LANES: tl.constexpr,
+        GROUPS_PER_LANE: tl.constexpr,
+    ):
+        tid = tl.program_id(0)
+        if tid >= n_wave_chunks:
+            return
+        cid = (lo_chunk + tid).to(tl.int64)
+        lane = tl.arange(0, LANES)
+        lane = tl.max_contiguous(tl.multiple_of(lane, LANES), LANES).to(tl.int64)
+        base_g = cid * (LANES * GROUPS_PER_LANE)
+        chunk_base = tl.load(chunk_u32_off_ptr + cid).to(tl.int64)
+        chunk_end = tl.load(chunk_u32_off_ptr + cid + 1).to(tl.int64)
+        max_w = (chunk_end - chunk_base - (LANES * GROUPS_PER_LANE)) // LANES
+        sm_base = chunk_base
+        bit_base = chunk_base + (LANES * GROUPS_PER_LANE) + lane
+
+        w0 = tl.load(src_u32_ptr + bit_base, eviction_policy="evict_first").to(tl.uint64)
+        w1 = tl.load(src_u32_ptr + bit_base + LANES, eviction_policy="evict_first").to(tl.uint64)
+        bitbuf = w0 | (w1 << 32)
+        nbits = tl.full((LANES,), 64, dtype=tl.int32)
+        w_idx = tl.full((LANES,), 2, dtype=tl.int64)
+
+        for g in range(GROUPS_PER_LANE):
+            sm4 = tl.load(src_u32_ptr + sm_base + g * LANES + lane, eviction_policy="evict_first")
+
+            t0 = tl.load(lut_u16_ptr + (bitbuf & 0xFF).to(tl.int32), eviction_policy="evict_last").to(tl.uint32)
+            e0 = t0 & 0xFF; cl0 = (t0 >> 8).to(tl.int32)
+            bitbuf = bitbuf >> cl0.to(tl.uint64); nbits = nbits - cl0
+
+            t1 = tl.load(lut_u16_ptr + (bitbuf & 0xFF).to(tl.int32), eviction_policy="evict_last").to(tl.uint32)
+            e1 = t1 & 0xFF; cl1 = (t1 >> 8).to(tl.int32)
+            bitbuf = bitbuf >> cl1.to(tl.uint64); nbits = nbits - cl1
+
+            t2 = tl.load(lut_u16_ptr + (bitbuf & 0xFF).to(tl.int32), eviction_policy="evict_last").to(tl.uint32)
+            e2 = t2 & 0xFF; cl2 = (t2 >> 8).to(tl.int32)
+            bitbuf = bitbuf >> cl2.to(tl.uint64); nbits = nbits - cl2
+
+            t3 = tl.load(lut_u16_ptr + (bitbuf & 0xFF).to(tl.int32), eviction_policy="evict_last").to(tl.uint32)
+            e3 = t3 & 0xFF; cl3 = (t3 >> 8).to(tl.int32)
+            bitbuf = bitbuf >> cl3.to(tl.uint64); nbits = nbits - cl3
+
+            if g < GROUPS_PER_LANE - 1:
+                need = (nbits <= 32) & (w_idx < max_w)
+                nxt = tl.load(
+                    src_u32_ptr + bit_base + w_idx * LANES,
+                    mask=need,
+                    other=0,
+                    eviction_policy="evict_first",
+                ).to(tl.uint64)
+                bitbuf = tl.where(need, bitbuf | (nxt << nbits.to(tl.uint64)), bitbuf)
+                nbits = tl.where(need, nbits + 32, nbits)
+                w_idx = w_idx + need.to(tl.int64)
+
+            s0 = sm4 & 0xFF; s1 = (sm4 >> 8) & 0xFF; s2 = (sm4 >> 16) & 0xFF; s3 = (sm4 >> 24) & 0xFF
+            b0 = ((s0 & 0x80) << 8) | (e0 << 7) | (s0 & 0x7F)
+            b1 = ((s1 & 0x80) << 8) | (e1 << 7) | (s1 & 0x7F)
+            b2 = ((s2 & 0x80) << 8) | (e2 << 7) | (s2 & 0x7F)
+            b3 = ((s3 & 0x80) << 8) | (e3 << 7) | (s3 & 0x7F)
+            out64 = (
+                b0.to(tl.uint64)
+                | (b1.to(tl.uint64) << 16)
+                | (b2.to(tl.uint64) << 32)
+                | (b3.to(tl.uint64) << 48)
+            ).to(tl.int64)
+            tl.store(dst_i64_ptr + base_g + g * LANES + lane, out64, eviction_policy="evict_first")
+
+
+def _build_length_limited_huffman(counts_16: list[int], max_bits: int = 8) -> tuple[list[int], list[int], list[int]]:
+    """Build 8-bit-capped canonical Huffman codes for 16 symbols (top-15 exponents + 1 escape).
+
+    Returns ``(codes_lsb[16], lens[16], lut_u16[256])`` where ``lut_u16[peek8] = (len << 8) | sym``.
+    """
+    n = len(counts_16)
+    freqs = [(max(1, int(counts_16[i])), i) for i in range(n)]
+    heap = [[w, [s]] for w, s in freqs]
+    heapq.heapify(heap)
+    lens = [0] * n
+    while len(heap) > 1:
+        lo = heapq.heappop(heap)
+        hi = heapq.heappop(heap)
+        for s in lo[1]:
+            lens[s] += 1
+        for s in hi[1]:
+            lens[s] += 1
+        heapq.heappush(heap, [lo[0] + hi[0], lo[1] + hi[1]])
+
+    kraft_cap = 1 << max_bits
+    if max(lens) > max_bits:
+        lens = [min(l, max_bits) for l in lens]
+        while sum(1 << (max_bits - l) for l in lens) > kraft_cap:
+            best = min((i for i in range(n) if lens[i] < max_bits), key=lambda i: counts_16[i])
+            lens[best] += 1
+        while True:
+            rem = kraft_cap - sum(1 << (max_bits - l) for l in lens)
+            cands = [i for i in range(n) if lens[i] > 1 and (1 << (max_bits - lens[i])) <= rem]
+            if not cands:
+                break
+            best = max(cands, key=lambda i: counts_16[i])
+            lens[best] -= 1
+
+    order = sorted(range(n), key=lambda i: (lens[i], i))
+    codes_msb = [0] * n
+    code = 0
+    prev_l = 0
+    for s in order:
+        l = lens[s]
+        code <<= l - prev_l
+        codes_msb[s] = code
+        code += 1
+        prev_l = l
+
+    codes_lsb = [0] * n
+    for s in range(n):
+        c, l = codes_msb[s], lens[s]
+        r = 0
+        for _ in range(l):
+            r = (r << 1) | (c & 1)
+            c >>= 1
+        codes_lsb[s] = r
+
+    lut = [0] * 256
+    for s in range(n):
+        l = lens[s]
+        c = codes_lsb[s]
+        step = 1 << l
+        for hi in range(0, 256, step):
+            lut[hi | c] = (l << 8) | s
+    return codes_lsb, lens, lut
+
+
+@torch.no_grad()
+def _compress_bf16_huff8_gpu(
+    flat_u8: torch.Tensor,
+    *,
+    pin_memory: bool = False,
+    pin_device: Optional[torch.device] = None,
+    allocator=None,
+) -> Optional[CompressedBlock]:
+    """Compress a GPU-resident BF16 weight block using per-chunk 8-bit canonical Huffman (~67.8-68.2%).
+
+    Returns ``None`` if the block is too small, OOMs temporary workspace, or doesn't strictly beat
+    4-bit tiled compression (allowing seamless fallback to ``4bit``).
+    """
+    if not (_HAS_TRITON and _is_real_cuda_tensor(flat_u8) and (flat_u8.data_ptr() % 8 == 0)):
+        return None
+    raw_nbytes = int(flat_u8.numel())
+    n_total = raw_nbytes // 2
+    n_chunks = n_total // HUFF_CHUNK_ELEMS
+    if n_chunks < 4:
+        return None
+    chunked_elems = n_chunks * HUFF_CHUNK_ELEMS
+    rem_elems = n_total - chunked_elems
+    device = flat_u8.device
+
+    try:
+        flat_i16 = flat_u8.view(torch.int16)
+        chunk_i16 = flat_i16[:chunked_elems]
+        chunk_i64 = chunk_i16.view(torch.int64)
+
+        # 1. Exponent histogram on GPU (sliced to keep temporary VRAM low).
+        counts = torch.zeros(256, dtype=torch.int64, device=device)
+        step = max(HUFF_CHUNK_ELEMS, (_PACK_SLICE_ELEMS // HUFF_CHUNK_ELEMS) * HUFF_CHUNK_ELEMS)
+        for s in range(0, chunked_elems, step):
+            sub = chunk_i16[s : min(chunked_elems, s + step)]
+            exp_s = ((sub.to(torch.int32) & 0xFFFF) >> 7) & 0xFF
+            counts += torch.bincount(exp_s, minlength=256)
+        counts_cpu = counts.cpu()
+        top15_vals, top15_idx = torch.topk(counts_cpu, 15)
+        esc_cnt_est = int(chunked_elems - top15_vals.sum().item())
+        counts_16 = [int(top15_vals[i]) for i in range(15)] + [max(1, esc_cnt_est)]
+        codes_lsb, lens, lut_sym = _build_length_limited_huffman(counts_16, max_bits=8)
+
+        sym_to_exp = [int(top15_idx[i]) for i in range(15)] + [0]
+        lut_exp_list = [((v & 0xFF00) | sym_to_exp[v & 0xFF]) for v in lut_sym]
+        exp_to_sym = [15] * 256
+        for i in range(15):
+            exp_to_sym[int(top15_idx[i])] = i
+
+        e2s_gpu = torch.tensor(exp_to_sym, dtype=torch.uint8, device=device)
+        sc_gpu = torch.tensor(codes_lsb, dtype=torch.uint16, device=device)
+        sl_gpu = torch.tensor(lens, dtype=torch.uint8, device=device)
+        lut_cpu = torch.tensor(lut_exp_list, dtype=torch.uint16, device="cpu")
+
+        # 2. GPU Huffman encode all chunks + find exact per-chunk max words.
+        sm_i32 = torch.empty(chunked_elems // 4, dtype=torch.int32, device=device)
+        bit_tmp = torch.empty(n_chunks * HUFF_LANES * HUFF_MAX_WORDS, dtype=torch.uint32, device=device)
+        lane_words = torch.empty(n_chunks * HUFF_LANES, dtype=torch.uint16, device=device)
+        _huff_encode_vec4_kernel[(n_chunks,)](
+            chunk_i64, sm_i32, e2s_gpu, sc_gpu, sl_gpu,
+            bit_tmp, lane_words, n_chunks,
+            LANES=HUFF_LANES, GROUPS_PER_LANE=HUFF_GPL, MAX_WORDS=HUFF_MAX_WORDS, num_warps=4,
+        )
+
+        # Guarantee >= 2 words/lane per chunk so 64-bit preload never reads past chunk boundary.
+        chunk_maxw = lane_words.to(torch.int32).view(n_chunks, HUFF_LANES).max(dim=1).values.clamp_min(2)
+        chunk_u32_lens = HUFF_CHUNK_SM_I32 + chunk_maxw * HUFF_LANES
+        chunk_u32_off = torch.empty(n_chunks + 1, dtype=torch.int32, device=device)
+        chunk_u32_off[0] = 0
+        chunk_u32_off[1:] = chunk_u32_lens.cumsum(0)
+        chunk_u32_off_cpu = chunk_u32_off.cpu().tolist()
+        total_chunk_u32 = int(chunk_u32_off_cpu[-1])
+        chunks_nbytes = total_chunk_u32 * 4
+
+        # Verify strictly shrinking in-place wave invariant & genuine savings over 4-bit (~0.751).
+        tail_chunks = 1
+        for c in range(1, n_chunks + 1):
+            if chunk_u32_off_cpu[c] * 4 <= _TAIL_BUDGET_BYTES:
+                tail_chunks = c
+            else:
+                break
+        if tail_chunks < n_chunks:
+            for c in range(tail_chunks + 1, n_chunks + 1):
+                if chunk_u32_off_cpu[c] * 4 > (c - 1) * HUFF_CHUNK_OUT_BYTES:
+                    return None
+        if chunks_nbytes >= int(chunked_elems * 2 * 0.735):
+            return None
+
+        # 3. Collect escaped indices & verbatim BF16 values (sliced).
+        idx_parts = []
+        val_parts = []
+        for s in range(0, chunked_elems, step):
+            s_end = min(chunked_elems, s + step)
+            sub = chunk_i16[s:s_end]
+            exp_s = ((sub.to(torch.int32) & 0xFFFF) >> 7) & 0xFF
+            esc_local = torch.nonzero(e2s_gpu[exp_s] == 15, as_tuple=False).flatten()
+            if esc_local.numel() > 0:
+                idx_parts.append((esc_local.to(torch.int32) + s).cpu())
+                val_parts.append(sub.index_select(0, esc_local).cpu())
+        n_esc = sum(int(p.numel()) for p in idx_parts)
+
+        # 4. Pack per-chunk [sm | interleaved compact_u32] into contiguous GPU buffer and copy to CPU.
+        packed_chunks_u32 = torch.empty(total_chunk_u32, dtype=torch.uint32, device=device)
+        _huff_pack_perchunk_kernel[(n_chunks,)](
+            sm_i32, bit_tmp, lane_words, chunk_u32_off, chunk_maxw.to(torch.uint16),
+            packed_chunks_u32, n_chunks,
+            LANES=HUFF_LANES, GROUPS_PER_LANE=HUFF_GPL, MAX_WORDS=HUFF_MAX_WORDS, num_warps=4,
+        )
+        del sm_i32, bit_tmp, lane_words, chunk_maxw, chunk_u32_lens
+
+        off_lut = chunks_nbytes
+        off_coff = _align16(off_lut + 512)
+        off_rem = _align16(off_coff + (n_chunks + 1) * 4)
+        off_idx = _align16(off_rem + 2 * rem_elems)
+        off_val = _align16(off_idx + 4 * n_esc)
+        packed_nbytes = _align16(off_val + 2 * n_esc)
+
+        packed = (
+            allocator(packed_nbytes)
+            if allocator is not None
+            else _alloc_cpu_u8(packed_nbytes, pin_memory=pin_memory, pin_device=pin_device)
+        )
+        packed[:chunks_nbytes].copy_(packed_chunks_u32.view(torch.uint8))
+        del packed_chunks_u32
+        packed[off_lut : off_lut + 512].view(torch.uint16).copy_(lut_cpu)
+        packed[off_coff : off_coff + (n_chunks + 1) * 4].view(torch.int32).copy_(chunk_u32_off.cpu())
+        if rem_elems > 0:
+            packed[off_rem : off_rem + 2 * rem_elems].copy_(flat_u8[chunked_elems * 2 : raw_nbytes].cpu())
+        if n_esc > 0:
+            dst_idx = packed[off_idx : off_idx + 4 * n_esc].view(torch.int32)
+            dst_val = packed[off_val : off_val + 2 * n_esc].view(torch.int16)
+            pos = 0
+            for ip, vp in zip(idx_parts, val_parts):
+                n = int(ip.numel())
+                dst_idx[pos : pos + n].copy_(ip)
+                dst_val[pos : pos + n].copy_(vp)
+                pos += n
+
+        return CompressedBlock(
+            packed=packed,
+            raw_nbytes=raw_nbytes,
+            n_elems=n_total,
+            e_base=0,
+            n_tiles=n_chunks,
+            rem_elems=rem_elems,
+            off_rem_exp4=off_rem,
+            off_idx=off_idx,
+            off_val=off_val,
+            n_esc=n_esc,
+            codec="huff8",
+            chunks_nbytes=chunks_nbytes,
+            off_lut=off_lut,
+            off_coff=off_coff,
+            tail_chunks=tail_chunks,
+            chunk_u32_off_cpu=chunk_u32_off_cpu,
+        )
+    except torch.cuda.OutOfMemoryError:
+        torch.cuda.empty_cache()
+        return None
 
 
 @torch.no_grad()
@@ -374,6 +799,16 @@ def compress_bf16_flat(
     raw_nbytes = int(flat_u8.numel())
     if raw_nbytes == 0 or (raw_nbytes % 4) != 0:
         raise ValueError(f"flat_u8 length must be a positive multiple of 4 bytes, got {raw_nbytes}")
+
+    if e_base is None and bf16_weight_huffman_enabled():
+        huff_blk = _compress_bf16_huff8_gpu(
+            flat_u8,
+            pin_memory=pin_memory,
+            pin_device=pin_device,
+            allocator=allocator,
+        )
+        if huff_blk is not None:
+            return huff_blk
 
     if e_base is None:
         e_base, _ = find_optimal_ebase(flat_u8)
@@ -537,6 +972,89 @@ def unpack_block_inplace(
     """
     meta_len = block.meta_nbytes
     off_tail = _align16(meta_len)
+    if block.codec == "huff8":
+        if block.chunk_u32_off_cpu is None:
+            raise ValueError("huff8 CompressedBlock missing chunk_u32_off_cpu")
+        tail_chunks = block.tail_chunks
+        tail_bytes = block.chunk_u32_off_cpu[tail_chunks] * 4
+        if scratch_u8.numel() < off_tail + tail_bytes:
+            raise ValueError(f"scratch_u8 too small: need {off_tail + tail_bytes}, got {scratch_u8.numel()}")
+        chunks_nbytes = block.chunks_nbytes
+        meta_dst = scratch_u8[:meta_len]
+        if meta_len > 0:
+            sm_copy_u8(meta_dst, ring_flat_u8[chunks_nbytes : block.compressed_nbytes])
+
+        rel_lut = block.off_lut - chunks_nbytes
+        rel_coff = block.off_coff - chunks_nbytes
+        lut_sc = meta_dst[rel_lut : rel_lut + 512].view(torch.uint16)
+        coff_sc = meta_dst[rel_coff : rel_coff + (block.n_tiles + 1) * 4].view(torch.int32)
+
+        use_triton = _HAS_TRITON and _is_real_cuda_tensor(ring_flat_u8) and _is_real_cuda_tensor(scratch_u8)
+        if not use_triton:
+            # Fallback via CPU decode if invoked on simgpu/CPU
+            ring_flat_u8[: block.raw_nbytes].copy_(decompress_block_to_cpu(block).to(ring_flat_u8.device))
+            return
+
+        out_i64 = ring_flat_u8[: block.n_tiles * HUFF_CHUNK_OUT_BYTES].view(torch.int64)
+        ring_u32 = ring_flat_u8[: block.raw_nbytes].view(torch.uint32)
+
+        hi = block.n_tiles
+        while hi > tail_chunks:
+            lo = max(
+                tail_chunks,
+                (block.chunk_u32_off_cpu[hi] * 4 + HUFF_CHUNK_OUT_BYTES - 1) // HUFF_CHUNK_OUT_BYTES,
+            )
+            if lo >= hi:
+                break
+            nt = hi - lo
+            _huff_decode_wave_kernel[(nt,)](
+                out_i64,
+                ring_u32,
+                coff_sc,
+                lut_sc,
+                lo,
+                nt,
+                LANES=HUFF_LANES,
+                GROUPS_PER_LANE=HUFF_GPL,
+                num_warps=2,
+            )
+            hi = lo
+
+        if hi > 0:
+            hi_bytes = block.chunk_u32_off_cpu[hi] * 4
+            tail_sc_u8 = scratch_u8[off_tail : off_tail + hi_bytes]
+            sm_copy_u8(tail_sc_u8, ring_flat_u8[:hi_bytes])
+            _huff_decode_wave_kernel[(hi,)](
+                out_i64,
+                tail_sc_u8.view(torch.uint32),
+                coff_sc,
+                lut_sc,
+                0,
+                hi,
+                LANES=HUFF_LANES,
+                GROUPS_PER_LANE=HUFF_GPL,
+                num_warps=2,
+            )
+
+        if block.rem_elems > 0:
+            rel_rem = block.off_rem_exp4 - chunks_nbytes
+            rem_b = 2 * block.rem_elems
+            dst_off = block.n_tiles * HUFF_CHUNK_OUT_BYTES
+            sm_copy_u8(ring_flat_u8[dst_off : dst_off + rem_b], meta_dst[rel_rem : rel_rem + rem_b])
+
+        if block.n_esc > 0:
+            e = block.n_esc
+            rel_idx = block.off_idx - chunks_nbytes
+            rel_val = block.off_val - chunks_nbytes
+            esc_idx = meta_dst[rel_idx : rel_idx + 4 * e].view(torch.int32)
+            esc_val = meta_dst[rel_val : rel_val + 2 * e].view(torch.int16)
+            out_i16 = ring_flat_u8[: block.raw_nbytes].view(torch.int16)
+            block_esc = 1024
+            _patch_escapes_kernel[(triton.cdiv(e, block_esc),)](
+                out_i16, esc_idx, esc_val, e, BLOCK=block_esc, num_warps=4,
+            )
+        return
+
     tail_tiles = _tail_limit_tiles(block.n_tiles)
     tail_bytes = tail_tiles * TILE_IN_BYTES
     if scratch_u8.numel() < off_tail + tail_bytes:
@@ -657,6 +1175,56 @@ def unpack_block_inplace(
 def decompress_block_to_cpu(block: CompressedBlock) -> torch.Tensor:
     """Decompress a CompressedBlock back into a flat uncompressed uint8 tensor on CPU."""
     out = torch.empty(block.raw_nbytes, dtype=torch.uint8, device="cpu")
+    if block.codec == "huff8":
+        import numpy as np
+
+        packed_u32 = block.packed[: block.chunks_nbytes].view(torch.uint32).numpy()
+        lut = block.packed[block.off_lut : block.off_lut + 512].view(torch.uint16).numpy()
+        coff = block.chunk_u32_off_cpu
+        if coff is None:
+            coff = block.packed[block.off_coff : block.off_coff + (block.n_tiles + 1) * 4].view(torch.int32).tolist()
+        out_u16 = out[: block.n_tiles * HUFF_CHUNK_OUT_BYTES].view(torch.uint16).numpy().reshape(
+            block.n_tiles, HUFF_GPL, HUFF_LANES, 4
+        )
+        lanes = np.arange(HUFF_LANES, dtype=np.int64)
+        for cid in range(block.n_tiles):
+            cbase = coff[cid]
+            max_w = (coff[cid + 1] - cbase - HUFF_CHUNK_SM_I32) // HUFF_LANES
+            sm_chunk = packed_u32[cbase : cbase + HUFF_CHUNK_SM_I32].reshape(HUFF_GPL, HUFF_LANES)
+            bit_base = cbase + HUFF_CHUNK_SM_I32
+            w0 = packed_u32[bit_base + lanes].astype(np.uint64)
+            w1 = packed_u32[bit_base + HUFF_LANES + lanes].astype(np.uint64)
+            bitbuf = w0 | (w1 << np.uint64(32))
+            nbits = np.full(HUFF_LANES, 64, dtype=np.int32)
+            w_idx = np.full(HUFF_LANES, 2, dtype=np.int64)
+            for g in range(HUFF_GPL):
+                sm4 = sm_chunk[g]
+                for sub in range(4):
+                    t = lut[bitbuf & np.uint64(0xFF)].astype(np.uint32)
+                    exp = t & np.uint32(0xFF)
+                    cl = (t >> np.uint32(8)).astype(np.int32)
+                    bitbuf >>= cl.astype(np.uint64)
+                    nbits -= cl
+                    s = (sm4 >> np.uint32(8 * sub)) & np.uint32(0xFF)
+                    out_u16[cid, g, :, sub] = (((s & np.uint32(0x80)) << np.uint32(8)) | (exp << np.uint32(7)) | (s & np.uint32(0x7F))).astype(np.uint16)
+                if g < HUFF_GPL - 1:
+                    need = (nbits <= 32) & (w_idx < max_w)
+                    if np.any(need):
+                        nxt = packed_u32[bit_base + w_idx[need] * HUFF_LANES + lanes[need]].astype(np.uint64)
+                        bitbuf[need] |= nxt << nbits[need].astype(np.uint64)
+                        nbits[need] += 32
+                        w_idx[need] += 1
+        if block.rem_elems > 0:
+            rem_b = 2 * block.rem_elems
+            dst_off = block.n_tiles * HUFF_CHUNK_OUT_BYTES
+            out[dst_off : dst_off + rem_b].copy_(block.packed[block.off_rem_exp4 : block.off_rem_exp4 + rem_b])
+        if block.n_esc > 0:
+            e = block.n_esc
+            esc_idx = block.packed[block.off_idx : block.off_idx + 4 * e].view(torch.int32).to(torch.int64)
+            esc_val = block.packed[block.off_val : block.off_val + 2 * e].view(torch.int16)
+            out.view(torch.int16).index_copy_(0, esc_idx, esc_val)
+        return out
+
     if block.n_tiles > 0:
         step_tiles = max(1, _PACK_SLICE_ELEMS // TILE_ELEMS)
         for t0 in range(0, block.n_tiles, step_tiles):
@@ -695,3 +1263,4 @@ def verify_block_roundtrip(
     tmp_dst[: comp.compressed_nbytes].copy_(comp.packed, non_blocking=False)
     unpack_block_inplace(tmp_dst, comp, scratch_buf)
     return bool(torch.equal(tmp_dst[: comp.raw_nbytes], orig_flat_u8))
+

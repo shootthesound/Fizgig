@@ -12,6 +12,10 @@ because batch_auto needs a throughput figure nobody has measured. And the Subjec
 DOP pass (train.py:_dop_step, :713) calls driver.noise_latents and driver.predict, and this driver implements
 them — the same calls training_loss is built from — so subject_isolation rides its FamilyDescription default
 and the tick reaches the trainer.
+The floor is a caching figure, not a training one: text caching peaks at 11259 MiB (cache_stage_gb), so Start
+refuses a card that cannot hold the stage a run opens with — a 12 GB card under Windows reports about 10 GB free
+and is turned away there rather than launched into the stage that fails. A resume that keeps its cache runs no
+stage, so it is not refused for one.
 """
 import dataclasses
 import sys
@@ -44,6 +48,14 @@ def _inputs(desc, tmp_path, models=None, **values):
 
 def _rows(desc):
     return {r["key"] for s in form.form(desc)["sections"] for r in s["rows"]}
+
+
+@pytest.fixture(autouse=True)
+def _card_holds_the_caching_stage(monkeypatch):
+    """Every test in this file reaches Start, and Start now reads the card for the caching stage — so the card is
+    pinned for the whole file at a 16 GB card's free 15.2 GB, where the stage's 11.0 fits and nothing is refused
+    for a card no test is asking about. The tests that do ask about the card pin it themselves."""
+    monkeypatch.setattr(quant, "free_vram_gb", lambda: 15.2)
 
 
 # ---- what the description promises, which everything below reads -------------------------------------------
@@ -105,6 +117,28 @@ def test_the_peak_it_plans_against_rises_with_the_picture():
         assert quant.plan(d, drv, "auto", -1, free_gb=16.0, megapixels=mp)[:2] == ("int8", 0)
     assert quant.plan(d, drv, "auto", -1, free_gb=16.0, megapixels=4.0)[0] == "nf4"    # 15.5 GiB at 4 MP
     assert quant.plan(d, drv, "auto", -1, free_gb=24.0, megapixels=4.0)[:2] == ("int8", 0)
+
+
+# ---- 1b. the caching stage is what sets this family's floor, and Start says so -------------------------------
+
+def test_start_refuses_a_card_that_cannot_hold_the_caching_stage(tmp_path, monkeypatch):
+    """The floor is a caching figure, not a training one — the number and its source are in the family. Refused
+    or not, at three free-VRAM points: 12 and 16 GB hold the stage's 11.0, 10 GB — a 12 GB card under Windows —
+    does not."""
+    d = get(KEY)
+    assert d.cache_stage_gb == (("text", 11.0),), d.cache_stage_gb
+    for free_gb, refused in ((12.0, False), (16.0, False), (10.0, True)):
+        monkeypatch.setattr(quant, "free_vram_gb", lambda: free_gb)
+        out = launch.start_problems(d, _inputs(d, tmp_path))
+        assert any(p.startswith("Text caching needs") and "10.0 GB free" in p for p in out) is refused, (free_gb, out)
+
+
+def test_a_resume_with_its_cache_is_not_refused_for_a_stage_it_skips(tmp_path, monkeypatch):
+    """The refusal is about the stages this run opens with: a resume that keeps its cache runs none."""
+    d = get(KEY)
+    monkeypatch.setattr(quant, "free_vram_gb", lambda: 10.0)
+    assert launch.cache_stage_problems(d, _inputs(d, tmp_path, RESUME_TRAINING=str(tmp_path / "out"))) == []
+    assert launch.cache_stage_problems(d, _inputs(d, tmp_path, recache=True)) != []
 
 
 # ---- 2. the Blocks Swap row follows the shared capacity, and Start refuses nothing within it -------------------

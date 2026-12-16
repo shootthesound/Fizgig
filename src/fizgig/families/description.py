@@ -757,6 +757,11 @@ class FamilyDescription:
     # downloader fetches them with the helper models so first use works offline
     helper_files: tuple = ()
 
+    # what each caching stage needs on the card: (stage, peak) pairs over {"latents", "text"}; a peak is the
+    # family's own whole-card reading for that stage, with its source in the family's description. Start reads it and
+    # refuses a run whose card cannot hold the stage it opens with. () = unmeasured, nothing refused
+    cache_stage_gb: tuple = ()
+
     # workbench tools that support this family ("repair", "profiler", "extract", "royale", and "refmod":
     # RefMod Toolkit, the engine's render_refmod / reference_items); the generic WorkbenchEngine drives them all
     workbench: tuple = ()

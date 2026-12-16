@@ -44,10 +44,10 @@ Muon with Adaptive LR, as every other picture family's preset is: the run that r
 
 | Card | Auto plan | Training peak, 1 MP |
 |---|---|---|
-| 12 GB | NF4, no block swap | about 10.7 GB |
+| 12 GB, about 11 GB free | NF4, no block swap | about 10.7 GB |
 | 16 GB and up | INT8, no block swap | 12.7 GB (0.25 MP: 12.0 GB) |
 
-- **Caption caching peaks at 11.3 GB on the codes** — on a 12 GB card that stage, not training (10.7 GB on the same card), is the binding figure. An 8 GB card is out before training begins: the understanding branch is 8.75 GB resident and the caption stage caps at 9,083 MiB against a 7.2 GiB allowance.
+- **Caption caching peaks at 11.0 GB on the codes** (11,259 MiB whole-card, measured) — on a 12 GB card that stage, not training (10.7 GB on the same card), is the binding figure. So the floor is a 12 GB card **with about 11 GB of it free**: under Windows the desktop takes that margin, a 12 GB card reports about 10 GB free, and Start refuses the run there rather than launching it into the stage that fails. An 8 GB card is out before training begins: the understanding branch is 8.75 GB resident and the caption stage caps at 9,083 MiB against a 7.2 GiB allowance.
 - A second picture a step costs **0.46 GB** at 1 MP. Each swapped block saves **0.17 GB** (INT8, 1 MP, previews off).
 - System RAM: 32 GB recommended, 16 GB workable with other apps closed.
 

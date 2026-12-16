@@ -297,6 +297,14 @@ SENSENOVA_U16 = FamilyDescription(
     train_memory={"int8": (((0.25, 12.0), (1.0, 12.7)), 0.173),
                   "nf4": (((1.0, 10.3),), 0.0)},
 
+    # cache_stage_gb: text caching 11.0 GB — a 11259 MiB whole-card peak on a simulated 12 GiB card, 2026-12-05,
+    # the only measurement of the stage rather than a bound. It is this family's floor, and the trainer cannot see
+    # it: the stage loads the understanding branch from the checkpoint's own int8 codes (8.75 GB resident)
+    # whatever precision is planned, so a 12 GiB card under Windows — about 10 GB free once the desktop has taken
+    # its share — starts a run that fails in that stage, and Start refuses it there. The latents stage is not
+    # listed: U1.6 has no VAE, so it copies pictures.
+    cache_stage_gb=(("text", 11.0),),
+
     # batch_gb: a second picture cost 474 MiB at 1.0 MP with previews off (13121 vs 12647 MiB,
     # 2026-12-05), 0.46 GiB — and an independent run at the same configuration read 12645, 2 MiB
     # from the 12647 above. Only that size was measured, so the per-MP term stays 0 instead of an

@@ -1343,6 +1343,8 @@ def train_command(desc, inputs, plan):
         if swap and desc.swiglu_act_offload:
             if st.get("swiglu_act_offload"):
                 cmd += ["--swiglu_act_offload"]
+            if st.get("act_offload_4bit"):
+                cmd += ["--act_offload_4bit"]
             tail = _unckpt_tail_blocks(st.get("unckpt_tail_blocks"))
             if tail != "0":
                 cmd += ["--unckpt_tail_blocks", tail]

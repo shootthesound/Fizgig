@@ -111,7 +111,7 @@ DEFAULTS = {
     "FAMILY_FT_FUSED": True, "FAMILY_FT_REG_DIR": "", "FAMILY_FT_REG_MULT": "0.2",
     "FAMILY_REG_ON": False, "FAMILY_REG_DIR": "", "FAMILY_REG_CAPTION": "", "FAMILY_REG_MULT": "1.0", "FAMILY_REG_USE": REG_MATCH,
     "DATASET_MEGAPIXELS": "0.25", "DATASET_CAPTION_EXT": ".txt", "ENABLE_BUCKET": True, "BUCKET_NO_UPSCALE": True,
-    "ENABLE_CACHE": True, "NATIVE_GQA": False, "SWAP_RING_SIZE": "2 (default)", "SWIGLU_ACT_OFFLOAD": False, "UNCKPT_TAIL_BLOCKS": "Off (0)", "MASKED_TRAINING": False, "MASK_FLOOR": "0.1 (recommended)", "MASK_PRIOR": "Off", "BACKGROUND_KEPT": "Auto", "FACE_BOOST": False, "FACE_BOOST_AREA": "Face and hair",
+    "ENABLE_CACHE": True, "NATIVE_GQA": False, "SWAP_RING_SIZE": "2 (default)", "SWIGLU_ACT_OFFLOAD": False, "ACT_OFFLOAD_4BIT": False, "UNCKPT_TAIL_BLOCKS": "Off (0)", "MASKED_TRAINING": False, "MASK_FLOOR": "0.1 (recommended)", "MASK_PRIOR": "Off", "BACKGROUND_KEPT": "Auto", "FACE_BOOST": False, "FACE_BOOST_AREA": "Face and hair",
     "METADATA_TITLE": "", "METADATA_AUTHOR": "", "METADATA_DESCRIPTION": "", "METADATA_LICENSE": "",
     "METADATA_TAGS": "", "METADATA_TRIGGER_PHRASE": "", "METADATA_THUMBNAIL": "",
     "SAMPLE_ENABLED": True, "SAMPLE_PROMPT": "A high quality photo", "SAMPLE_SEED": "1234",
@@ -133,6 +133,10 @@ ACT_OFFLOAD_HINT = ("For BF16 LoRA training with Faster block swap (send-only): 
                     "activations over full-duplex PCIe to pinned RAM instead of recomputing them in backward "
                     "(100% lossless). Uses a fixed ~0.7 GB GPU ring (no fragmentation across bucket sizes) and "
                     "~7-9 GB host RAM at 1 MP. Independent of tail GPU blocks below.")
+ACT_OFFLOAD_4BIT_HINT = ("Offloads pruned Attention + SwiGLU activations on interleaved blocks to skip "
+                         "Attention recomputation during backward (biggest speedup on top of SwiGLU offload). "
+                         "Uses 100% bit-exact lossless BF16 exponent compression (Per-Tile 4-bit + Huffman) to cut "
+                         "activation PCIe traffic & host RAM by ~24-29% with zero extra VRAM vs tail=0.")
 TAIL_GPU_HINT = ("Keep the last N transformer blocks fully uncheckpointed in free VRAM (zero recompute, zero PCIe "
                  "or RAM overhead; ~0.7 GB VRAM per block at 1 MP). Off (0) keeps VRAM minimal; Auto sizes from "
                  "live free VRAM with Windows headroom; or pick a fixed count to combine with or test separately "
@@ -753,6 +757,8 @@ def form(desc):
         if desc.compiles else None,
         _row("NATIVE_GQA", "Attention without padding", "check", GQA_HINT) if desc.native_gqa else None,
         _row("SWIGLU_ACT_OFFLOAD", "Async SwiGLU activation offload", "check", ACT_OFFLOAD_HINT)
+        if desc.swiglu_act_offload else None,
+        _row("ACT_OFFLOAD_4BIT", "Selective Attention offload (lossless compressed)", "check", ACT_OFFLOAD_4BIT_HINT)
         if desc.swiglu_act_offload else None,
         _row("UNCKPT_TAIL_BLOCKS", "Uncheckpointed tail blocks (VRAM)", "choice", TAIL_GPU_HINT,
              ["Off (0)", "Auto", "1", "2", "3", "4", "6", "8"], default="Off (0)")
@@ -1762,6 +1768,7 @@ def state(desc, values, image_folder="", captioner="", speed_file=False, checkpo
         hidden.add("SWAP_RING_SIZE")
     if desc.swiglu_act_offload and not send_only:  # Krea 2 activation management requires send-only LoRAStreamOffloader
         hidden.add("SWIGLU_ACT_OFFLOAD")
+        hidden.add("ACT_OFFLOAD_4BIT")
         hidden.add("UNCKPT_TAIL_BLOCKS")
     return {"hidden": sorted(hidden), "disabled": sorted(disabled), "notes": notes, "kind": kind,
             "media": sorted(media), "turbo_file": bool(speed_file), "force": force, "actions": actions,
@@ -1936,6 +1943,7 @@ def inputs(desc, values, *, models, python, repo_dir, image_folder, cache_root, 
         block_swap_ring_size=s("SWAP_RING_SIZE") if desc.swap_ring_size else "2 (default)",
         native_gqa=b("NATIVE_GQA"),
         swiglu_act_offload=b("SWIGLU_ACT_OFFLOAD") if desc.swiglu_act_offload else False,
+        act_offload_4bit=b("ACT_OFFLOAD_4BIT") if desc.swiglu_act_offload else False,
         unckpt_tail_blocks=s("UNCKPT_TAIL_BLOCKS") if desc.swiglu_act_offload else "Off (0)",
         send_only_swap=bool(send_only_swap),
         loss_watch={"detect": b("KREA2_LOSS_WATCH") and desc.loss_watch,

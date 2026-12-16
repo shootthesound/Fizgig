@@ -1196,7 +1196,7 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
                  metadata_title=None, metadata_author=None, metadata_description=None, metadata_license=None,
                  metadata_tags=None, metadata_trigger_phrase=None, metadata_thumbnail=None,
                  resume_state_dir=None, adaptive_lr=False, adaptive_lr_min=1e-4, adaptive_lr_max=2e-4,
-                 native_gqa=False, swiglu_act_offload=False, unckpt_tail_blocks="0",
+                 native_gqa=False, swiglu_act_offload=False, act_offload_4bit=False, unckpt_tail_blocks="0",
                  max_grad_norm=1.0, ema_decay=0.0, optimizer_type=None, optimizer_args="",
                  lr_scheduler="constant", lr_warmup_steps=0, lr_scheduler_num_cycles=1, lr_scheduler_power=1.0,
                  gradient_accumulation_steps=1, compile_blocks="auto", gradient_checkpointing="auto", blocks_to_swap=0, block_swap_ring_size=2, network_type="lora", lokr_factor=8,
@@ -2072,6 +2072,7 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
         if krea2_act_offload_enabled(
             swiglu_act_offload=swiglu_act_offload,
             unckpt_tail_blocks=unckpt_tail_blocks,
+            act_offload_4bit=act_offload_4bit,
         ):
             _ema_want = bool(ema_decay and str(ema_decay).lower() not in ("0", "0.0", "off"))
             try:
@@ -2092,6 +2093,7 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
                 upcoming_vram_gb=_upcoming_gb,
                 swiglu_act_offload=swiglu_act_offload,
                 unckpt_tail_blocks=unckpt_tail_blocks,
+                act_offload_4bit=act_offload_4bit,
             )
     if do_compile:                       # decided before the load (below the Auto plan), applied last
         driver.compile_blocks(dit, "outside" if do_compile == "outside" else "inside",
@@ -3649,6 +3651,8 @@ def setup_parser():
                         "key/value heads)")
     p.add_argument("--swiglu_act_offload", action="store_true",
                    help="Krea 2 BF16 (send-only swap): offload pruned SwiGLU activations over full-duplex PCIe to pinned RAM")
+    p.add_argument("--act_offload_4bit", action="store_true",
+                   help="Krea 2 BF16 (send-only swap): selective interleaved Pruned Attention + SwiGLU offload with 100% bit-exact lossless exponent compression (4-bit + Huffman)")
     p.add_argument("--unckpt_tail_blocks", default="0",
                    help="Krea 2 BF16 (send-only swap): number of tail blocks kept fully uncheckpointed in VRAM ('0', 'auto', or int)")
     p.add_argument("--training_maps", action="store_true",
@@ -3868,7 +3872,7 @@ def main():
         a.family, a.dit, a.dataset_config, a.output_dir, a.output_name, precision=a.precision,
         blocks_to_swap=a.blocks_to_swap, send_only_swap=a.send_only_swap, block_swap_ring_size=a.block_swap_ring_size, speed_lora_strength=a.speed_lora_strength, network_type=a.network_type, lokr_factor=a.lokr_factor,
         log_per_image_loss=a.log_per_image_loss, per_image_lr=a.per_image_lr, auto_recaption=a.auto_recaption,
-        native_gqa=a.native_gqa, swiglu_act_offload=a.swiglu_act_offload, unckpt_tail_blocks=a.unckpt_tail_blocks,
+        native_gqa=a.native_gqa, swiglu_act_offload=a.swiglu_act_offload, act_offload_4bit=a.act_offload_4bit, unckpt_tail_blocks=a.unckpt_tail_blocks,
         training_maps=a.training_maps, training_maps_images=a.training_maps_images,
         warmup_look_outliers=a.warmup_look_outliers, trigger_word=a.trigger_word, trigger_position=a.trigger_position,
         recaption_triggers=a.recaption_triggers,

@@ -142,7 +142,8 @@ class TestKrea2ActOffloadPlannerAndWiring(unittest.TestCase):
         self.assertIn("SWIGLU_ACT_OFFLOAD", row_keys)
         self.assertIn("UNCKPT_TAIL_BLOCKS", row_keys)
         self.assertEqual(row_keys.index("SWIGLU_ACT_OFFLOAD"), row_keys.index("NATIVE_GQA") + 1)
-        self.assertEqual(row_keys.index("UNCKPT_TAIL_BLOCKS"), row_keys.index("NATIVE_GQA") + 2)
+        self.assertEqual(row_keys.index("ACT_OFFLOAD_4BIT"), row_keys.index("NATIVE_GQA") + 2)
+        self.assertEqual(row_keys.index("UNCKPT_TAIL_BLOCKS"), row_keys.index("NATIVE_GQA") + 3)
 
         # Both controls hide automatically when send_only_swap is off (matching SWAP_RING_SIZE)
         r_off = fam_form.state(KREA2, {}, send_only=False)
@@ -317,6 +318,123 @@ class TestKrea2HybridActOffloadCUDA(unittest.TestCase):
 
     def test_pure_offload_zero_tail_gpu_compiled_cuda(self):
         self._run_e2e(compiled=True, spec="offload", expected_plan=(0, 6, 0))
+
+    def test_4bit_compressed_act_and_selective_attn_eager_and_compiled_cuda(self):
+        """End-to-end 6-block Krea 2 parity with Per-Tile 4-bit activation compression,
+        async unpack_stream, and interleaved Pruned Attention offload (tail=0, eager & compiled)."""
+        from fizgig.krea2.bf16_codec import pack_bf16_pertile, pertile_packed_layout, unpack_bf16_pertile_inplace
+        from fizgig.families import form, launch
+
+        # 1. Verify UI/CLI toggle wiring for ACT_OFFLOAD_4BIT
+        self.assertFalse(form.DEFAULTS["ACT_OFFLOAD_4BIT"])
+        base_vals = {**form.DEFAULTS, "LORA_OUTPUT_DIR": "out", "LORA_OUTPUT_NAME": "t", "ACT_OFFLOAD_4BIT": True}
+        models = {"dit": "d.safetensors", "vae": "v.safetensors", "text_encoder": "t.safetensors"}
+        plan_stub = type("P", (), {"precision": "bf16", "blocks_to_swap": 26, "dirs": [], "files": [],
+                                   "compiled": True, "checkpoints": False, "preview_checkpoint_cache": False, "preview_int8": False})()
+        st_on = form.inputs(KREA2, base_vals, models=models, python="py", repo_dir=".", image_folder="d",
+                            cache_root="c", samples_dir="s", send_only_swap=True)
+        st_on["DATASET_CONFIG"] = "ds.toml"
+        cmd = launch.train_command(KREA2, st_on, plan_stub)
+        self.assertIn("--act_offload_4bit", cmd)
+
+        # 2. Verify bit-exact Per-Tile 4-bit pack/unpack round-trip (incl. +-0.0, outliers, remainder)
+        dev = torch.device("cuda")
+        x = torch.randn((1, 130, 256), device=dev, dtype=torch.bfloat16) * 0.5
+        x.reshape(-1)[::200] = 0.0
+        x.reshape(-1)[::201] = -0.0
+        x.reshape(-1)[::1000] = 512.0
+        lay = pertile_packed_layout(x.numel(), esc_frac=0.012)
+        self.assertIsNotNone(lay)
+        ring = torch.empty(lay.raw_nbytes + 256, dtype=torch.uint8, device=dev)
+        sc = torch.empty(lay.scratch_nbytes, dtype=torch.uint8, device=dev)
+        pack_bf16_pertile(x.view(torch.uint8).reshape(-1), ring[: lay.packed_nbytes], lay)
+        unpack_bf16_pertile_inplace(ring, 0, 256, lay, sc)
+        torch.cuda.synchronize()
+        self.assertTrue(torch.equal(ring[256 : 256 + lay.raw_nbytes], x.view(torch.uint8).reshape(-1)))
+
+        # 3. Full 6-block compiled + eager training parity with 4-bit compressed SwiGLU + 3 interleaved Attn blocks
+        for compiled in (False, True):
+            with mock.patch.dict(os.environ, {"FIZGIG_ATTN_OFFLOAD_BLOCKS": "3"}):
+                torch._dynamo.reset()
+                torch.manual_seed(17)
+                driver = Krea2Driver()
+                driver.description = KREA2
+                base_cpu = _tiny_dit()
+                ref_dit = copy.deepcopy(base_cpu).to(dev)
+                ref_dit.enable_gradient_checkpointing()
+                ref_net = FamilyLoRA(ref_dit, driver, device=dev)
+                ref_net.add_trainable(rank=8, alpha=8)
+                for p in ref_net.parameters():
+                    if p.shape[0] != 8:
+                        nn.init.normal_(p, std=0.02)
+
+                base_cpu.enable_gradient_checkpointing()
+                base_cpu.enable_block_swap(
+                    4,
+                    BlockSwapConfig(dev, supports_backward=True, h2d_only=True, ring_size=3, use_pinned_memory=True, bf16_compress=True),
+                )
+                base_cpu.move_to_device_except_swap_blocks(dev)
+                base_cpu.switch_block_swap_for_training()
+                hyb_net = FamilyLoRA(base_cpu, driver, device=dev)
+                hyb_net.add_trainable(rank=8, alpha=8)
+                for p_dst, p_src in zip(hyb_net.parameters(), ref_net.parameters()):
+                    p_dst.data.copy_(p_src.data)
+
+                plan = aoff.apply_krea2_hybrid_act_offload(
+                    base_cpu, max_seq_len=256, batch_size=1, compiled=compiled,
+                    swiglu_act_offload=True, unckpt_tail_blocks="0", act_offload_4bit=True,
+                )
+                self.assertIsNotNone(plan)
+                self.assertTrue(base_cpu._act_offloader.compress_4bit)
+                n_full_4bit = sum(1 for b in base_cpu.blocks if getattr(b, "mode", None) == "full_4bit_offload")
+                self.assertEqual(n_full_4bit, 3)
+                # Force min_bytes low so tiny 256-dim tensors actually go through 4-bit pack/D2H/H2D/unpack!
+                base_cpu._act_offloader.min_bytes = 8192
+
+                ref_dit.train()
+                base_cpu.train()
+                for step in range(2):
+                    img_lat = torch.randn(1, 16, 16, 16, device=dev, dtype=torch.bfloat16)
+                    txt_h = torch.randn(1, 64, 4, 128, dtype=torch.bfloat16)
+                    txt_m = torch.ones(1, 64, dtype=torch.bool)
+                    cond = {"hidden_states": txt_h, "attention_mask": txt_m}
+                    t = torch.tensor([0.35 + 0.1 * step], device=dev, dtype=torch.bfloat16)
+
+                    for p in ref_net.parameters():
+                        p.grad = None
+                    out_ref = driver._forward(ref_dit, img_lat, t, cond)
+                    out_ref.float().pow(2).mean().backward()
+                    ref_grads = [p.grad.detach().clone() for p in ref_net.parameters()]
+
+                    for p in hyb_net.parameters():
+                        p.grad = None
+                    out_hyb = driver._forward(base_cpu, img_lat, t, cond)
+                    out_hyb.float().pow(2).mean().backward()
+                    torch.cuda.synchronize()
+                    hyb_grads = [p.grad.detach().clone() for p in hyb_net.parameters()]
+
+                    out_rel = float((out_ref.detach().float() - out_hyb.detach().float()).norm()
+                                    / out_ref.detach().float().norm().clamp_min(1e-8))
+                    self.assertLess(out_rel, 1e-2, f"4bit compiled={compiled} step={step} out_rel={out_rel}")
+                    min_cos = 1.0
+                    min_blk_cos = 1.0
+                    ref_named = [(n, p.grad.detach().clone()) for n, p in ref_dit.named_parameters() if p.requires_grad]
+                    hyb_named = [(n, p.grad.detach().clone()) for n, p in base_cpu.named_parameters() if p.requires_grad]
+                    self.assertEqual(len(ref_named), len(hyb_named))
+                    for (n_r, g_r), (_n_h, g_h) in zip(ref_named, hyb_named):
+                        if float(g_r.float().norm()) > 1e-5:
+                            c = float(torch.nn.functional.cosine_similarity(
+                                g_r.float().flatten(), g_h.float().flatten(), dim=0))
+                            min_cos = min(min_cos, c)
+                            if n_r.startswith("blocks."):
+                                min_blk_cos = min(min_blk_cos, c)
+                    self.assertGreater(min_cos, 0.998, f"4bit compiled={compiled} step={step} min_cos={min_cos}")
+                    self.assertGreater(min_blk_cos, 0.9998, f"4bit compiled={compiled} step={step} min_blk_cos={min_blk_cos}")
+                    self.assertEqual(len(base_cpu._act_offloader._raw_fallback_blocks), 0)
+                    self.assertEqual(len(base_cpu._act_offloader._records), 0)
+
+                base_cpu._act_offloader.release()
+                base_cpu.offloader.release()
 
 
 if __name__ == "__main__":

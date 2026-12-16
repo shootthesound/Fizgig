@@ -184,6 +184,72 @@ class TestBF16StreamCompress(unittest.TestCase):
         self.assertEqual(comp_4b.codec, "4bit")
         self.assertTrue(torch.equal(bf16_codec.decompress_block_to_cpu(comp_4b), ones_gpu.cpu()))
 
+    def test_act_huff8_bit_exact_and_overflow_safety(self):
+        chunk = bf16_codec.HUFF_CHUNK_ELEMS
+        torch.manual_seed(123)
+
+        def _make_bf16_act(n_elems: int) -> torch.Tensor:
+            t = (torch.randn(n_elems, dtype=torch.float32) * 0.5).to(torch.bfloat16)
+            v = t.view(torch.int16)
+            # Inject exact special bit patterns: +0, -0, subnormals, tiny, huge, +inf, -inf, NaN
+            v[0] = 0x0000
+            v[1] = -32768  # -0.0 (0x8000)
+            v[2] = 0x0001  # smallest subnormal
+            v[3] = 0x007F  # largest subnormal
+            v[4] = 0x7F80  # +inf
+            v[5] = -128    # -inf (0xFF80)
+            v[6] = 0x7FC1  # qNaN
+            v[chunk + 17] = 0x0100  # tiny normal -> escape
+            v[chunk + 19] = 0x7F00  # huge normal -> escape
+            return t
+
+        # 1. CPU/NumPy reference path (always runs even without CUDA)
+        x_cpu = _make_bf16_act(6 * chunk + 778)
+        src_cpu = x_cpu.view(torch.uint8).contiguous()
+        layout = bf16_codec.perchunk_huff8_layout(x_cpu.numel(), avg_words_cap=52, esc_frac=0.004)
+        self.assertIsNotNone(layout)
+        self.assertLess(layout.packed_nbytes, int(layout.raw_nbytes * 0.725))
+        packed_cpu = torch.empty(layout.packed_nbytes, dtype=torch.uint8)
+        dst_cpu = torch.empty_like(src_cpu)
+        bf16_codec.pack_bf16_act_huff8(src_cpu, packed_cpu, layout)
+        hdr_cpu = packed_cpu[layout.off_hdr : layout.off_hdr + 16].view(torch.int32)
+        self.assertEqual(int(hdr_cpu[1].item()), 0, "unexpected act_huff8 CPU overflow")
+        bf16_codec.unpack_bf16_act_huff8_outofplace(packed_cpu, dst_cpu, layout)
+        self.assertTrue(torch.equal(dst_cpu, src_cpu), "act_huff8 CPU roundtrip mismatch")
+
+        # 2. Real CUDA Triton path (bit-exact + cross-device CPU unpack + overflow OOB safety)
+        if torch.cuda.is_available() and bf16_codec._HAS_TRITON:
+            for n_elems in (8 * chunk, 8 * chunk + 778):
+                x_g = _make_bf16_act(n_elems).cuda()
+                src_g = x_g.view(torch.uint8).contiguous()
+                lay = bf16_codec.perchunk_huff8_layout(n_elems, avg_words_cap=52, esc_frac=0.004)
+                self.assertIsNotNone(lay)
+                packed_g = torch.empty(lay.packed_nbytes, dtype=torch.uint8, device="cuda")
+                work_g = torch.empty(lay.work_nbytes, dtype=torch.uint8, device="cuda")
+                dst_g = torch.empty_like(src_g)
+                bf16_codec.pack_bf16_act_huff8(src_g, packed_g, lay, work_u8=work_g)
+                hdr_g = packed_g[lay.off_hdr : lay.off_hdr + 16].view(torch.int32).cpu()
+                self.assertEqual(int(hdr_g[1].item()), 0, f"unexpected act_huff8 GPU overflow n={n_elems}")
+                bf16_codec.unpack_bf16_act_huff8_outofplace(packed_g, dst_g, lay)
+                self.assertTrue(torch.equal(dst_g, src_g), f"act_huff8 GPU roundtrip mismatch n={n_elems}")
+                # Cross-check: GPU-packed bytes unpack bit-exactly on CPU too.
+                dst_x = torch.empty(src_g.numel(), dtype=torch.uint8)
+                bf16_codec.unpack_bf16_act_huff8_outofplace(packed_g.cpu(), dst_x, lay)
+                self.assertTrue(torch.equal(dst_x, src_g.cpu()), f"act_huff8 GPU->CPU mismatch n={n_elems}")
+
+            # Tight bit-word cap overflow safety: must flag hdr[1]==1 and unpack without CUDA OOB.
+            x_ov = _make_bf16_act(6 * chunk).cuda()
+            src_ov = x_ov.view(torch.uint8).contiguous()
+            lay_ov = bf16_codec.perchunk_huff8_layout(x_ov.numel(), avg_words_cap=10, esc_frac=0.004)
+            self.assertIsNotNone(lay_ov)
+            packed_ov = torch.empty(lay_ov.packed_nbytes, dtype=torch.uint8, device="cuda")
+            dst_ov = torch.empty_like(src_ov)
+            bf16_codec.pack_bf16_act_huff8(src_ov, packed_ov, lay_ov)
+            hdr_ov = packed_ov[lay_ov.off_hdr : lay_ov.off_hdr + 16].view(torch.int32).cpu()
+            self.assertEqual(int(hdr_ov[1].item()), 1, "tight avg_words_cap must set overflow flag")
+            bf16_codec.unpack_bf16_act_huff8_outofplace(packed_ov, dst_ov, lay_ov)
+            torch.cuda.synchronize()
+
     def test_stream_offloader_compressed_bit_exact_and_release(self):
         for ring_size in (2, 3):
             for pinned in (False, True):

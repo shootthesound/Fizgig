@@ -85,9 +85,11 @@ class Krea2Driver(FamilyDriver):
         upcoming_vram_gb: float = 0.0,
         swiglu_act_offload: bool = False,
         unckpt_tail_blocks: str = "0",
+        act_offload_4bit: bool = False,
     ):
         """Enable decoupled Krea 2 BF16 activation management (ring-safe Linears + optional async
-        SwiGLU full-duplex PCIe offload + optional uncheckpointed tail blocks in VRAM)."""
+        SwiGLU full-duplex PCIe offload + optional lossless compressed selective Attention offload
+        + optional uncheckpointed tail blocks in VRAM)."""
         from fizgig.krea2.act_offloading import (
             apply_krea2_hybrid_act_offload,
             krea2_act_offload_enabled,
@@ -95,6 +97,7 @@ class Krea2Driver(FamilyDriver):
         if not krea2_act_offload_enabled(
             swiglu_act_offload=swiglu_act_offload,
             unckpt_tail_blocks=unckpt_tail_blocks,
+            act_offload_4bit=act_offload_4bit,
         ):
             return None
         compiled = False
@@ -110,6 +113,7 @@ class Krea2Driver(FamilyDriver):
             upcoming_vram_gb=upcoming_vram_gb,
             swiglu_act_offload=swiglu_act_offload,
             unckpt_tail_blocks=unckpt_tail_blocks,
+            act_offload_4bit=act_offload_4bit,
         )
         if plan is not None and compiled:
             from fizgig.krea2 import attention as _attn
@@ -127,7 +131,7 @@ class Krea2Driver(FamilyDriver):
             if any(
                 isinstance(getattr(b, attr, None), torch._dynamo.eval_frame.OptimizedModule)
                 for b in self.compile_targets(dit)
-                for attr in ("block", "_full", "_attn")
+                for attr in ("block", "_full", "_attn", "_mlp")
             ):
                 _attn.COMPILED_BLOCKS = True
             return

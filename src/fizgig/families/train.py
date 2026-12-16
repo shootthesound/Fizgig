@@ -3816,6 +3816,16 @@ def setup_parser():
     return p
 
 
+def _read_prompts_file(path):
+    """A --sample_prompts file's prompts: one a line, blank lines and # lines left out. Decoded as a caption file is
+    (UTF-8 with or without a byte-order mark, UTF-16, the ANSI code page): the file is the user's own, and Windows
+    tools write all of those."""
+    from fizgig.dataset.caption_file import decode_caption
+    with open(path, "rb") as f:
+        text = decode_caption(f.read(), path)
+    return [ln.strip() for ln in text.splitlines() if ln.strip() and not ln.lstrip().startswith("#")]
+
+
 def main():
     if sys.platform != "win32" and os.environ.get("FIZGIG_NO_EXPANDABLE") != "1":
         from fizgig.utils.rocm_alloc import expandable_ok
@@ -3830,8 +3840,7 @@ def main():
     a = setup_parser().parse_args()
     prompts = None
     if a.sample_prompts and os.path.exists(a.sample_prompts):
-        with open(a.sample_prompts, encoding="utf-8") as f:
-            prompts = [ln.strip() for ln in f if ln.strip() and not ln.lstrip().startswith("#")]
+        prompts = _read_prompts_file(a.sample_prompts)
     if not prompts and a.sample_image and a.sample_prompts:
         prompts = [""]          # a reference alone: 'generate from this picture'
     train_family(

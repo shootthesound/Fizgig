@@ -2164,14 +2164,15 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
         _fresh_lrs = [g["lr"] for g in optimizer.param_groups] if optimizer is not None else []
         start_epoch, global_step, meta = _load_state(resume_state_dir, net, optimizer, device, arch,
                                                      untagged_own=desc.resumes_untagged_states, driver=driver)
-        if global_step is None:
-            global_step = start_epoch * steps_per_epoch
-        elif int(meta.get("batch_size", 1)) != bsz:
-            # it trained at another Batch size (moved to or from a pod that batches): a state is an epoch end, so the
-            # steps so far are its epochs at this run's steps per epoch - the LR schedule carries on from there
-            logger.info(f"[resume] it trained {meta.get('batch_size', 1)} picture(s) a step and goes on at {bsz}: "
-                        f"step {global_step} -> {start_epoch * steps_per_epoch}")
-            global_step = start_epoch * steps_per_epoch
+        expected = start_epoch * steps_per_epoch
+        if global_step is None or global_step != expected:
+            # a state is an epoch end, so the steps so far are its epochs at this run's steps per epoch - the LR
+            # schedule carries on from there (the batch size or the dataset size changed since the state was saved)
+            if global_step is not None:
+                why = (f"it trained {meta.get('batch_size', 1)} picture(s) a step" if int(meta.get("batch_size", 1)) != bsz
+                       else "the dataset size changed since the state was saved")
+                logger.info(f"[resume] {why}: step {global_step} -> {expected}")
+            global_step = expected
         if adaptive:
             adaptive.load_state_dict(meta.get("adaptive_lr_state"))
         if (optimizer is not None and meta.get("own_state") and not meta.get("fresh_optimizer")

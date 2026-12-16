@@ -10581,6 +10581,79 @@ async function saveInstr(text) {
   $("capInstrStatus").textContent = "Saved.";
 }
 
+// Instructions kept under names of your own (#461): Load puts one in the box above, where Save instructions makes
+// it this task's; Save as keeps the box's text under a name; Rename and Delete act on the one chosen. Shared by every
+// task and captioner, as the Samples tab's prompt sets are by every model
+function capInstrSetsBar() {
+  const pick = el("select", {"aria-label": "Saved instructions"});
+  const ask = el("div"), msg = el("span", {class: "field-hint"});
+  const chosen = () => { load.disabled = ren.disabled = del.disabled = !pick.value; };
+  const fill = (sets, name) => {
+    pick.replaceChildren(el("option", {value: "", text: sets.length ? "Choose one…" : "None saved yet"}),
+      ...sets.map((n) => el("option", {value: n, text: n})));
+    pick.value = sets.includes(name) ? name : "";
+    chosen();
+  };
+  const named = (title, start, go, replace) => {     // a name box under the bar: Save as and Rename share it
+    if (ask.childNodes.length) { ask.replaceChildren(); return; }
+    const name = el("input", {type: "text", class: "w-path", placeholder: title, value: start});
+    const note = el("span", {class: "field-hint"});
+    const run = async (overwrite) => {
+      const n = name.value.trim();
+      if (!n) { note.textContent = "Type a name first."; return; }
+      try {
+        const d = await go(n, !!overwrite);
+        if (d.exists) {
+          note.replaceChildren(document.createTextNode(`There's one called ${n} already. `),
+            replace ? el("button", {class: "btn btn-sm btn-danger", text: "Replace it", onclick: () => run(true)})
+              : document.createTextNode("Pick another name."));
+          return;
+        }
+        fill(d.sets, n); ask.replaceChildren();
+      } catch (e) { note.textContent = e.message; }
+    };
+    name.addEventListener("keydown", (e) => { if (e.key === "Enter") run(false); });
+    ask.replaceChildren(el("div", {class: "field-row"}, name,
+      el("button", {class: "btn btn-sm btn-primary", text: "Save", onclick: () => run(false)}),
+      el("button", {class: "btn btn-sm", text: "Cancel", onclick: () => ask.replaceChildren()}), note));
+    name.focus(); name.select();
+  };
+  const load = el("button", {class: "btn btn-sm", text: "Load", onclick: async () => {
+    try {
+      $("capInstr").value = (await api("/api/caption_set", {name: pick.value})).text;
+      msg.textContent = `Loaded ${pick.value} into the box. Save instructions makes it this task's.`;
+    } catch (e) { msg.textContent = e.message; }
+  }});
+  const saveAs = el("button", {class: "btn btn-sm", text: "Save as…", onclick: () =>
+    named("A name for these instructions", pick.value, async (n, overwrite) => {
+      const d = await api("/api/caption_set/save", {name: n, text: $("capInstr").value, overwrite});
+      if (!d.exists) msg.textContent = `Saved as ${n}: any task's instructions box can load it.`;
+      return d;
+    }, true)});
+  const ren = el("button", {class: "btn btn-sm", text: "Rename…", onclick: () => {
+    const was = pick.value;
+    named("Its new name", was, async (n) => {
+      const d = await api("/api/caption_set/rename", {name: was, new: n});
+      if (!d.exists) msg.textContent = `${was} is now ${n}.`;
+      return d;
+    });
+  }});
+  const del = el("button", {class: "btn btn-sm", text: "Delete", onclick: () => {
+    const name = pick.value;
+    ask.replaceChildren(el("div", {class: "field-row"}, el("span", {class: "field-hint", text: `Delete ${name}?`}),
+      el("button", {class: "btn btn-sm btn-danger", text: "Delete", onclick: async () => {
+        try { fill((await api("/api/caption_set/delete", {name})).sets); msg.textContent = `Deleted ${name}.`; }
+        catch (e) { msg.textContent = e.message; }
+        ask.replaceChildren();
+      }}),
+      el("button", {class: "btn btn-sm", text: "Cancel", onclick: () => ask.replaceChildren()})));
+  }});
+  pick.addEventListener("change", () => { chosen(); ask.replaceChildren(); });
+  api("/api/caption_sets").then((d) => fill(d.sets)).catch(() => fill([]));
+  return el("div", {}, el("div", {class: "field-row"}, el("span", {class: "field-label", text: "Saved instructions:"}),
+    pick, load, saveAs, ren, del, msg), ask);
+}
+
 const capExt = () => {                    // Training > Other Options > Caption Extension (.txt unless set)
   let e = String(S.values.DATASET_CAPTION_EXT || ".txt").trim();
   if (e && !e.startsWith(".")) e = "." + e;
@@ -11143,6 +11216,7 @@ function wireCaptions() {
   $("capExtraOwn").addEventListener("input", () => { capSentShow(); capExtrasSave(); });
   $("capConcept").addEventListener("input", capSentShow);
   $("capInstrSave").addEventListener("click", () => saveInstr($("capInstr").value));
+  $("capInstrSets").replaceChildren(capInstrSetsBar());
   $("capInstrReset").addEventListener("click", () => saveInstr(""));
   $("capAll").addEventListener("click", () => capRun("/api/captions/ai", capJobBody()));
   $("capQueue").addEventListener("click", async () => {      // this caption job, in the queue (to-do #14)

@@ -60,6 +60,7 @@ def mu_for_clean_share(pct):
 
 class MOSSImageDriver(FamilyDriver):
     _plain_reads = False         # load_dit's file read: plain reads (the preview checkpoint, beside the training model)
+    send_only_block_swap = True
 
     # ---- models ---------------------------------------------------------------------------------
     def load_dit(self, path, device):
@@ -73,9 +74,10 @@ class MOSSImageDriver(FamilyDriver):
         if getattr(dit, "_nf4_quantized", False):
             return None
         orig = int(dit.blocks_to_swap or 0)
+        opts = dict(getattr(dit, "_swap_opts", {}) or {})
         dit.enable_block_swap(len(dit.layers) - 2, torch.device(device), True)
         dit.prepare_block_swap_before_forward()
-        return orig
+        return (orig, opts) if opts else orig
 
     def load_preview_checkpoint(self, path, device, int8=False):
         """The SFT DiT for this preview round, sized to the VRAM left beside the parked training model: bf16 when it
@@ -113,10 +115,10 @@ class MOSSImageDriver(FamilyDriver):
         """The run's own swap back, or with none the preview-time offloader torn down and the model back on the GPU."""
         if token is None:
             return
+        orig, opts = token if isinstance(token, tuple) else (token, {})
         device = torch.device(device)
-        if token > 0:
-            dit.enable_block_swap(token, device, True)
-            dit.move_to_device_except_swap_blocks(device)
+        if orig > 0:
+            self.enable_block_swap(dit, orig, device, True, **opts)
         else:
             from fizgig.families import quant
             dit.disable_block_swap()
@@ -126,9 +128,41 @@ class MOSSImageDriver(FamilyDriver):
     def max_blocks_to_swap(self, dit=None):
         return (len(dit.layers) if dit is not None else N_BLOCKS) - 2
 
-    def enable_block_swap(self, dit, num_blocks, device, supports_backward=True):
-        dit.enable_block_swap(num_blocks, device, supports_backward)
-        dit.move_to_device_except_swap_blocks(device)
+    def enable_block_swap(self, dit, num_blocks, device, supports_backward=True,
+                          send_only=False, ring_size=2, use_pinned_memory=None,
+                          fast_lora_stream=None, h2d_only=None):
+        from fizgig.families.quant import pin_swap_ok
+        dev = torch.device(device)
+        # Check base Linear weights only: LoRAFactor adapters may already be attached (e.g. unpark_after_preview)
+        is_frozen = not any(
+            m.weight.requires_grad
+            for b in dit.layers
+            for m in b.modules()
+            if m.__class__.__name__.endswith("Linear") and getattr(m, "weight", None) is not None
+        ) and not getattr(dit, "_nf4_quantized", False)
+        if h2d_only is not None:
+            use_h2d = bool(h2d_only and is_frozen)
+        elif fast_lora_stream is not None:
+            use_h2d = bool(fast_lora_stream and is_frozen)
+        else:
+            use_h2d = bool(send_only and is_frozen)
+        rs = max(1, int(ring_size or 2))
+        gb = sum(p.numel() * p.element_size() for b in dit.layers[len(dit.layers) - num_blocks:]
+                 for p in (*b.parameters(), *b.buffers())) / 1e9
+        pinned = pin_swap_ok(gb) if use_pinned_memory is None else bool(use_pinned_memory)
+        if use_h2d and dev.type == "cuda":
+            logger.info("[block swap] %d blocks (%.1f GB) %s", num_blocks, gb,
+                        "in pinned RAM" if pinned else "in ordinary RAM")
+        dit._swap_opts = {"send_only": use_h2d, "ring_size": rs, "use_pinned_memory": pinned}
+        dit.enable_block_swap(
+            num_blocks,
+            dev,
+            supports_backward,
+            send_only=use_h2d,
+            ring_size=rs,
+            use_pinned_memory=pinned,
+        )
+        dit.move_to_device_except_swap_blocks(dev)
 
     def block_swap_mode(self, dit, inference):
         if inference:
@@ -178,6 +212,14 @@ class MOSSImageDriver(FamilyDriver):
 
     def compile_targets(self, dit):
         return dit.layers
+
+    def compile_blocks(self, dit, boundary="inside", blocks_to_swap=0):
+        """Under LoRAStreamOffloader (send-only swap), base weights stay in fixed GPU ring slots, so compiling
+        with checkpoint outside is safe; classic ModelOffloader still refuses compile."""
+        from fizgig.krea2.offloading import LoRAStreamOffloader
+        stream_swap = blocks_to_swap > 0 and isinstance(getattr(dit, "offloader", None), LoRAStreamOffloader)
+        super().compile_blocks(dit, boundary=("outside" if stream_swap else boundary),
+                               blocks_to_swap=blocks_to_swap, allow_stream_swap=stream_swap)
 
     # ---- full fine-tune (families/ft.py) ---------------------------------------------------------
     def ft_spec(self, dit):

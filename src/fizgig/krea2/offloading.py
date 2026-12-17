@@ -985,6 +985,20 @@ class LoRAStreamOffloader:
                 handle.remove()
             self.remove_handles = []
 
+    def release(self):
+        """Restore streaming blocks' Linear weights to their persistent CPU masters and release the GPU ring."""
+        self.remove_hooks()
+        self.copier.sync()
+        for blk, master in self.cpu_master.items():
+            self._bind(blk, master)
+        self.in_slot = [None] * self.B
+        self.free_event = [None] * self.B
+        self.ring_param = None
+        self.ring_flat = None
+        self.cpu_master.clear()
+        self.cpu_flat.clear()
+        self._layout = None
+
     def __del__(self):
         if getattr(self, "supports_backward", False):
             for handle in getattr(self, "remove_handles", []):
@@ -1002,14 +1016,14 @@ class LoRAStreamOffloader:
         for i, b in enumerate(blocks):
             if not self.is_stream[i]:
                 if first_time:
-                    b.to(self.device)  # resident block: buffers + Linear weights on GPU permanently
+                    block_to(b, self.device)  # resident block: buffers + Linear weights on GPU permanently
                     weighs_to_device(b, self.device)
                 continue
 
             if first_time:
                 # move the whole block to device (buffers, norms, bias), then pull the swap weights back to
                 # the CPU into one flat (pinned) buffer per block as the persistent masters
-                b.to(self.device)
+                block_to(b, self.device)
                 mods = self._modules(i)
                 weights = [m.weight.data for m in mods]
                 if self._layout is None:
@@ -1102,6 +1116,19 @@ class LoRAStreamOffloader:
         xfer = self.copier.pop_xfer_timing(block_idx)
         if xfer is not None:
             c["xfer_ev"].append(xfer)
+
+    def ensure_block_resident(self, block_idx: int):
+        """Self-heal an evicted streaming block before checkpoint recompute (e.g. multi-graph batches)."""
+        if self.S == 0 or not self.is_stream[block_idx]:
+            return
+        slot = self.rank[block_idx] % self.B
+        if self.in_slot[slot] != block_idx:
+            prev_ctx = self._wait_ctx
+            self._wait_ctx = "bwd"
+            try:
+                self.wait_for_block(block_idx)
+            finally:
+                self._wait_ctx = prev_ctx
 
     def submit_move_blocks_forward(self, blocks: list[nn.Module], block_idx: int):
         # consumed block_idx in the forward pass: free its slot and prefetch the block B streaming-slots ahead

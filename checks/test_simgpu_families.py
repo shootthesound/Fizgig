@@ -188,6 +188,16 @@ def _krea2_stream(monkeypatch):
     return dit, item, swap
 
 
+def _moss_stream(monkeypatch):
+    from fizgig.moss_image import driver as MD
+    dit, item = _moss(monkeypatch)
+
+    def swap(dit, k):
+        drv = MD.MOSSImageDriver()
+        drv.enable_block_swap(dit, k, "cuda", send_only=True)
+    return dit, item, swap
+
+
 FAMILIES = {"minimax": _h3, "krea2": _krea2, "moss_image": _moss, "fibo2": _fibo, "flux3": _flux3, "qwen_image21": _qwen, "zimage": _zimage,
             "klein": _klein}
 
@@ -353,6 +363,20 @@ def test_krea2_stream_trains_as_with_no_swap(swap, batch, monkeypatch):
                 assert torch.allclose(a, b, atol=1e-5, rtol=1e-4), (step, i, (a - b).abs().max())
 
 
+@pytest.mark.parametrize("batch", [1, 2])
+@pytest.mark.parametrize("swap", [1, 3, 4])
+def test_moss_stream_trains_as_with_no_swap(swap, batch, monkeypatch):
+    """MOSS-Image H2D stream offloader: the same losses and gradients as no swap."""
+    want = _train("moss_image", _moss, monkeypatch, 0, batch)
+    got = _train("moss_image", _moss_stream, monkeypatch, swap, batch)
+    for step, ((wl, wg), (gl, gg)) in enumerate(zip(want, got)):
+        assert wl == pytest.approx(gl, rel=1e-5, abs=1e-6), step
+        for i, (a, b) in enumerate(zip(wg, gg)):
+            assert (a is None) == (b is None), (step, i)
+            if a is not None:
+                assert torch.allclose(a, b, atol=1e-5, rtol=1e-4), (step, i, (a - b).abs().max())
+
+
 def _card_weight_bytes(dit):
     """Frozen bytes on the card: every unique storage the model reaches (parameters, buffers, packed codes, bnb's
     quantisation state) plus an H2D ring's own slots - what block swap is there to save."""
@@ -410,7 +434,7 @@ def _peak_card_bytes(key, build, monkeypatch, swap):
     return max(seen)
 
 
-@pytest.mark.parametrize("mech", ["exchange", "krea2", "ring-krea2", "parking", "ring-int8", "ring-nf4", "ring-hqq"])
+@pytest.mark.parametrize("mech", ["exchange", "krea2", "ring-krea2", "ring-moss", "parking", "ring-int8", "ring-nf4", "ring-hqq"])
 def test_card_memory_saved_per_swapped_block(mech, monkeypatch):
     """What Auto's planner relies on (peak minus GB per swapped block), at the mechanism level: the exchange offloaders
     (the shared one, Krea 2's) free a whole block per swapped block; H3's parking frees one fewer (a block is always
@@ -419,12 +443,13 @@ def test_card_memory_saved_per_swapped_block(mech, monkeypatch):
     blocks, so 1-9 swapped plan on memory a ring doesn't give back: noted for the planner, not changed here.)"""
     key, build = {"exchange": ("moss_image", _moss), "krea2": ("krea2", _krea2),
                   "ring-krea2": ("krea2", _krea2_stream),
+                  "ring-moss": ("moss_image", _moss_stream),
                   "parking": ("minimax", _h3),
                   "ring-int8": ("minimax", _h3_ring("int8")), "ring-nf4": ("minimax", _h3_ring("nf4")),
                   "ring-hqq": ("minimax", _h3_ring("hqq"))}[mech]
     base = _peak_card_bytes(key, build, monkeypatch, 0)
     saved = {k: base - _peak_card_bytes(key, build, monkeypatch, k) for k in (1, 2, 3, 4)}
-    if mech in ("exchange", "krea2", "ring-krea2", "parking"):
+    if mech in ("exchange", "krea2", "ring-krea2", "ring-moss", "parking"):
         lost = 1 if mech == "parking" else 0
         unit = saved[4] / (4 - lost)
         assert unit > 0

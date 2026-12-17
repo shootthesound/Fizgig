@@ -13355,10 +13355,15 @@ function wireLightbox() {
     });
     lightboxShow(imgs.indexOf(img));
   });
-  // a click on the picture closes it at fit; zoomed, the picture is for moving around (a drag never closes it)
+  // a click on the picture closes it at fit; zoomed, the picture is for moving around (a drag never closes it). The
+  // close waits a moment on the picture itself: a double-click is two clicks first, and the first one closed the
+  // viewer before the double-click could zoom to 1:1 (#467). A click beside the picture closes at once
+  let lbCloseSoon = 0;
   $("lightbox").addEventListener("click", (e) => {
     if (e.target.id === "lightboxImg" && (S.lb.z.s > 1 || S.lb.dragged)) { S.lb.dragged = false; return; }
-    if (e.target.id === "lightbox" || e.target.id === "lightboxImg") lightboxClose();
+    clearTimeout(lbCloseSoon);
+    if (e.target.id === "lightboxImg") lbCloseSoon = setTimeout(lightboxClose, 300);
+    else if (e.target.id === "lightbox") lightboxClose();
   });
   const lbImg = $("lightboxImg");
   lbImg.addEventListener("wheel", (e) => {
@@ -13367,6 +13372,7 @@ function wireLightbox() {
   }, {passive: false});
   lbImg.addEventListener("dblclick", (e) => {
     e.preventDefault();
+    clearTimeout(lbCloseSoon);                       // its two clicks asked to close: it zooms, it doesn't close
     const one = 1 / lbFit();                         // 1:1 pixels (or 2x when the picture is smaller than the screen)
     lbZoomTo(S.lb.z.s > 1.01 ? 1 : Math.max(one, 2), e.clientX, e.clientY);
   });

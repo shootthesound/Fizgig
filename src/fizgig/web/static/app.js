@@ -10318,7 +10318,8 @@ const capItemFolder = (it) => it.path.slice(0, it.path.length - it.name.length -
 
 function capSettings() {
   return {trigger: $("capTrigger").value, model: $("capModel").value, task: $("capTask").value,
-    tokens: $("capTokens").value, overwrite: $("capOverwrite").checked, songWords: $("capSongWords").value,
+    tokens: $("capTokens").value, overwrite: $("capOverwrite").checked, revise: $("capRevise").checked,
+    songWords: $("capSongWords").value,
     skipCjk: $("capSkipCjk").checked, perPage: $("capPerPage").value, concept: $("capConcept").value.trim(),
     threshold: $("capThreshold").value, leaveOut: $("capLeaveOut").value, underscores: $("capUnderscores").checked,
     frames: $("capFrames").value, extras: (S.capSaved || {}).extras || {}};
@@ -10430,6 +10431,7 @@ async function loadCaptionOptions() {
     "Florence-2 downloads itself the first time.";
   if (S.trigger !== undefined) $("capTrigger").value = S.trigger;      // the training folder's word
   if (saved.overwrite !== undefined) $("capOverwrite").checked = saved.overwrite;
+  if (saved.revise !== undefined) $("capRevise").checked = saved.revise;
   if (saved.skipCjk !== undefined) $("capSkipCjk").checked = saved.skipCjk;
   if (saved.perPage) { $("capPerPage").value = saved.perPage; CAP_PAGE = Number(saved.perPage) || 12; }
   fillTasks(saved.task);
@@ -10530,6 +10532,7 @@ function fillTasks(want) {
   task.value = labels.concat(own).includes(want) ? want : (qwenOn() ? o.default_instruction_task : d.default_task);
   capExtrasFill();
   $("capEditInstr").style.display = qwenOn() ? "" : "none";
+  $("capReviseBox").style.display = qwenOn() ? "" : "none";     // a tagger has no instruction to hand a caption in
   $("capTaskHint").style.display = qwenOn() && $("capTask").closest(".field-row").style.display !== "none" ? "" : "none";
   $("capInstrBox").style.display = "none";
 }
@@ -10674,6 +10677,8 @@ function capJobBody(extra = {}) {
     // Add as another line greys Overwrite out: a static or song caption then writes only the files without one
     trigger: $("capTrigger").value, overwrite: $("capOverwrite").checked && !$("capAddLine").checked,
     add_line: $("capAddLine").checked,
+    // Revise: for a captioner that follows instructions, and not while a caption is being added as another line
+    revise: $("capRevise").checked && qwenOn() && !$("capAddLine").checked,
     ...extra};
 }
 
@@ -11191,6 +11196,7 @@ function wireCaptions() {
     capLinesWarn();
   });
   $("capOverwrite").addEventListener("change", capLinesWarn);
+  $("capRevise").addEventListener("change", saveCapSoon);
   for (const id of ["capTrigger", "capTokens", "capOverwrite", "capSongWords", "capSkipCjk", "capThreshold", "capLeaveOut",
                     "capUnderscores", "capFrames"])
     $(id).addEventListener("change", saveCapSoon);

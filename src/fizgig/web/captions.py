@@ -519,12 +519,16 @@ def _popen(cmd, prefs, stdin=False):
 
 def ai_captions(prefs, captioner, folder, model, task_label, instruction, max_tokens, trigger, overwrite, clips,
                 only=None, photos=True, ext=".txt", threshold=0.35, leave_out="", underscores=False, add_line=False,
-                first_line=False, clip_frames=1):
+                first_line=False, clip_frames=1, revise=False):
     """Caption the folder's pictures (and clips) with a captioner from the registry (`model` is its label or key), or
     just `only` (a re-caption). The worker loads once and stays loaded for the next batch. A tagger keeps the tags
     scoring `threshold` or more, minus `leave_out` (comma-separated), underscores as spaces unless `underscores`.
     add_line: every file, each keeping its caption and getting the new one on a line of its own (Several captions per
-    picture, #300). first_line: a re-caption of a file with several lines writes its first line and keeps the rest."""
+    picture, #300). first_line: a re-caption of a file with several lines writes its first line and keeps the rest.
+    revise (#466): a captioner that follows instructions is handed each file's caption to correct against the picture,
+    so every file is captioned whatever overwrite says (one with no caption yet, from scratch); not with add_line."""
+    revise = bool(revise) and not add_line and bool(getattr(_captioners.get(model), "instruction", None))
+    overwrite = bool(overwrite) or revise
     if _busy():
         raise ValueError("A captioning job is already running. Stop it first.")
     desc = _captioners.get(model)
@@ -574,6 +578,8 @@ def ai_captions(prefs, captioner, folder, model, task_label, instruction, max_to
     job = {"list_file": list_file, "max_new_tokens": int(max_tokens or 120), "trigger": trigger.strip(),
            "stop_file": stop_file, "caption_ext": ext, **({"add_line": True} if add_line else {}),
            **({"first_line": True} if first_line and not add_line else {})}
+    if revise:
+        job["revise"] = True
     if clips and desc.frames > 1 and int(clip_frames or 1) > 1:     # #351: a clip seen as several frames
         job["clip_frames"] = min(int(clip_frames), desc.frames)
     if desc.instruction:

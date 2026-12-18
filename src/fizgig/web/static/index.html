@@ -658,6 +658,8 @@
               </div>
               <label class="checkbox-label"><input type="checkbox" id="capOverwrite" checked>
                 Overwrite existing captions (untick to caption only the files without one)</label>
+              <label class="checkbox-label" id="capReviseBox" title="The captioner is shown each file's caption as well as its picture, and corrects it: what's false for the picture is changed, what's true stays in the same words, names and style words included. Good for captions that name things the captioner can't tell apart by itself. A file with no caption yet is captioned from scratch. It replaces the existing caption."><input type="checkbox" id="capRevise">
+                Revise each file's existing caption (the captioner corrects it against the picture)</label>
               <label class="checkbox-label" title="Keeps each file's caption and adds this model's caption on a new line, so every picture gets a caption from each model you caption with. Caption first with the model whose style you prompt with most: its caption becomes line 1."><input type="checkbox" id="capAddLine">
                 Add as another line</label>
               <div class="field-hint" id="capAddLineNote" hidden>Each file keeps its caption, and this model's caption goes

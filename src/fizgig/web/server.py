@@ -2345,7 +2345,7 @@ def _start_ai_captions(b):
         ext=captions.caption_ext(b.get("ext")), threshold=float(b.get("threshold") or 0.35),
         leave_out=str(b.get("leave_out") or ""), underscores=bool(b.get("underscores")),
         add_line=bool(b.get("add_line")), first_line=bool(b.get("first_line")) and bool(only),
-        clip_frames=int(b.get("clip_frames") or 1))
+        clip_frames=int(b.get("clip_frames") or 1), revise=bool(b.get("revise")))
 
 
 def _queue_starter(item):

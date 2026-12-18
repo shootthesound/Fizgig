@@ -2245,7 +2245,7 @@ img.see-through { background: repeating-conic-gradient(var(--pic-text) 0 25%,
 /* Runs: per-image loss tiles */
 .il-box { margin-top: 10px; }
 .il-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 10px; margin: 8px 0; }
-.il-tile img { width: 100%; aspect-ratio: 1; object-fit: cover; background: var(--bg-deep); }
+.il-tile img, .il-tile video { width: 100%; aspect-ratio: 1; object-fit: cover; background: var(--bg-deep); }
 .il-tile figcaption { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; }
 .il-name { width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .il-verdict { color: var(--text-on-color); font-size: 8.5pt; padding: 1px 6px; }

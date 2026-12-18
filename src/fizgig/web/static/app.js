@@ -4496,6 +4496,10 @@ function imageLossTile(im, ymax, run, live) {
   svg.append(zero, line, t);
   const sign = (v) => (v >= 0 ? "+" : "") + v.toFixed(4);
   return el("figure", {class: "gallery-item il-tile"},
+    // a clip (a clip model's training item) shows as a video on its first frame; it plays, muted, under the pointer
+    im.path && /[.]mp4$/i.test(im.path) ? el("video", {muted: true, loop: true, playsInline: true, preload: "metadata",
+      title: im.key, src: `/api/media?path=${encodeURIComponent(im.path)}&t=${encodeURIComponent(TOKEN)}#t=0.1`,
+      onmouseenter: (e) => { e.target.play().catch(() => {}); }, onmouseleave: (e) => e.target.pause()}) :
     im.path ? el("img", {loading: "lazy", alt: im.key, src: `/api/thumb?path=${encodeURIComponent(im.path)}&t=${encodeURIComponent(TOKEN)}`}) :
       el("div", {class: "il-nopic", text: "(not in the training folder now)"}),
     el("figcaption", {},

@@ -301,7 +301,7 @@ SENSENOVA_U16 = FamilyDescription(
     # the only measurement of the stage rather than a bound. It is this family's floor, and the trainer cannot see
     # it: the stage loads the understanding branch from the checkpoint's own int8 codes (8.75 GB resident)
     # whatever precision is planned, so a 12 GiB card under Windows — about 10 GB free once the desktop has taken
-    # its share — starts a run that fails in that stage, and Start refuses it there. The latents stage is not
+    # its share — starts a run that fails in that stage, and the stage says so as it starts. The latents stage is not
     # listed: U1.6 has no VAE, so it copies pictures.
     cache_stage_gb=(("text", 11.0),),
 

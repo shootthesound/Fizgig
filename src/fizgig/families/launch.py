@@ -2118,19 +2118,6 @@ def dop_problems(desc, v):
     return out
 
 
-def cache_stage_problems(desc, inputs):
-    """Start refuses a run whose caching stage cannot fit the card it would start on: `desc.cache_stage_gb` is
-    (stage, GB) measured peaks, and the run opens with the caching stages. () = unmeasured, nothing refused."""
-    from fizgig.families import quant
-    if not desc.cache_stage_gb or not caches(desc, inputs):
-        return []
-    free = quant.free_vram_gb()
-    if not free:
-        return []                              # no card to weigh: Start answers nothing it cannot see
-    return [(f"{stage.capitalize()} caching needs about {need:.1f} GB and this card has {free:.1f} GB free.")
-            for stage, need in desc.cache_stage_gb if need > free]
-
-
 def start_problems(desc, inputs):
     """Everything Start refuses, in the order the desktop app lists it: the shared checks (fizgig.families.checks)
     with the family's own (problems) in their place. The dataset TOML is written by the plan itself, so only its
@@ -2159,7 +2146,6 @@ def start_problems(desc, inputs):
     out += checks.dataset_config(v.get("DATASET_CONFIG"), must_exist=False)
     out += problems(desc, inputs)
     out += precision_problems(desc, inputs)
-    out += cache_stage_problems(desc, inputs)
     out += checks.learning_rate_range(v)
     out += multi_concept_problems(desc, v)
     out += dop_problems(desc, v)

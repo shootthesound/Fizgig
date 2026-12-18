@@ -119,26 +119,36 @@ def test_the_peak_it_plans_against_rises_with_the_picture():
     assert quant.plan(d, drv, "auto", -1, free_gb=24.0, megapixels=4.0)[:2] == ("int8", 0)
 
 
-# ---- 1b. the caching stage is what sets this family's floor, and Start says so -------------------------------
+# ---- 1b. the caching stage is what sets this family's floor, and the stage says so as it starts ----------------
 
-def test_start_refuses_a_card_that_cannot_hold_the_caching_stage(tmp_path, monkeypatch):
-    """The floor is a caching figure, not a training one — the number and its source are in the family. Refused
-    or not, at three free-VRAM points: 12 and 16 GB hold the stage's 11.0, 10 GB — a 12 GB card under Windows —
-    does not."""
+def test_the_caching_stage_stops_on_a_card_that_cannot_hold_it():
+    """The floor is a caching figure, not a training one - the number and its source are in the family. Stopped
+    or not, at three free-VRAM points: 12 and 16 GB hold the stage's 11.0, 10 GB - a 12 GB card under Windows -
+    does not. It is weighed where the stage runs (families/cache.py), on that card at that moment."""
+    from fizgig.families.cache import stage_room_problem
     d = get(KEY)
     assert d.cache_stage_gb == (("text", 11.0),), d.cache_stage_gb
-    for free_gb, refused in ((12.0, False), (16.0, False), (10.0, True)):
-        monkeypatch.setattr(quant, "free_vram_gb", lambda: free_gb)
-        out = launch.start_problems(d, _inputs(d, tmp_path))
-        assert any(p.startswith("Text caching needs") and "10.0 GB free" in p for p in out) is refused, (free_gb, out)
+    for free_gb, stopped in ((12.0, False), (16.0, False), (10.0, True)):
+        said = stage_room_problem(d, "text", free_gb)
+        assert bool(said) is stopped, (free_gb, said)
+    assert "needs about 11.0 GB" in said and "10.0 GB free" in said
+    assert stage_room_problem(d, "latents", 2.0) == ""          # no peak listed for it: U1.6 has no VAE
+    assert stage_room_problem(d, "text", 0.0) == ""             # no card to weigh
 
 
-def test_a_resume_with_its_cache_is_not_refused_for_a_stage_it_skips(tmp_path, monkeypatch):
-    """The refusal is about the stages this run opens with: a resume that keeps its cache runs none."""
+def test_start_does_not_weigh_the_card_for_a_run_it_only_plans(tmp_path, monkeypatch):
+    """Start plans; it does not know the card's state when the run begins. A job added to the queue behind a run
+    that fills the card now, or planned for another card than the page sees, was refused for the wrong card's
+    reading. No caching sentence comes from Start, whatever the card shows at that moment."""
     d = get(KEY)
-    monkeypatch.setattr(quant, "free_vram_gb", lambda: 10.0)
-    assert launch.cache_stage_problems(d, _inputs(d, tmp_path, RESUME_TRAINING=str(tmp_path / "out"))) == []
-    assert launch.cache_stage_problems(d, _inputs(d, tmp_path, recache=True)) != []
+    for free_gb in (0.5, 10.0, 24.0):
+        monkeypatch.setattr(quant, "free_vram_gb", lambda f=free_gb: f)
+        assert not any("caching needs" in p for p in launch.start_problems(d, _inputs(d, tmp_path))), free_gb
+
+
+def test_a_family_that_lists_no_peak_is_never_stopped():
+    from fizgig.families.cache import stage_room_problem
+    assert stage_room_problem(get("krea2"), "text", 1.0) == ""
 
 
 # ---- 2. the Blocks Swap row follows the shared capacity, and Start refuses nothing within it -------------------

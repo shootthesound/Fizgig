@@ -942,8 +942,8 @@ plan is `nf4, block swap 0`, measuring 10,699 MiB, and from 16 GiB up it takes `
 previews on — the way a normal run goes — a step peaks at 12.0 GiB at 0.25 MP and 12.7 GiB at 1.0 MP on the
 int8 form, and 10.3 GiB at 1.0 MP on the NF4 one (whole-card readings on an RTX PRO 6000 Blackwell). 12 GB
 is the floor and it is measured: the caption-cache stage that sets it needs 11,259 MiB (11.0 GB), which a
-12 GiB card covers only **with about 11 GB of it free** — under Windows a 12 GB card leaves about 10, and Start
-refuses the run there rather than launching it into the stage that fails; see
+12 GiB card covers only **with about 11 GB of it free** — under Windows a 12 GB card leaves about 10, and the
+caption-cache stage stops there with a sentence saying so rather than failing part-way; see
 [VRAM guidance](#vram-guidance-block-swap).
 torch.compile is off for this family (never measured), and so are sliders, edit LoRAs, masked training and
 fine-tuning; each has its reason in [the guide](SENSENOVA_U16.md).

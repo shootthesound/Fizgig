@@ -758,8 +758,10 @@ class FamilyDescription:
     helper_files: tuple = ()
 
     # what each caching stage needs on the card: (stage, peak) pairs over {"latents", "text"}; a peak is the
-    # family's own whole-card reading for that stage, with its source in the family's description. Start reads it and
-    # refuses a run whose card cannot hold the stage it opens with. () = unmeasured, nothing refused
+    # family's own whole-card reading for that stage, with its source in the family's description. The stage reads
+    # it as it starts (families/cache.py) and stops with a sentence when the card it runs on has less free: weighed
+    # there, not at Start, because Start may plan a run for later (a queue behind a run that fills the card now) or
+    # for another card than the one the page sees. () = unmeasured, nothing stopped
     cache_stage_gb: tuple = ()
 
     # workbench tools that support this family ("repair", "profiler", "extract", "royale", and "refmod":

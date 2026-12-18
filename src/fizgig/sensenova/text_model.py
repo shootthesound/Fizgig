@@ -7,8 +7,11 @@ Port source, at ComfyUI ``84cae5763``: ``comfy/ldm/sensenova/model.py``'s ``Sens
 (:389) with its ``LanguageModel`` (:362) / ``LanguageBackbone`` (:351) / ``DecoderLayer`` (:296) /
 ``Attention`` (:186), and the prefix path they build — ``_prepare_prefix`` (:396),
 ``_preprocess_prefix_state`` (:459), ``preprocess_prefix`` (:502). The mask rule is
-``comfy/ldm/sensenova/conditioning.py``'s ``block_causal_mask`` (:210-218). The prompt side of the
-same reference lives next door in ``prompts.py``.
+``comfy/ldm/sensenova/conditioning.py``'s ``block_causal_mask`` (:210-218); the edit arm of this file
+comes from the same reference — its protocol ids and ``Image-N:`` labels (:4-18, :146-148),
+``preprocess_reference`` (:22-35), ``reference_grid`` (:49-55), ``condition_input_ids`` (:151-182),
+``image_token_mask`` (:56-63) and ``thw_indexes`` (:183-209). The prompt side lives next door in
+``prompts.py``.
 
 What the branch is: the same 42 layers as the DiT, at the same width, with every ``_mot_gen`` module
 left out — the plain expert of the mixture, read out of the same file the DiT is read out of. Its one
@@ -31,8 +34,8 @@ strips — the same thing ComfyUI's own ``load_state_dict_prefix`` does. Nothing
 ``driver.load_text_encoder`` walks the file's understanding-side names onto this tree the way
 ``loader.py`` walks the generation-side ones onto the DiT: by name, with nothing missing.
 
-Three parts of the branch are not built, and the reason is identical for all three — encoding never
-reads them:
+Two parts of the branch are not built, and the reason is identical for both — encoding never reads
+them:
 
 * ``language_model.model.norm`` — the final RMSNorm. Its only reader is ``_next_text_token``
   (``model.py:525``), which belongs to the text-decode path.
@@ -40,12 +43,10 @@ reads them:
   ``.weight_scale`` and ``.comfy_quant``. ComfyUI builds it when the file carries it
   (``text_encoders/sensenova.py:188``, ``has_lm_head``), because ComfyUI can generate text. PR 1
   cannot: the thinking pass is deferred, so the head has no caller here.
-* ``vision_model.*`` — the reference-image tower, 4 tensors and 17,568,768 parameters. Edit
-  conditioning is not in PR 1, and a tower with no input path is state-dict noise.
 
 The load is therefore not strict, and the accounting is not a wish: ``checks/test_sensenova_text_side.py``
 replays the committed 2,296-name header fixture of the released file and asserts this tree covers
-every understanding-side name that is not one of those three.
+every understanding-side name that is not one of those two.
 
 The easy wrong guess, settled off the header rather than by inference: that these are the two
 4096x4096 projections of the reference, cut to the 32 layers whose K/V prefix the DiT consumes.
@@ -70,11 +71,14 @@ from fizgig.sensenova.model import (
     HEAD_DIM,
     HIDDEN_SIZE,
     INTERMEDIATE_SIZE,
+    MERGED_PATCH_SIZE,
     NUM_HEADS,
     NUM_KV_HEADS,
     NUM_LAYERS,
     RMSNorm,
+    VisionEmbeddings,
     _apply_llm_rope,
+    _pad_to_merged_patch,
     _prepare_mrope,
 )
 from fizgig.utils import gpu_backend
@@ -84,6 +88,26 @@ from fizgig.utils import gpu_backend
 # provably the right tokenizer and rules out hand-injecting specials.
 VOCAB_SIZE = 151936
 PAD_TOKEN_ID = 151643         # the reference's Embedding padding_idx (model.py:354)
+
+# the protocol ids an image block is made of, and the ``Image-N:`` label the reference adds when
+# there is more than one picture (conditioning.py:4-18,146-148). They are prompt-side rules: the
+# card's user text cannot introduce one (``prompts.py``'s tokenizer rule), so every block in a prefix
+# is one ``condition_input_ids`` inserted.
+IMAGE_CONTEXT_ID = 151669
+IMAGE_START_ID = 151670
+IMAGE_END_ID = 151671
+IM_START_ID = 151644
+IM_END_ID = 151645
+NEWLINE_ID = 198
+IMAGE_LABEL_ID = 1906
+HYPHEN_ID = 12
+DIGIT_ZERO_ID = 15
+COLON_ID = 25
+
+# the picture's normalisation (conditioning.py:31-33). The reference reads a [0, 1] image; the shared
+# contract hands uint8 0..255 (``families/driver.py:289``), so ``preprocess_reference`` divides first.
+MEAN = (0.485, 0.456, 0.406)
+STD = (0.229, 0.224, 0.225)
 
 gpu_backend.fix_rocm_sdpa_masks()
 
@@ -237,17 +261,22 @@ class SenseNovaUnderstandingModel(nn.Module):
         super().__init__()
         self.language_model = LanguageModel(vocab_size, hidden_size, intermediate_size, num_layers,
                                             num_heads, num_kv_heads, head_dim)
+        self.vision_model = VisionEmbeddings()
 
-    def preprocess_prefix(self, text_input_ids, compute_dtype=None):
+    def preprocess_prefix(self, text_input_ids, compute_dtype=None, reference_images=None,
+                          prefix_indexes=None, prefix_mask=None):
         """(batch, tokens) prompt ids → the (keys, values, time) the DiT's ``_forward`` reads.
 
-        ``model.py:502`` is the port source. The reference's ``reference_images``,
-        ``prefix_indexes``, ``prefix_mask`` and ``text_suffix`` arguments are the edit and
-        interleave paths and are not ported, which leaves the text-only branch of
-        ``_prepare_prefix`` (:417-434): the (positions, 0, 0) stack that makes every token its own
-        temporal index, the causal mask, and a ``prefix_time`` of ``L`` per item. The reference's
-        per-K/V ``.clone()`` and ``prefix.copy_(output)`` are its malloc-graph bookkeeping
-        (:487-492) — there is no graph pool here, so the stream is rebound instead of copied.
+        ``model.py:502`` is the port source. With no picture this is the text-only branch of
+        ``_prepare_prefix`` (:417-434) exactly as the port has always run it: the (positions, 0, 0)
+        stack that makes every token its own temporal index, the causal mask, and a ``prefix_time``
+        of ``L`` per item. With one, ``reference_images`` are the normalised pictures and
+        ``prefix_indexes`` / ``prefix_mask`` the (temporal, vertical, horizontal) grid and the
+        block-causal mask built from it (:406-414): the tower's features overwrite the rows the
+        image-context tokens hold, and the time becomes the last temporal index plus one — equal to
+        ``L`` only because every text token has its own. The reference's per-K/V ``.clone()`` and
+        ``prefix.copy_(output)`` are its malloc-graph bookkeeping (:487-492) — there is no graph
+        pool here, so the stream is rebound instead of copied.
         """
         backbone = self.language_model.model
         # The ids come from the tokenizer, which has no idea where the branch was placed: on the card
@@ -266,12 +295,30 @@ class SenseNovaUnderstandingModel(nn.Module):
         if compute_dtype is not None:
             prefix = prefix.to(dtype=compute_dtype)
         length = text_input_ids.shape[1]
-        positions = torch.arange(length, dtype=torch.long, device=prefix.device)
-        zeros = torch.zeros_like(positions)
-        indexes = torch.stack((positions, zeros, zeros))
-        mask = block_causal_mask(indexes.unsqueeze(0), dtype=prefix.dtype)
-        time = torch.full((text_input_ids.shape[0],), length, dtype=torch.long, device=prefix.device)
+        # The edit arm's three pieces come from ``prefix_arguments``, which is a value rule on CPU
+        # float32: the pictures, the (temporal, vertical, horizontal) grid and the block-causal mask.
+        # ``prefix`` is already placed and cast above, the way the ids are, so each is taken to it —
+        # the card run's first edit step stopped at the conv twice on 6 Dec 2026, once for a float
+        # input beside a bf16 bias and once for a cpu tensor beside a cuda:0 weight, and the grid and
+        # the mask would have stopped it one layer later for the same reason.
+        if reference_images:
+            prefix = prefix.clone()
+            prefix[image_token_mask(text_input_ids)] = torch.cat(
+                [self.vision_model(_pad_to_merged_patch(image.to(device=prefix.device,
+                                                                  dtype=prefix.dtype)))
+                 for image in reference_images],
+                dim=1).reshape(-1, HIDDEN_SIZE)
+        if prefix_indexes is None:
+            positions = torch.arange(length, dtype=torch.long, device=prefix.device)
+            zeros = torch.zeros_like(positions)
+            indexes = torch.stack((positions, zeros, zeros))
+            time = torch.full((text_input_ids.shape[0],), length, dtype=torch.long, device=prefix.device)
+        else:
+            indexes = prefix_indexes.to(device=prefix.device).transpose(0, 1)
+            time = indexes[0].amax(dim=-1) + 1                        # the last temporal index, per item
         rope = _prepare_mrope(indexes, prefix.device, prefix.dtype)
+        mask = (prefix_mask.to(device=prefix.device, dtype=prefix.dtype) if prefix_mask is not None
+                else block_causal_mask(indexes.unsqueeze(0), dtype=prefix.dtype))
         keys, values = [], []
         for layer in backbone.layers:
             prefix, key, value = layer.forward_prefix(prefix, rope, mask)
@@ -288,10 +335,10 @@ def block_causal_mask(time_indexes, dtype=torch.float32):
     horizontal) per token — and only the temporal row decides causality. Two tokens share a block
     when their temporal index is equal, which is how an image's grid lets every token of one image
     see every other token of that image while still seeing nothing that comes later in the stream.
-    The mask is additive (``sim.add_(mask)``, ``attention.py:298``), not boolean, so it is built in
+    The mask is additive (``sim.add_(mask)``, ``comfy/ldm/modules/attention.py:299``), not boolean, so it is built in
     the dtype the prefix runs in.
 
-    For a prompt with no reference images — every prompt PR 1 encodes — the temporal indices are
+    For a prompt with no reference images — every text-only prompt — the temporal indices are
     distinct, ``same_block`` is the identity and the result is exactly the reference's text-only mask
     (``model.py:423-427``: ``full((L, L), -inf).triu(1)``), carried in the ``(1, 1, L, L)`` form SDPA
     broadcasts over batch and head. ``checks/test_sensenova_text_side.py`` asserts that equivalence
@@ -305,3 +352,91 @@ def block_causal_mask(time_indexes, dtype=torch.float32):
     allowed = same_block | causal
     mask = torch.zeros((1, 1, length, length), dtype=dtype, device=values.device)
     return mask.masked_fill_(~allowed[None, None], float("-inf"))
+
+
+def reference_grid(height, width, patch_size=MERGED_PATCH_SIZE):
+    """How many patches a picture becomes (``conditioning.py:49-55``) — the round-up is the rule."""
+    return (max(1, (height + patch_size - 1) // patch_size),
+            max(1, (width + patch_size - 1) // patch_size))
+
+
+def preprocess_reference(image):
+    """A uint8 ``(H, W, 3)`` picture as the tower wants it: float ``(1, 3, H, W)``, [0, 1], ImageNet-
+    normalised (``conditioning.py:22-35``). The division is the port's own — the shared contract hands
+    0..255, where the reference reads a card's already-scaled image."""
+    value = torch.from_numpy(image).float().div(255.0).permute(2, 0, 1).unsqueeze(0)
+    mean = value.new_tensor(MEAN).view(1, 3, 1, 1)
+    std = value.new_tensor(STD).view(1, 3, 1, 1)
+    return (value - mean) / std
+
+
+def image_token_mask(input_ids):
+    """Which tokens are image-context tokens inside an unclosed image block (``conditioning.py:56-63``).
+    A marker the card's user text spelled is not one — only ``condition_input_ids`` inserts blocks."""
+    positions = torch.arange(input_ids.shape[-1], device=input_ids.device)
+    starts = torch.where(input_ids == IMAGE_START_ID, positions, -1).cummax(dim=-1).values
+    ends = torch.where(input_ids == IMAGE_END_ID, positions, -1).cummax(dim=-1).values
+    return (input_ids == IMAGE_CONTEXT_ID) & (starts > ends)
+
+
+def _image_label_tokens(index):
+    """``Image-N:`` as the reference spells it (conditioning.py:146-148): one id per digit."""
+    return [IMAGE_LABEL_ID, HYPHEN_ID, *(DIGIT_ZERO_ID + int(d) for d in str(index + 1)), COLON_ID]
+
+
+def condition_input_ids(ids, grids):
+    """The caption's ids with one image block per picture, after the second IM_START plus three
+    tokens — the assistant turn's header — or at the end when the card has no second one
+    (``conditioning.py:151-182``). More than one picture is labelled ``Image-N:`` before its block;
+    ``image_only`` is the interleave card's and stays out."""
+    values = list(ids)
+    starts = [index for index, value in enumerate(values) if value == IM_START_ID]
+    insert_at = starts[1] + 3 if len(starts) > 1 else len(values)
+    inserted = []
+    for index, (height, width) in enumerate(grids):
+        if len(grids) > 1:
+            inserted.extend(_image_label_tokens(index))
+        inserted.append(IMAGE_START_ID)
+        inserted.extend([IMAGE_CONTEXT_ID] * (height * width))
+        inserted.append(IMAGE_END_ID)
+        inserted.append(NEWLINE_ID)
+    values[insert_at:insert_at] = inserted
+    return values
+
+
+def thw_indexes(input_ids, grids):
+    """The (temporal, vertical, horizontal) rows (``conditioning.py:183-209``): the temporal index
+    shifts at each image start and advances only on non-image tokens, which is what gives one
+    picture's grid a shared temporal index — and the block mask its blocks."""
+    values = input_ids[0]
+    image_start_shift = torch.cat((
+        torch.zeros(1, dtype=torch.long, device=values.device),
+        (values == IMAGE_START_ID).long()))[:-1]
+    selected = image_token_mask(input_ids)[0]
+    not_image = (~selected).long()
+    time_indexes = (image_start_shift + not_image).cumsum(0) - 1
+    height_indexes = torch.zeros_like(time_indexes)
+    width_indexes = torch.zeros_like(time_indexes)
+    height_positions = []
+    width_positions = []
+    for token_height, token_width in grids:
+        positions = torch.arange(token_height * token_width, dtype=torch.long, device=values.device)
+        height_positions.append(positions // token_width)
+        width_positions.append(positions % token_width)
+    if height_positions:
+        height_indexes[selected] = torch.cat(height_positions)
+        width_indexes[selected] = torch.cat(width_positions)
+    return torch.stack((time_indexes, height_indexes, width_indexes)).unsqueeze(0)
+
+
+def prefix_arguments(ids, images, compute_dtype):
+    """One caption's ids and its pictures as the arguments ``preprocess_prefix`` takes
+    (``conditioning.py:64-115``). No picture, no prefix: the text-only call is the port's own."""
+    if not images:
+        return {"text_input_ids": torch.tensor([ids], dtype=torch.long)}
+    references = [preprocess_reference(image) for image in images]
+    grids = [reference_grid(reference.shape[-2], reference.shape[-1]) for reference in references]
+    input_ids = torch.tensor([condition_input_ids(ids, grids)], dtype=torch.long)
+    indexes = thw_indexes(input_ids, grids)
+    return {"text_input_ids": input_ids, "reference_images": references, "prefix_indexes": indexes,
+            "prefix_mask": block_causal_mask(indexes, dtype=compute_dtype)}

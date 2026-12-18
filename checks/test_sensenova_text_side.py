@@ -303,15 +303,17 @@ def _layer_index(name):
 
 
 def _not_built(name):
-    # the three parts of the branch encoding never reads — see the module docstring of text_model.py.
+    # the two parts of the branch encoding never reads — see the module docstring of text_model.py.
     return (name == "language_model.model.norm.weight"
-            or name.startswith("language_model.lm_head.")
-            or name.startswith("vision_model."))
+            or name.startswith("language_model.lm_head."))
 
 
 def test_the_branch_covers_every_understanding_name_in_the_released_file():
     names = [n for n in open(DIT_NAMES, encoding="utf-8").read().splitlines() if n]
-    expected = {_layer_index(n) for n in names
+    # the file's vision names carry checkpoint_convert.py:9-10's ``vision_model.embeddings.`` prefix;
+    # the tree mounts the tower folded to ``vision_model.``, the way branches.text_encoder_name does
+    expected = {_layer_index(n.replace("vision_model.embeddings.", "vision_model.", 1))
+                for n in names
                 if key_branch(n) == "understanding"
                 and not n.endswith(_META_SUFFIXES) and not _not_built(n)}
     built = {_layer_index(n) for n in _tiny(num_layers=2).state_dict()}

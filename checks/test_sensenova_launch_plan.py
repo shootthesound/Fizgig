@@ -80,6 +80,34 @@ def test_two_precisions_one_file_and_measured_figures():
     assert d.multi_concept is True                      # the subject folders stay; only DOP and Isolation go
 
 
+def test_the_edit_preset_selects_pair_dataset_mode():
+    d = get(KEY)
+    edits = [p for p in d.presets if p[1].get("FAMILY_EDIT")]
+    assert len(edits) == 1
+    name, preset = edits[0]
+    assert "Edit" in name
+    assert preset["NETWORK_TYPE"] == "LoRA (standard)"
+    assert preset["NETWORK_DIM"] == 32
+    assert not any(p[1].get("FAMILY_FT") for p in d.presets)
+
+
+def test_the_edit_form_exposes_five_reference_pictures(tmp_path):
+    d = get(KEY)
+    assert d.edit_references == 5
+    assert {"FAMILY_EDIT_PICTURES", "FAMILY_EDIT_EXTRAS_DIR"} <= _rows(d)
+
+    for i in range(1, 7):
+        (tmp_path / f"beach_{i}.png").write_bytes(b"")
+    inputs = {
+        "FAMILY_EDIT": True,
+        "FAMILY_EDIT_PICTURES": launch.EDIT_WITH_EXTRAS,
+        "FAMILY_EDIT_EXTRAS_DIR": str(tmp_path),
+    }
+    assert launch.preview_extras(d, inputs, "beach.png") == [
+        str(tmp_path / f"beach_{i}.png") for i in range(1, 5)
+    ]
+
+
 # ---- 1. Auto weighs the logged peak against the card --------------------------------------------------------
 
 @pytest.mark.parametrize("free_gb, choice, swap_expected", [(8.0, "int8", 36), (12.0, "nf4", 0),

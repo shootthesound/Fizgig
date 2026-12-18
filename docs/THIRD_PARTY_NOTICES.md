@@ -239,7 +239,9 @@ Apache-2.0, and each carries a header saying so:
 - `src/fizgig/sensenova/text_model.py` — the understanding branch, ported from
   `comfy/ldm/sensenova/model.py` (`SenseNovaTextModel`, its `LanguageModel` / `LanguageBackbone` /
   `DecoderLayer` / `Attention` and the prefix path they build), with the mask rule from
-  `comfy/ldm/sensenova/conditioning.py` (`block_causal_mask`).
+  `comfy/ldm/sensenova/conditioning.py` (`block_causal_mask`). The edit arm is ported from that same
+  `conditioning.py`: its protocol ids and `Image-N:` labels, `preprocess_reference`,
+  `reference_grid`, `image_token_mask`, `condition_input_ids` and `thw_indexes`.
 - `src/fizgig/sensenova/sampling.py` — the sigma schedule and the noise-scale and timestep
   arithmetic, ported from `comfy/ldm/sensenova/sampling.py` (`time_snr_shift`,
   `inverse_time_snr_shift`, `upstream_timesteps`, `upstream_sigmas`, `resolution_noise_scale`, the

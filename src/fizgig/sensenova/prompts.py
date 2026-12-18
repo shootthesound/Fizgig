@@ -46,7 +46,7 @@ that honest). Everything below takes a tokenizer as an argument for exactly that
 """
 import re
 
-import torch
+from fizgig.sensenova import text_model
 
 # sd1_clip.SDTokenizer's own default (comfy/sd1_clip.py:545), which SenseNovaQwenTokenizer inherits
 # (text_encoders/sensenova.py:114-133 sets no override). The reference splits every part on it before
@@ -176,7 +176,7 @@ def prompt_input_ids(tokenizer, text, thinking=False, system_prompt=None):
 
 
 def encode_conditioning(tokenizer, model, captions, thinking=False, system_prompt=None,
-                        compute_dtype=None):
+                        compute_dtype=None, references=None):
     """Captions → one conditioning dict each: the prefix K/V the DiT reads.
 
     The flow in full — system card plus user text through the tokenizer, the ids through the
@@ -191,14 +191,21 @@ def encode_conditioning(tokenizer, model, captions, thinking=False, system_promp
     same length can share a pass (``preprocess_prefix`` handles a batch), but that is an optimisation
     nobody has measured, so the flow is one caption at a time and each conditioning stands alone.
 
-    ``model`` is any object with ``preprocess_prefix(input_ids, compute_dtype)`` — in practice
-    ``text_model.SenseNovaUnderstandingModel``, injected so a check can drive the flow with a synthetic
-    tiny encoder instead of the 8B branch.
+    ``model`` is any object whose ``preprocess_prefix`` takes what ``text_model.prefix_arguments``
+    returns plus ``compute_dtype`` — in practice ``text_model.SenseNovaUnderstandingModel``, injected so
+    a check can drive the flow with a synthetic tiny encoder instead of the 8B branch.
+
+    ``references`` is the edit arm: one list of uint8 ``(H, W, 3)`` pictures per caption, each already
+    at the size its latent uses (``families/driver.py:289``). Each caption's ids are expanded with one
+    image block per picture and the pictures go through the branch's vision tower, so the conditioning
+    is the same three names with the picture inside them — the flow in ``text_model.prefix_arguments``,
+    which is the port's ``prepare_prefix_inputs``.
     """
     conditioning = []
-    for caption in captions:
+    for index, caption in enumerate(captions):
         ids = prompt_input_ids(tokenizer, caption, thinking=thinking, system_prompt=system_prompt)
-        input_ids = torch.tensor([ids], dtype=torch.long)
-        keys, values, time = model.preprocess_prefix(input_ids, compute_dtype=compute_dtype)
+        arguments = text_model.prefix_arguments(ids, references[index] if references else None,
+                                               compute_dtype)
+        keys, values, time = model.preprocess_prefix(**arguments, compute_dtype=compute_dtype)
         conditioning.append({"prefix_keys": keys, "prefix_values": values, "prefix_time": time})
     return conditioning

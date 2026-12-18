@@ -27,13 +27,17 @@ The tokenizer is five small files from [sensenova/SenseNova-U1.6-8B-MoT](https:/
 
 **A bf16 file is not offered.** The vendor publishes a 35 GB bf16 build and a sharded form; the family's loader reads the INT8 ConvRot file and refuses a bf16 one from its header.
 
-## The preset
+## Presets
 
 | Preset | Rank | Learning rate | Epochs | Size |
 |---|---|---|---|---|
 | **✨ SenseNova U1.6 (rank 32, full model)** | 32 / alpha 32 | Adaptive LR 5e-5 to 2e-4 | 30 | 0.25 MP |
+| **✨ SenseNova U1.6 Slider (rank 8, 1e-4)** | 8 / alpha 8 | Adaptive LR 5e-5 to 2e-4 | 30 | 0.25 MP |
+| **✨ SenseNova U1.6 Edit (rank 32, full model)** | 32 / alpha 32 | Adaptive LR 5e-5 to 2e-4 | 30 | 0.25 MP |
 
 Muon with Adaptive LR, as every other picture family's preset is: the run that reached likeness was 30 epochs (780 steps) at 0.25 MP on a 26-picture set, over the band 5e-5 to 2e-4. Every epoch is saved, so the count is a starting point and you pick the epoch you want.
+
+The slider preset is the same recipe at rank 8 with the slider switch on: a dial between two looks rather than a plain LoRA. The Edit preset keeps rank 32 and selects the before/after pair-dataset mode. Both use the same optimizer and rate.
 
 - **LoKR is offered** (LoRA (standard) / LoKR (Kronecker), with the LoKR Factor row) — validated: the preset's own settings run with LoKR in place of the plain LoRA came out practically identical, and the saved file validated in ComfyUI (11 Dec 2026).
 - **What the LoRA trains:** the generation side — 42 layers, seven Linears each (attention q/k/v/o and the MLP's gate/up/down), under the `diffusion_model.` prefix ComfyUI's generic loader reads. The understanding side is used for conditioning and never trained.
@@ -59,9 +63,21 @@ Previews render at 50 steps with CFG 4 against an empty negative prompt — the 
 
 Picture sizes should be multiples of 32.
 
+## Masks, sliders and edit pairs
+
+**Masked training is on.** A mask is the picture's own `-masklabel.png` stretched onto the cached picture: U1.6 has no VAE, so there is no latent factor to reconcile and the mask is picture-resolution, and the driver weights the velocity MSE with it through the shared weighted loss. See [Masked training](MASKED_TRAINING.md).
+
+**Slider LoRAs are on**, through the rank-8 preset above and the pair weighting the training loss needs.
+
+**Edit training is on.** A pair dataset's before-picture is encoded into the conditioning — `sensenova/text_model.py` builds one image block per picture, with `Image-N:` labels beyond the first and the reference's 3-axis grid and block mask, and the cache stage encodes each item with its pictures. The DiT has no reference input, so the picture rides in the prefix and previews ignore their `refs`. The card figures above were measured on text-only runs; an edit step's own VRAM is unmeasured.
+
+## Workbench
+
+**The four workbench implementations are in place** — Studio, LoRA Royale, the Profiler and Extract. None needs an engine of its own: they run the generic `WorkbenchEngine`, and Extract and the Profiler's weights half read LoRA files and load no model at all. The family stays hidden from the model picker for now, so the tabs do not list it until that flag is removed. Royale prompt travel pads each layer's prefix K/V and removes zero-weight tokens before the DiT forward. The shared activation-cache and INT8-attention options are wired for workbench renders, with SDPA fallback when the INT8 kernel is not used. Hardware render measurements are still pending — a Studio picture, a Royale pass over a run's epochs, and the Profiler's rendered half.
+
 ## Not offered yet
 
-Fine-tuning, masked training, slider LoRAs, edit training and the workbench tabs (Studio, Royale, Extract) — there is no U1.6 workbench engine yet, and the family declares no fine-tune target. INT8 attention and the activation cache are workbench paths, so they wait with it.  Prototype code completed but not pushed.
+Fine-tuning: the family declares no fine-tune target, the INT8 ConvRot build is the only file the loader accepts, and no fine-tune run on its folded Linears has ever been done. Parking the optimizer state on CPU during previews, the short-run EMA decay and a Muon category split are each unmeasured on this family. "In pieces" is the Studio's clip tick, and U1.6 renders stills.
 
 ## In ComfyUI
 

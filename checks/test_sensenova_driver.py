@@ -13,16 +13,17 @@ two experts are built at 32 wide and 2 blocks, and the driver's side of every co
 against them.
 
 What is deliberately not here: ``load_text_encoder`` past its fill (the tokenizer comes from the
-vendor's Hugging Face repo, and no check of this family may download anything), ``load_dit`` on a
-file that passes its refusals (that is the 16.33 GB build, and no check may allocate it), and the
-abilities this port still declines — sliders, edit, masked training, fine-tune, the workbench
-engines — refuse at the base or at the loss, and the noise and predict hooks that training maps and
-subject isolation run through are pinned against the loss's own step.
+vendor's Hugging Face repo, and no check of this family may download anything), and ``load_dit`` on
+a file that passes its refusals (that is the 16.33 GB build, and no check may allocate it). The
+abilities this port now offers are pinned where they live: the slider pair and the edit pair at the
+loss below, masked training in ``test_sensenova_masks.py``, and the noise and predict hooks that
+training maps and subject isolation run through against the loss's own step.
 """
 import json
 import os
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
@@ -298,28 +299,27 @@ def test_load_text_encoder_refuses_a_file_with_no_branch(driver, tmp_path):
     file, and the refusal is the test."""
     d = {}
     _int8_weight(d, "language_model.model.layers.0.self_attn.q_proj_mot_gen", (8, 4))
-    with pytest.raises(ValueError, match="wants 547 understanding-side weights"):
+    with pytest.raises(ValueError, match="wants 551 understanding-side weights"):
         driver.load_text_encoder(_save(tmp_path, "gen_only.safetensors", d), "cpu")
 
 
 # ---- the understanding branch, filled by name ---------------------------------------------------
 
 def test_fill_understanding_places_every_weight_it_is_given(tmp_path):
-    """Every branch weight placed, frozen and off meta — with the three ``_UNBUILT`` groups skipped.
+    """Every branch weight placed, frozen and off meta — with the two ``_UNBUILT`` groups skipped.
 
-    The file also carries the lm_head, the final norm and the vision tower: names the checkpoint has
-    and the module tree deliberately does not. They have to pass for the fill to succeed, and they
-    must not count as placed — that difference is what keeps this family's declared shape from
-    drifting into a silent mismatch between the name map and the tree."""
+    The file also carries the lm_head and the final norm: names the checkpoint has and the module
+    tree deliberately does not. They have to pass for the fill to succeed, and they must not count as
+    placed — that difference is what keeps this family's declared shape from drifting into a silent
+    mismatch between the name map and the tree."""
     branch = _tiny_branch()
     shapes = {n: p.shape for n, p in branch.named_parameters()}
-    assert len(shapes) == 27
+    assert len(shapes) == 31
     d = {n: torch.randn(*s, dtype=torch.float32).to(torch.bfloat16) for n, s in shapes.items()}
-    for extra in ("language_model.model.norm.weight", "language_model.lm_head.weight",
-                  "vision_model.patch_embedding.weight"):
+    for extra in ("language_model.model.norm.weight", "language_model.lm_head.weight"):
         d[extra] = torch.zeros(2, 2, dtype=torch.bfloat16)
 
-    assert fill_understanding(branch, _save(tmp_path, "und_full.safetensors", d)) == 27
+    assert fill_understanding(branch, _save(tmp_path, "und_full.safetensors", d)) == 31
     assert not any(p.is_meta for _, p in branch.named_parameters())
     assert not any(p.requires_grad for _, p in branch.named_parameters())
     assert all(torch.equal(p, d[n]) for n, p in branch.named_parameters())
@@ -340,7 +340,7 @@ def test_fill_understanding_refuses_both_directions(tmp_path):
 
     gen_only = {"language_model.model.layers.0.self_attn.q_proj_mot_gen.weight":
                 torch.zeros(4, 4, dtype=torch.bfloat16)}
-    with pytest.raises(ValueError, match="wants 27 understanding-side weights"):
+    with pytest.raises(ValueError, match="wants 31 understanding-side weights"):
         fill_understanding(branch, _save(tmp_path, "gen_only_2.safetensors", gen_only))
 
 
@@ -483,6 +483,22 @@ def test_generate_refuses_what_the_model_is_not(driver, pair):
         driver.generate(dit, cond, 48, 64, steps=3, seed=1, cfg=4.0)
 
 
+def test_generate_accepts_edit_preview_references(driver, pair):
+    """Previews hand ``refs`` to generate for every pair dataset (train.py:825,847).
+
+    The picture is already inside the conditioning the cache wrote; the extra reference latents are
+    the training preview's own convention, so generate must take them and ignore them rather than
+    refuse a run that only asked for a picture.
+    """
+    dit, branch = pair
+    te = SenseNovaPrefixEncoder(_Tokenizer(), branch, "cpu")
+    (cond,) = driver.encode_text(te, ["give it the house grade"])
+    refs = [torch.zeros(1, 3, 2, 2)]
+    out = driver.generate(dit, cond, 48, 64, steps=2, seed=1, refs=refs)
+    assert out.shape == (1, 3, 64, 48)
+    assert torch.equal(out, driver.generate(dit, cond, 48, 64, steps=2, seed=1))
+
+
 def test_a_sigma_schedule_that_does_not_fit_is_dropped_loudly(driver, pair, caplog):
     """A schedule the loop can't step through means the user's own two settings contradict: the trainer
     takes a speed LoRA's steps and its sigmas together (train.py:1246), so they only disagree when the
@@ -556,24 +572,6 @@ def test_batched_loss_is_the_pictures_own_steps(driver, pair):
         assert abs(t - float(i1["t"])) <= 1e-6, (t, i1["t"])
 
 
-def test_training_loss_refuses_the_abilities_this_port_does_not_have(driver, pair):
-    """References, masks and slider weights: each refused with the reason the description gives, so
-    a run that asks for one stops at the first step instead of quietly training something else."""
-    dit, branch = pair
-    te = SenseNovaPrefixEncoder(_Tokenizer(), branch, "cpu")
-    (cond,) = driver.encode_text(te, ["a red fox"])
-    latents = torch.zeros(1, 3, 64, 48)
-    gen = torch.Generator().manual_seed(3)
-    with pytest.raises(RuntimeError, match="reference-image"):
-        driver.training_loss(dit, latents, cond, gen, refs=[latents])
-    with pytest.raises(RuntimeError, match="loss mask"):
-        driver.training_loss(dit, latents, cond, gen, loss_mask=torch.ones(1, 1, 64, 48))
-    with pytest.raises(RuntimeError, match="loss mask"):
-        driver.training_loss_batch(dit, latents, cond, gen, loss_mask=torch.ones(1, 1, 64, 48))
-    with pytest.raises(RuntimeError, match="slider"):
-        driver.training_loss(dit, latents, cond, gen, diff_ref=latents, diff_weight=0.5)
-
-
 def test_dop_cache_prefix_reaches_the_dit_with_the_loader_axis_off(tmp_path, driver, pair):
     """A DOP / caption-dropout file is read through the shared loader, which puts a batch axis in
     front of every cached value. This family's prefix already carries the batch inside its block
@@ -602,3 +600,158 @@ def test_dop_cache_prefix_reaches_the_dit_with_the_loader_axis_off(tmp_path, dri
     with torch.no_grad():
         pred = driver.predict(dit, {"xt": latents, "t": 0.4}, ready)
     assert pred.shape == latents.shape
+
+
+def test_a_pair_step_weights_where_the_poles_differ(driver, pair):
+    """A photo-pair slider's step: identical poles give the plain loss, and a difference in one corner
+    carries the step at the clamp.
+
+    Same generator and same picture on both sides, so only the weighting moves. The first is the
+    normalisation to mean 1 — a pair that differs nowhere is the family's ordinary step, to the bit.
+    The second is the house's formula: the corner at ``8`` over the mean, an unchanged cell at the
+    ``1 - weight`` floor, the whole field scaled to mean 1.
+    """
+    dit, branch = pair
+    te = SenseNovaPrefixEncoder(_Tokenizer(), branch, "cpu")
+    (cond,) = driver.encode_text(te, ["a red fox"])
+    latents = torch.zeros(1, 3, 8, 8)
+    with torch.no_grad():
+        plain = driver.training_loss(dit, latents, cond, torch.Generator().manual_seed(3))[0]
+        same = driver.training_loss(dit, latents, cond, torch.Generator().manual_seed(3),
+                                    diff_ref=latents, diff_weight=0.5)[0]
+    assert abs(float(same) - float(plain)) <= 1e-6 * abs(float(plain))
+    corner = latents.clone()
+    corner[:, :, 0, 0] = 1.0
+    with torch.no_grad():
+        step = driver.training_loss(dit, latents, cond, torch.Generator().manual_seed(3),
+                                    diff_ref=corner, diff_weight=0.5)[0]
+    state = driver.noise_latents(latents, torch.Generator().manual_seed(3))
+    target = driver.map_target(state["x0"], state)
+    with torch.no_grad():
+        se = (driver.predict(dit, state, cond) - target).pow(2).mean(dim=1)
+    d = (state["x0"] - corner).abs().mean(dim=1)
+    dm = d.mean().clamp_min(1e-8)
+    w = (1.0 - 0.5) + 0.5 * (d / dm).clamp(max=8.0)
+    w = w / w.mean().clamp_min(1e-8)
+    assert abs(float(step) - float((se * w).mean())) <= 1e-6 * abs(float((se * w).mean()))
+
+
+def test_an_edit_pair_draws_the_same_loss_as_the_caption_alone(driver, pair):
+    """The picture is already inside the conditioning the cache wrote, so an edit pair's ``refs`` is
+    accepted and ignored: the same seed draws the same timesteps and the same noise, and the loss is
+    the velocity MSE either way."""
+    dit, branch = pair
+    te = SenseNovaPrefixEncoder(_Tokenizer(), branch, "cpu")
+    (cond,) = driver.encode_text(te, ["a red fox"])
+    latents = torch.zeros(1, 3, 64, 48)
+    with torch.no_grad():
+        plain, _ = driver.training_loss(dit, latents, cond, torch.Generator().manual_seed(5))
+        withrefs, _ = driver.training_loss(dit, latents, cond, torch.Generator().manual_seed(5), refs=[latents])
+    assert float(plain) == float(withrefs)
+
+
+def test_an_edit_conditioning_keeps_the_scalar_prefix_time(driver):
+    """The edit arm's time is the grid's last temporal index — a scalar, not the text arm's (batch,) row.
+
+    The driver used the text arm's ``[0]`` on it. That is an IndexError under torch 2.15, and the
+    edit-conditioning checks stop at ``text_model``, where the rule is arithmetic; they never drove
+    the encoder's handoff.
+
+    The branch here is the seam ``encode_conditioning`` already exposes for synthetic models: it
+    returns the shape the real branch returns, without the 4096-wide tower a tiny check cannot hold.
+    """
+    class _EditBranch(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.anchor = nn.Parameter(torch.zeros(()))
+
+        def preprocess_prefix(self, text_input_ids, compute_dtype=None, **_kwargs):
+            prefix = torch.zeros(text_input_ids.shape[1], WIDTH)
+            return [prefix], [prefix.clone()], torch.tensor(text_input_ids.shape[1], dtype=torch.long)
+
+    te = SimpleNamespace(tokenizer=_Tokenizer(), model=_EditBranch())
+    (cond,) = driver.encode_text_with_references(te, ["give it the house grade"],
+                                                 [[np.zeros((64, 64, 3), np.uint8)]])
+    assert cond["prefix_time"].ndim == 0
+
+
+def test_activation_cache_replays_unchanged_blocks(driver, pair):
+    from fizgig.families.act_cache import ActivationCache, block_modules
+
+    dit, branch = pair
+    te = SenseNovaPrefixEncoder(_Tokenizer(), branch, "cpu")
+    (cond,) = driver.encode_text(te, ["a red fox"])
+    modules = block_modules(driver, dit)
+    assert len(modules) == len(dit.layers)
+
+    cache = ActivationCache()
+    calls = {bid: 0 for bid in modules}
+    for bid, module in modules.items():
+        original = module.forward
+
+        def counted(*args, _original=original, _bid=bid, **kwargs):
+            calls[_bid] += 1
+            return _original(*args, **kwargs)
+
+        module.forward = counted
+
+    sig = {bid: 1.0 for bid in modules}
+
+    def render():
+        with cache.render(dit, modules, "same-prompt-and-settings", sig):
+            return driver.generate(dit, cond, 48, 64, steps=2, seed=4, cfg=1.0,
+                                   on_step=lambda done, total: cache.step(done))
+
+    first = render()
+    assert cache.last_replayed == 0
+    assert all(n == 2 for n in calls.values())
+    before = dict(calls)
+    second = render()
+    assert cache.last_replayed == len(modules)
+    assert torch.equal(first, second)
+    # Step one is replayed; the later step still executes every block.
+    assert all(calls[bid] == before[bid] + 1 for bid in modules)
+
+
+def test_generation_attention_routes_through_int8(driver, pair, monkeypatch):
+    from fizgig.sensenova import model as dit_tree
+
+    dit, branch = pair
+    te = SenseNovaPrefixEncoder(_Tokenizer(), branch, "cpu")
+    (cond,) = driver.encode_text(te, ["a red fox"])
+    original_sdpa = dit_tree.F.scaled_dot_product_attention
+    calls = 0
+
+    def attend(query, key, value):
+        nonlocal calls
+        calls += 1
+        return original_sdpa(query, key, value, enable_gqa=True)
+
+    def unexpected_sdpa(*args, **kwargs):
+        raise AssertionError("the INT8 route must not fall back to SDPA")
+
+    monkeypatch.setattr(dit_tree._i8a, "attend", attend)
+    monkeypatch.setattr(dit_tree.F, "scaled_dot_product_attention", unexpected_sdpa)
+    driver.generate(dit, cond, 48, 64, steps=1, seed=4, cfg=1.0)
+    assert calls == len(dit.layers)
+
+
+def test_generation_attention_falls_back_to_sdpa(driver, pair, monkeypatch):
+    from fizgig.sensenova import model as dit_tree
+
+    dit, branch = pair
+    te = SenseNovaPrefixEncoder(_Tokenizer(), branch, "cpu")
+    (cond,) = driver.encode_text(te, ["a red fox"])
+    original_sdpa = dit_tree.F.scaled_dot_product_attention
+    calls = 0
+
+    def sdpa(query, key, value, **kwargs):
+        nonlocal calls
+        calls += 1
+        assert kwargs["enable_gqa"] is True
+        return original_sdpa(query, key, value, **kwargs)
+
+    monkeypatch.setattr(dit_tree._i8a, "attend", lambda query, key, value: None)
+    monkeypatch.setattr(dit_tree.F, "scaled_dot_product_attention", sdpa)
+    driver.generate(dit, cond, 48, 64, steps=1, seed=4, cfg=1.0)
+    assert calls == len(dit.layers)

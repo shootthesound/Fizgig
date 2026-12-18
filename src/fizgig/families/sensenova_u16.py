@@ -140,6 +140,7 @@ SENSENOVA_U16 = FamilyDescription(
     aliases=("sensenova", "sensenova-u16", "u16"),
     media=("photo",),
     experimental=True,
+    hidden=True,                      # out of the model picker until Studio works with it (the trainer and CLI run it)
 
     # Start warns when a LoRA's rate sits outside this band (launch.py:616). The span is Vimoo's, to the
     # digit; Fibo 2 carries the same top under a 3e-5 floor. The preset starts inside it — Muon at 1e-4

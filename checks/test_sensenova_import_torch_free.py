@@ -173,8 +173,9 @@ def test_torch_is_importable_when_no_finder_is_installed():
 
 def test_the_family_is_in_training_families():
     keys = [d.key for d in registry.training_families()]
-    assert "sensenova_u16" in keys
-    assert keys.count("sensenova_u16") == 1       # the Base Model dropdown is a list; a double registration shows
+    hidden = registry.get("sensenova_u16").hidden  # hidden: registered and trainable, not in the Base Model list
+    assert keys.count("sensenova_u16") == (0 if hidden else 1)   # a list: a double registration would show
+    assert list(registry.FAMILIES).count("sensenova_u16") == 1
 
 
 def test_the_arch_id_resolves_through_by_arch_id():

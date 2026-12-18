@@ -29,6 +29,11 @@ from safetensors.torch import save_file
 from fizgig.families.lorafile import lora_pairs
 from fizgig.families.registry import family_of_lora, get
 
+# While the family is hidden (out of the model picker until Studio works with it), the tools that identify a LoRA
+# file do not list it, so there is nothing here to assert. These run again the day `hidden` comes off.
+pytestmark = pytest.mark.skipif(get("sensenova_u16").hidden,
+                                reason="SenseNova U1.6 is hidden: a hidden family's LoRA files are not identified")
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 U16 = get("sensenova_u16")

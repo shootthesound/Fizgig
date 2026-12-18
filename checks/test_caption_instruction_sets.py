@@ -47,3 +47,15 @@ def test_what_cant_be_done_says_why(sets):
         server.caption_set("load", "missing")
     with pytest.raises(ValueError, match="isn't there"):
         server.caption_set("rename", "missing", new="x")
+
+
+def test_a_name_the_disk_wont_take_is_refused_in_words(sets):
+    """A name far too long, or with a tab or line break pasted into it, is answered with a sentence for the page,
+    not an unhandled error."""
+    server.caption_set("save", "ok", text="x")
+    for bad in ("a" * 300, "tab" + chr(9) + "name", "new" + chr(10) + "line"):
+        with pytest.raises(ValueError, match="can't be used for a file"):
+            server.caption_set("save", bad, text="x")
+        with pytest.raises(ValueError, match="can't be used for a file"):
+            server.caption_set("rename", "ok", new=bad)
+    assert server.caption_sets() == ["ok"]

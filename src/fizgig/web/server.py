@@ -638,9 +638,12 @@ def caption_set(action, name, text="", new="", overwrite=False) -> dict:
             raise ValueError("Type the instructions first.")
         if os.path.exists(p) and not overwrite:
             return {"exists": True}
-        os.makedirs(CAPTION_SETS_DIR, exist_ok=True)
-        with open(p, "w", encoding="utf-8", newline="\n") as f:
-            f.write(text + "\n")
+        try:
+            os.makedirs(CAPTION_SETS_DIR, exist_ok=True)
+            with open(p, "w", encoding="utf-8", newline="\n") as f:
+                f.write(text + "\n")
+        except OSError:                  # a name the disk won't take (far too long, a tab or a line break in it)
+            raise ValueError("That name can't be used for a file. Try a shorter one, without tabs or line breaks.")
     elif action == "delete":
         if os.path.isfile(p):
             os.remove(p)
@@ -650,7 +653,10 @@ def caption_set(action, name, text="", new="", overwrite=False) -> dict:
             raise ValueError("That saved instruction isn't there any more.")
         if os.path.normcase(p) != os.path.normcase(q) and os.path.exists(q):
             return {"exists": True}
-        os.replace(p, q)             # the same name in other capitals renames in place
+        try:
+            os.replace(p, q)             # the same name in other capitals renames in place
+        except OSError:
+            raise ValueError("That name can't be used for a file. Try a shorter one, without tabs or line breaks.")
     else:
         raise ValueError("Unknown action.")
     return {"ok": True, "sets": caption_sets()}

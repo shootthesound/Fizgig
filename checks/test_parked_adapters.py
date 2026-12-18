@@ -12,6 +12,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from simgpu import on_card, simulated_gpu  # noqa: E402
 from test_simgpu_families import FAMILIES  # noqa: E402
 
+from fizgig.families.driver import FamilyDriver  # noqa: E402
 from fizgig.families.lora import FamilyLoRA  # noqa: E402
 from fizgig.families.registry import get as get_family  # noqa: E402
 
@@ -25,6 +26,12 @@ def test_parked_adapter_stays_off_the_card(key, monkeypatch, tmp_path):
     built = FAMILIES[key](monkeypatch)
     if len(built) > 2:
         pytest.skip("its model sets its own swap up")
+    # The reproduction's forward is noise_latents + predict; a driver that hasn't taken them up gets the
+    # base's NotImplementedError (families/driver.py:365), so the step cannot run at all. SenseNova U1.6
+    # took the pair up, so its preview-then-training sequence runs here too — and that is the case that
+    # found the block layout left backwards between the two forwards (sensenova/driver.py).
+    if type(drv).noise_latents is FamilyDriver.noise_latents:
+        pytest.skip("its driver implements no noise_latents / predict forward")
     dit, item = built[0], built[1]
     dit.requires_grad_(False)
     g = torch.Generator().manual_seed(1)

@@ -159,6 +159,16 @@ def _encode_text_with_references(args, datasets, driver, te, desc):
     post_process(datasets, files, paths, args.keep_cache)
 
 
+def stage_room_problem(desc, stage, free_gb):
+    """The sentence a caching stage stops with when the card it runs on cannot hold it (the family's measured peak,
+    desc.cache_stage_gb), or "" - also when the family lists no peak for the stage or there is no card to weigh."""
+    need = dict(desc.cache_stage_gb or ()).get(stage)
+    if not need or not free_gb or need <= free_gb:
+        return ""
+    return (f"{stage.capitalize()} caching for {desc.display_name} needs about {need:.1f} GB and this card has "
+            f"{free_gb:.1f} GB free, so the run stops here. Closing other programs that use the card may free enough.")
+
+
 def main():
     p = argparse.ArgumentParser(description="Cache latents or text conditioning for a described model family")
     p.add_argument("--family", required=True, help="family key, e.g. qwen_image21")
@@ -184,6 +194,11 @@ def main():
         raise SystemExit(f"unknown or untrainable family {args.family!r}")
     driver = desc.load_driver()
     device = torch.device(args.device or ("cuda" if torch.cuda.is_available() else "cpu"))
+    if device.type == "cuda":            # weighed here: on the card this stage runs on, at the moment it starts
+        from fizgig.families.quant import free_vram_gb
+        problem = stage_room_problem(desc, args.stage, free_vram_gb())
+        if problem:
+            raise SystemExit(problem)
     blueprint = BlueprintGenerator(ConfigSanitizer()).generate(load_user_config(args.dataset_config), args,
                                                                architecture=desc.arch_id)
     datasets = generate_dataset_group_by_blueprint(blueprint.dataset_group).datasets

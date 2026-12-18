@@ -77,7 +77,8 @@ def test_runtime_discovery_still_probes_native_imports(monkeypatch):
 
 # presets that pick a new optimizer by decision (Peter, 6 Nov 2026 - Muon's source-matching detail)
 CHOSEN = {k: "muon" for k in ("qwen_image21", "krea2", "moss_image", "vimoo", "zimage", "zimage_base",
-                                    "klein", "sdxl", "flux3", "anima", "anima_29b", "fibo2", "ideogram46")}
+                                    "klein", "sdxl", "flux3", "anima", "anima_29b", "fibo2", "ideogram46",
+                                    "sensenova_u16")}
 # single presets chosen on a new optimizer (Peter, 12 Nov 2026: H3 Image Standard on Automagic v4 at its 2.5e-4 ceiling)
 PRESET_CHOSEN = {("minimax_image", "✨ MiniMax H3 Image Standard (rank 32, full model)"): "automagic4",
                  ("minimax_image", "✨ MiniMax H3 Image Style (rank 16, 5e-5)"): "came",

@@ -220,7 +220,8 @@ _FIBO2 = FamilyDescription(
     # LoRA only: a split-layout Kronecker adapter cannot be re-fused onto this checkpoint's packed qkv/w13/to_kv
     # tensors (each part trains its own w1), so LoKR has no layout that loads in the fused build and is not offered.
     network_types=("lora",),
-    masked_training=True,             # training_loss takes loss_mask (and the prior outside it)
+    masked_training=True,
+    background_thinning=True,         # Background kept: fibo2/driver.py _kept_loss             # training_loss takes loss_mask (and the prior outside it)
     batch_training=True,              # Batch size (Other Options): training_loss_batch, exact per picture
     batch_gb=(0.9, 1.7),            # GB each extra picture takes: fixed, per MP (batch 1 vs 3)
     # Batch x checkpointing sweep, 6 Nov 2026 (RTX PRO 6000, 8 pictures, 2 epochs, uncompiled, previews off - so the

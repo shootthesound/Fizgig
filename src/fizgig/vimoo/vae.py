@@ -1,7 +1,11 @@
 # Copyright 2024-2025 The Alibaba Wan Team Authors. All rights reserved.
 # Licensed under the Apache License, Version 2.0 (the "License"); vendored unchanged from Wan-Video/Wan2.2
 # wan/modules/vae2_2.py (the Wan 2.2 TI2V VAE Vimoo 1.0 Lite uses), except the loader and helpers at the end,
-# which are Fizgig's. Fizgig pins diffusers 0.32.1, which predates this VAE.
+# which are Fizgig's (including the spatial-tile decode retry for clips whose full-pass working set
+# does not fit the card). Fizgig pins diffusers 0.32.1, which predates this VAE.
+
+import gc
+import math
 
 import torch
 import torch.nn as nn
@@ -905,9 +909,124 @@ def encode(vae, pixels):
     return vae.encode(x, _scale(p.device, p.dtype)).float()
 
 
+# --- spatial tiling: the preview decode's out-of-memory retry ------------------------------------
+# A clip preview decodes every frame of the latent at full spatial resolution in one pass, and the
+# decoder's peak buffer grows with frames x pixels: a 49-frame 512x512 clip needs ~15 GB of working
+# set on top of the resident base, which a 16 GB card does not have (measured: one 10.28 GiB
+# allocation against 10.08 GiB free). The retry decodes in overlapping spatial tiles and cross-
+# fades them - the scheme H3's preview VAE already uses (fizgig/minimax/vae.py::_tiled_decode,
+# "the reference's overlapping-tile scheme with cross-fade blending"). Each tile runs the whole
+# per-frame causal loop with its own fresh feat_cache (decode() clears the cache at both ends), so
+# tiles are independent; the blend band hides the edge-affected pixels. Big cards never pay for it:
+# the full pass runs first, and the retry only fires when it actually did not fit.
+
+RATIO = 16            # Wan 2.2's spatial compression (latent H/16, W/16)
+_TILE_PX = 256        # the retry's tile edge in pixels (a multiple of RATIO)
+_TILE_OVERLAP = 64    # the cross-fade band between neighbours (a multiple of RATIO)
+
+
+def _split_tiles(input_len):
+    """Tile starts/lengths/overlaps in PIXELS, the reference's layout (overlaps RATIO-aligned so a
+    tile's latent crop stays integer)."""
+    tile = _TILE_PX
+    if tile >= input_len:
+        return [0], [input_len], []
+    n = math.ceil(input_len / tile)
+    while True:
+        overlaps = [_TILE_OVERLAP] * (n - 1)
+        remaining = tile * n - sum(overlaps) - input_len
+        if remaining < 0:
+            n += 1
+        else:
+            break
+    for i in range(remaining // RATIO):
+        overlaps[i % (n - 1)] += RATIO
+    starts = [0]
+    for i in range(n - 1):
+        starts.append(starts[-1] + tile - overlaps[i])
+    return starts, [tile] * n, overlaps
+
+
+def _blend(a, b, extent, dim):
+    """Cross-fade a's last `extent` slices into b's first `extent` slices; the rest of b is kept."""
+    extent = min(a.shape[dim], b.shape[dim], extent)
+    pos = torch.arange(extent, device=b.device, dtype=b.dtype)
+    shape = [1] * a.ndim
+    shape[dim] = extent
+    wa, wb = (1 - pos / extent).view(shape), (pos / extent).view(shape)
+    sa = [slice(None)] * a.ndim; sa[dim] = slice(-extent, None)
+    sb = [slice(None)] * b.ndim; sb[dim] = slice(0, extent)
+    blended = a[tuple(sa)] * wa + b[tuple(sb)] * wb
+    if extent < b.shape[dim]:
+        rest = [slice(None)] * b.ndim; rest[dim] = slice(extent, None)
+        return torch.cat([blended, b[tuple(rest)]], dim=dim)
+    return blended
+
+
+def _tiled_decode(vae, z, scale):
+    """Decode the clip in overlapping tiles onto a canvas. Collapses to the single pass (no seams
+    to blend) whenever the clip already fits one tile."""
+    height, width = z.shape[-2] * RATIO, z.shape[-1] * RATIO
+    y_idx, y_len, y_ov = _split_tiles(height)
+    x_idx, x_len, x_ov = _split_tiles(width)
+    if len(y_idx) == 1 and len(x_idx) == 1:
+        return vae.decode(z, scale)
+    canvas, row_tails, out_y = None, [], 0
+    for i, (ip, il) in enumerate(zip(y_idx, y_len)):
+        zi, zl = ip // RATIO, il // RATIO
+        new_tails, left_tail, out_x = [], None, 0
+        for j, (jp, jl) in enumerate(zip(x_idx, x_len)):
+            zj, zw = jp // RATIO, jl // RATIO
+            tile = vae.decode(z[..., zi:zi + zl, zj:zj + zw], scale)
+            if i < len(y_idx) - 1:
+                new_tails.append(tile[..., -y_ov[i]:, :].clone())
+            next_left = tile[..., :, -x_ov[j]:].clone() if j < len(x_idx) - 1 else None
+            if i > 0:
+                tile = _blend(row_tails[j], tile, y_ov[i - 1], dim=-2)
+            if j > 0:
+                tile = _blend(left_tail, tile, x_ov[j - 1], dim=-1)
+            left_tail = next_left
+            if i < len(y_idx) - 1:
+                tile = tile[..., :-y_ov[i], :]
+            if j < len(x_idx) - 1:
+                tile = tile[..., :, :-x_ov[j]]
+            if canvas is None:
+                canvas = torch.empty(*tile.shape[:-2], height, width,
+                                      dtype=tile.dtype, device=tile.device)
+            canvas[..., out_y:out_y + tile.shape[-2], out_x:out_x + tile.shape[-1]].copy_(tile)
+            out_x += tile.shape[-1]
+        row_tails = new_tails
+        out_y += tile.shape[-2]
+    return canvas
+
+
 @torch.no_grad()
 def decode(vae, latents):
-    """Model-space latents -> [B, 3, F, H, W] in -1..1, float32."""
+    """Model-space latents -> [B, 3, F, H, W] in -1..1, float32.
+
+    One full pass when the card has room; a pass that runs out of memory retries in overlapping
+    spatial tiles (see above) so a long clip still previews beside the resident base.
+
+    The retry deliberately sits OUTSIDE the except block: while the caught exception is alive,
+    its traceback keeps the failed pass's frames - and the tensors in their locals - referenced,
+    and a retry inside the block would decode the tiles on top of that memory. Leaving the block
+    releases the exception first and gives that memory back to the allocator."""
     p = next(vae.parameters())
     z = latents.to(device=p.device, dtype=p.dtype)
-    return vae.decode(z, _scale(p.device, p.dtype)).float().clamp_(-1, 1)
+    scale = _scale(p.device, p.dtype)
+    try:
+        out = vae.decode(z, scale)
+    except torch.OutOfMemoryError:
+        if z.shape[-2] * RATIO <= _TILE_PX and z.shape[-1] * RATIO <= _TILE_PX:
+            raise                     # it fits one tile: the tiled pass is this pass, no help
+        # fall through: leaving the block releases the exception (and its traceback)
+    else:
+        return out.float().clamp_(-1, 1)
+    gc.collect()
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
+    print(f"[vimoo-vae] the full decode did not fit ({z.shape[2]} latent frames at "
+          f"{z.shape[-2] * RATIO}x{z.shape[-1] * RATIO} px); retrying in {_TILE_PX}-px tiles "
+          f"with a {_TILE_OVERLAP}-px cross-fade")
+    out = _tiled_decode(vae, z, scale)
+    return out.float().clamp_(-1, 1)

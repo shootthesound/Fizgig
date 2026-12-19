@@ -13,6 +13,7 @@ LOG = os.path.join("loss_log", "per_image_loss.jsonl")
 REPORT = os.path.join("loss_log", "problem_images.json")
 N_BUCKETS = 40              # = training/loss_logger._N_BUCKETS
 _IMAGES = (".png", ".jpg", ".jpeg", ".webp", ".bmp", ".avif", ".gif")
+_CLIPS = (".mp4",)          # = dataset/image_dataset.VIDEO_EXTENSIONS: a clip model's training items (MiniMax H3)
 
 _cache = {}                 # log path -> ((mtime, size), result)
 
@@ -247,7 +248,10 @@ def folder_verdicts(runs, folder, has_watch):
 
 
 def image_paths(run, keys):
-    """{key: picture path} - a key is its folder's prefix + the picture's name without its extension."""
+    """{key: the item's file} - a key is its folder's prefix + the file's name without its extension. A picture, or
+    for a clip model's clips the clip itself (the page shows it as a video): a clip had no file here, so every clip
+    of a mixed clips-and-pictures run read "(not in the training folder now)" (#468). A picture wins over a clip of
+    the same name."""
     out, by = {}, {}
     for k in keys:
         folder, name = _where(run, k)
@@ -257,10 +261,11 @@ def image_paths(run, keys):
             names = os.listdir(folder or "")
         except OSError:
             continue
-        for n in names:
-            stem, ext = os.path.splitext(n)
-            if ext.lower() in _IMAGES and stem in want and want[stem] not in out:
-                out[want[stem]] = os.path.join(folder, n)
+        for kinds in (_IMAGES, _CLIPS):
+            for n in names:
+                stem, ext = os.path.splitext(n)
+                if ext.lower() in kinds and stem in want and want[stem] not in out:
+                    out[want[stem]] = os.path.join(folder, n)
     return out
 
 

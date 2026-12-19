@@ -21,7 +21,7 @@ from fizgig.utils.upright import open_upright, upright_size
 
 from fizgig.dataset.masks import is_mask_file
 
-IMAGE_EXTENSIONS = {'.jpg', '.jpeg', '.png', '.gif', '.bmp', '.webp', '.tiff', '.tif'}
+IMAGE_EXTENSIONS = {'.jpg', '.jpeg', '.png', '.gif', '.bmp', '.webp', '.tiff', '.tif', '.avif'}
 LOOK_EXTS = ('.png', '.jpg', '.jpeg', '.webp', '.bmp')
 MODES = ("Auto Prep (Face Crops)", "Resize Only", "Face Crop Only", "Detail Crops (Style)")
 FACE_MODES = ("Auto Prep (Face Crops)", "Face Crop Only")
@@ -342,6 +342,16 @@ class Prep:
             self.log(f"Face finder: {self.detector.describe()}\n")      # only when it isn't the usual one
         if mode == "Detail Crops (Style)":           # the folder switched to detail crops, and this size's made now
             from fizgig.dataset import detail_crops
+            if not detail_crops.pictures(folder):    # clips (or nothing): nothing to cut, and nothing switched on
+                from fizgig.utils.video_in import VIDEO_EXT
+                try:
+                    clips = sum(1 for n in os.listdir(folder) if os.path.splitext(n)[1].lower() in VIDEO_EXT)
+                except OSError:
+                    clips = 0
+                self.log("Detail crops cuts still pictures, and this folder has none"
+                         + (f" ({clips} clip{'' if clips == 1 else 's'}). Clips train whole on a video model "
+                            "(MiniMax H3): there's nothing to crop." if clips else ".") + "\n")
+                return
             detail_crops.switch(folder, True)
             self.log(f"Mode: Detail crops (for a style)\n\nThis folder now trains detail crops too, at the size each "
                      f"run trains at. Making them at every size up to {prep_mp:g} MP:\n")

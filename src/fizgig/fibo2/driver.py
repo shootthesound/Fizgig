@@ -458,6 +458,38 @@ class Fibo2Driver(FamilyDriver):
         return dit(state["hidden_states"].to(device, dtype), state["timestep"].to(device, torch.float32),
                    cond["tokens"].squeeze(1).to(device, dtype), cond["mask"].squeeze(1).to(device), ctx)
 
+    def _kept_loss(self, dit, state, latents, cond, loss_mask, prior, frac, generator):
+        """training_loss with part of the background left out (Background kept, families/thinning.py): the kept
+        tokens' prediction against their own target, latent position by latent position, under their own mask weights
+        - the ordinary masked loss when every token is kept. None when nothing would be left out this step."""
+        from fizgig.families import thinning
+        p = dit.config.patch_size
+        mw = loss_mask.float().to(latents.device).reshape(1, 1, *latents.shape[-2:])
+        keep = thinning.kept_tokens(self, logger, mw, p, 0, generator, frac)      # the text is cross-attended: no rows
+        if keep is None:
+            return None
+        ch = latents.shape[1]
+
+        def rows(x):                                    # (1, C, h, w) -> (tokens, C, p * p), the DiT's own layout
+            c = x.shape[1]
+            return x[0].view(c, x.shape[2] // p, p, x.shape[3] // p, p).permute(1, 3, 0, 2, 4).reshape(-1, c, p * p)
+        tgt = rows((state["noise"] - latents).float())[keep]                              # (k, C, p * p)
+        w = rows(mw)[keep][:, 0].reshape(1, -1)                                           # (1, k * p * p)
+        device = next(q for q in dit.parameters() if q.device.type != "meta").device
+        dtype = next(q.dtype for q in dit.parameters() if q.dtype != torch.int8)
+
+        def run():
+            out = dit(state["hidden_states"].to(device, dtype), state["timestep"].to(device, torch.float32),
+                      cond["tokens"].squeeze(1).to(device, dtype), cond["mask"].squeeze(1).to(device), None,
+                      token_keep=keep)
+            return out.float().reshape(-1, ch, p * p)
+        base = prior_base(prior, loss_mask, run)
+        pred = run()
+        loss = weighted_loss((pred - tgt).pow(2).mean(dim=1).reshape(1, -1), None, w)
+        if base is not None:
+            loss = with_prior(loss, prior, base, (pred - base).pow(2).mean(dim=1).reshape(1, -1), w, None)
+        return loss, {"t": state["t"]}
+
     @staticmethod
     def _as4(latents):
         """The model wants (B, C, h, w). A cache entry written as a per-item (1, C, h, w) latent collates into a 5D
@@ -572,6 +604,12 @@ class Fibo2Driver(FamilyDriver):
         state = self.noise_latents(latents, generator, min_t=min_t, max_t=max_t)
         if refs is not None:                           # edit pairs: the references are the DiT's clean context
             cond = {**cond, "context_latents": [self._as4(r) for r in refs]}
+        from fizgig.families import thinning
+        frac = thinning.wanted(self, loss_mask, refs, diff_ref, latents.shape[0])
+        if frac is not None and cond.get("context_latents") is None:    # Background kept: background left out
+            out = self._kept_loss(dit, state, latents, cond, loss_mask, prior, frac, generator)
+            if out is not None:
+                return out
         base = prior_base(prior, loss_mask, lambda: self.predict(dit, state, cond))
         pred = self.predict(dit, state, cond).float()
         target = (state["noise"] - latents).float()

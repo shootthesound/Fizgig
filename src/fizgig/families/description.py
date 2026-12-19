@@ -560,6 +560,11 @@ class FamilyDescription:
     # first this-many swapped blocks free no card memory; train_memory's GB per swapped block is then per block past
     # them (quant.swap_saved_gb). 0: every swapped block frees its share (the exchange offloaders)
     swap_ring_slots: int = 0
+    # the model's attention can run each picture's own token count, unpadded, on SDPA's grouped-query path
+    # (driver.enable_native_gqa): the Training tab's tick for it
+    native_gqa: bool = False
+    # the driver's send-only block swap takes a ring_size of blocks held on the card (Krea 2's LoRAStreamOffloader)
+    swap_ring_size: bool = False
     # the same figures for a card under 20 GB, where the trainer parks the model for each preview's decode and caps the
     # preview at 768 px (train._small_card_previews) - so train_memory's big-card preview peak doesn't apply there.
     # Measured on a small card, or training's own peak without the preview. {} = train_memory everywhere.
@@ -621,6 +626,10 @@ class FamilyDescription:
     # masked training (fizgig/dataset/masks.py): the driver's training_loss takes loss_mask; opt in, so a family added
     # later never gets a tick its driver can't honour
     masked_training: bool = False
+    # Background kept (masked training): the driver can leave out part of the background's tokens each step
+    # (driver.background_kept; families/thinning.py) - the Training tab's row and train.py --background_kept. Needs
+    # masked_training too
+    background_thinning: bool = False
     # Element boost (an experiment, the loss weight of one part of each still early in a run; masks.face_box /
     # element_map): tuned on MOSS-Image only, so only a family that opts in shows it (Peter, 10 Nov 2026). Needs
     # masked_training too (the driver's training_loss takes loss_mask)
@@ -747,6 +756,13 @@ class FamilyDescription:
     # small files the text encoder / captioner load by repo name: ((repo, (allow_patterns...)), ...); the model
     # downloader fetches them with the helper models so first use works offline
     helper_files: tuple = ()
+
+    # what each caching stage needs on the card: (stage, peak) pairs over {"latents", "text"}; a peak is the
+    # family's own whole-card reading for that stage, with its source in the family's description. The stage reads
+    # it as it starts (families/cache.py) and stops with a sentence when the card it runs on has less free: weighed
+    # there, not at Start, because Start may plan a run for later (a queue behind a run that fills the card now) or
+    # for another card than the one the page sees. () = unmeasured, nothing stopped
+    cache_stage_gb: tuple = ()
 
     # workbench tools that support this family ("repair", "profiler", "extract", "royale", and "refmod":
     # RefMod Toolkit, the engine's render_refmod / reference_items); the generic WorkbenchEngine drives them all

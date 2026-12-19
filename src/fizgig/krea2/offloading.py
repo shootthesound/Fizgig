@@ -136,7 +136,9 @@ def create_offloader(block_type: str, blocks: list[nn.Module], num_blocks: int, 
     """
     if config.h2d_only:
         # H2D-only streaming for frozen-base (LoRA) training: keep a CPU master, copy Host->Device only.
-        # Stream blocks_to_swap + ring_size blocks so the card slots come out of resident blocks rather than on top (same peak VRAM).
+        # Stream blocks_to_swap + ring_size blocks so the card slots come out of resident blocks rather than on top. A
+        # ring above 2 still measured ~0.8 GB more card memory (26 swapped, RTX 5090), so the planner counts each
+        # slot above 2 as one more block on the card (quant._extra_ring_slots).
         streamed = min(num_blocks, blocks_to_swap + config.ring_size)
         return LoRAStreamOffloader(
             block_type,

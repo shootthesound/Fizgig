@@ -1,7 +1,13 @@
 """Blocks Swap only where the model can swap blocks. SDXL, Anima and ACE-Step can't (their drivers' max_blocks_to_swap is
 0, so training loads without block swap whatever number it gets), yet the Training tab offered 1-16, and on SDXL
 Start refused the listed 12 and 16 with "exceeds maximum (9)" while 1-9 did nothing. Now they have no Blocks Swap row
-and Start never refuses a block swap there; every other model's row and Start check are unchanged."""
+and Start never refuses a block swap there; every other model's row and Start check are unchanged.
+
+SenseNova U1.6 has the row now: ComfyUI streams this model per transformer layer (comfy/model_base.py:2532-2533),
+and the driver answers the shared capacity — 40 of its 42 blocks, two kept resident. The swap is planned from
+train_memory figures, and with the 5 Dec batch having measured a per-block saving (0.173 GB), Auto has a swap to
+price: int8 outright on a 16 GiB card, the NF4 form unswapped on a 12 GiB one, and int8 with 36
+of the 42 blocks streamed on an 8 GiB one."""
 import sys
 
 from fizgig.families import form, launch

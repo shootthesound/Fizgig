@@ -12,6 +12,7 @@ Why training adapters exist: on Qwen Image 2.1 a plain LoRA collapsed at lr 5e-4
 Adaptive LR a no-adapter run fell to 37 likeness at step 2000 while Fizgig's adapter held 74-77 (26 Sep 2026).
 """
 import argparse
+import contextlib
 import dataclasses
 import datetime
 import gc
@@ -829,7 +830,8 @@ def _render_previews(driver, dit, net, vae, encoded, out_dir, epoch, *, output_n
         # previews run the blocks uncompiled (Compile Blocks): eval mode, the preview size and the speed LoRA are each a
         # new graph, and building them took ~5 minutes of Triton/MSVC work on the first preview after every start or
         # resume - a handful of eager steps costs seconds. Training keeps its compiled graphs
-        _eager = torch.compiler.set_stance("force_eager")
+        _eager = (torch.compiler.set_stance("force_eager")
+                  if hasattr(torch.compiler, "set_stance") else contextlib.nullcontext())
         _eager.__enter__()
         done.add("eager")
         if getattr(driver, "preview_int8_attention", False):   # the checkpoint asks for INT8 attention, so the
@@ -1196,9 +1198,10 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
                  metadata_title=None, metadata_author=None, metadata_description=None, metadata_license=None,
                  metadata_tags=None, metadata_trigger_phrase=None, metadata_thumbnail=None,
                  resume_state_dir=None, adaptive_lr=False, adaptive_lr_min=1e-4, adaptive_lr_max=2e-4,
+                 native_gqa=False,
                  max_grad_norm=1.0, ema_decay=0.0, optimizer_type=None, optimizer_args="",
                  lr_scheduler="constant", lr_warmup_steps=0, lr_scheduler_num_cycles=1, lr_scheduler_power=1.0,
-                 gradient_accumulation_steps=1, compile_blocks="auto", gradient_checkpointing="auto", blocks_to_swap=0, network_type="lora", lokr_factor=8,
+                 gradient_accumulation_steps=1, compile_blocks="auto", gradient_checkpointing="auto", blocks_to_swap=0, block_swap_ring_size=2, network_type="lora", lokr_factor=8,
                  log_per_image_loss=False, per_image_lr=False, auto_recaption=False, warmup_look_outliers=False,
                  training_maps=False, training_maps_images=3,
                  trigger_word=None, trigger_position="start", recaption_triggers=None, recaption_instruction=None,
@@ -1210,7 +1213,8 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
                  preview_checkpoint=None,
                  preview_checkpoint_cache="auto", preview_int8=False, family_options=None,
                  dop=False, dop_trigger=None, dop_class="", dop_weight=1.0, dop_every=1, dop_ft_samples=8,
-                 lr_boost=None, share_worker=None, masked_training=False, mask_floor=0.1, mask_prior=0.0, face_weight=1.0, face_area="face", face_cycle="1:0", face_until="0:0",
+                 lr_boost=None, share_worker=None, masked_training=False, mask_floor=0.1, mask_prior=0.0,
+                 background_kept="1", face_weight=1.0, face_area="face", face_cycle="1:0", face_until="0:0",
                  caption_dropout=0.0, stage_dataset_config=None, stage_until=0.3, stage_blend=0.1,
                  batch_size_auto=False, send_only_swap=False):
     desc = get_family(family)
@@ -1392,6 +1396,20 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
                              for b in ds.batch_manager.buckets.values() for it in b if getattr(it, "mask_path", None)})
         logger.info(f"[masks] masked training: {masked_images} picture(s) with a mask, outside the mask counts "
                     f"x{float(mask_floor):g}")
+    bg_kept = 1.0
+    if masked_training and getattr(desc, "background_thinning", False):
+        from fizgig.utils.gpu_backend import background_kept as _bg
+        bg_kept = _bg(background_kept, desc.key)
+        if bg_kept < 1.0:
+            if any(int(getattr(ds, "batch_size", 1) or 1) > 1 for ds in group.datasets):
+                logger.info("[masks] background kept: all - leaving part of the background out works one picture at "
+                            "a time (Batch size 1)")
+                bg_kept = 1.0
+            else:
+                driver.background_kept = bg_kept
+                logger.info(f"[masks] background kept: {bg_kept:g} of it, re-drawn every step (the subject and a ring "
+                            f"around it always run)"
+                            + (" - Auto for this GPU" if str(background_kept).lower().startswith("auto") else ""))
     from fizgig.dataset.image_dataset import side_by_side
     sbs_masked = sum(1 for ds in group.datasets for b in ds.batch_manager.buckets.values() for it in b
                      if getattr(it, "mask_path", None) and side_by_side(it.item_key))
@@ -1615,10 +1633,19 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
         else:
             # the figures are a rank-16 LoRA's: a bigger adapter (LoKR, fp32 Adam, EMA) is counted on top (#337)
             adapter_gb = quant.adapter_extra_gb(driver, run_plan) if not finetune else 0.0
+            if quant.thinning_extra_gb(bg_kept):        # Background kept on Windows: spare blocks it holds
+                adapter_gb += quant.thinning_extra_gb(bg_kept)
+                logger.info(f"[precision] Background kept on Windows: {quant.THINNING_WINDOWS_GB:g} GB more counted "
+                            "for the spare memory a changing token count holds")
+            _ring_for_plan = (int(block_swap_ring_size or 2)
+                              if (getattr(desc, "swap_ring_size", False) and send_only_swap
+                                  and getattr(driver, "send_only_block_swap", False)
+                                  and not finetune and gradient_checkpointing is not False)
+                              else 2)
             plain = quant.plan(desc, driver, precision, blocks_to_swap, megapixels=mp, pictures=bsz,
-                               dit_path=dit_path)
+                               dit_path=dit_path, ring_size=_ring_for_plan)
             counted = quant.plan(desc, driver, precision, blocks_to_swap, megapixels=mp, pictures=bsz,
-                                 adapter_gb=adapter_gb, dit_path=dit_path) if adapter_gb >= 0.1 else plain
+                                 adapter_gb=adapter_gb, dit_path=dit_path, ring_size=_ring_for_plan) if adapter_gb >= 0.1 else plain
             precision, blocks_to_swap, why = counted
             kept = counted[:2] != plain[:2] and plain[:2] == ("nf4", 0)
             if kept:
@@ -1657,7 +1684,7 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
             if share_worker is not None:
                 # a helper's share trains at the lead's precision (the same base numbers): say so plainly, before the
                 # model loads, when this card can't hold it even with the most blocks swapped (the lead trains on)
-                short = quant.share_shortfall(desc, driver, precision, blocks_to_swap, mp)
+                short = quant.share_shortfall(desc, driver, precision, blocks_to_swap, mp, ring_size=_ring_for_plan)
                 if short:
                     raise SystemExit(f"[share] This GPU can't train the lead's {desc.precision_labels.get(precision, precision)} "
                                      f"base: {short}. The lead trains every image itself. To share with this GPU, "
@@ -1895,11 +1922,12 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
             logger.info("[block swap] send-only off: gradient checkpointing is off this run - classic swap")
         elif gc_off_blocks:
             logger.info(f"[block swap] send-only off: {gc_off_blocks} block(s) run un-checkpointed - classic swap")
-        elif 0 < int(blocks_to_swap or 0) < 4:
+        elif 0 < int(blocks_to_swap or 0) < quant.SEND_ONLY_MIN_BLOCKS:
             logger.info(f"[block swap] Faster block swap is off for this run: only {blocks_to_swap} blocks swapped (it helps from 4)")
         elif int(blocks_to_swap or 0) > 0:
             send_only = True
-    dit, swapped = quant.load_base(driver, dit_path, device, precision, blocks_to_swap, send_only=send_only)
+    dit, swapped = quant.load_base(driver, dit_path, device, precision, blocks_to_swap, send_only=send_only,
+                                   ring_size=block_swap_ring_size)
     if gradient_checkpointing:
         driver.enable_gradient_checkpointing(dit, True)
         dit.gc_off_blocks = gc_off_blocks       # the compiled blocks / H3's loop leave the last ones un-checkpointed
@@ -2038,6 +2066,9 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
 
     if slider_prompts:
         render_bank()
+    if native_gqa and hasattr(driver, "enable_native_gqa"):
+        driver.enable_native_gqa(dit, True)
+        logger.info("[speedup] native GQA FlashAttention enabled (unmasked exact length, no KV repeat)")
     if do_compile:                       # decided before the load (below the Auto plan), applied last
         driver.compile_blocks(dit, "outside" if do_compile == "outside" else "inside",
                               blocks_to_swap if swapped else 0)
@@ -2081,7 +2112,8 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
     if owns_its_rate(optimizer):        # Automagic v3 sets its own rate: the watcher and schedulers stand down
         if adaptive_lr:
             logger.info("[adaptive_lr] ignored - the optimizer sets its own learning rate")
-        if optimizer.__class__.__name__ == "Prodigy":    # per-image LR stays: it weights each picture's loss
+        if optimizer.__class__.__name__ in ("Prodigy", "ProdigyPlusScheduleFree"):   # per-image LR stays: it
+            #                                                                          weights each picture's loss
             if warmup_look_outliers:
                 logger.info("[per-image LR] the look warm-up is off - the optimizer sets its own rate")
             adaptive_lr = warmup_look_outliers = False
@@ -2100,6 +2132,18 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
                     f"max_lr={adaptive_lr_max:.3e} (the Learning Rate box is ignored)")
     adaptive = (AdaptiveLR(adaptive_lr_min, adaptive_lr_max, clip_signal=desc.adaptive_lr_clip_signal)
                 if adaptive_lr else None)
+    from fizgig.training.eval_weights import eval_weights, schedule_free
+    if schedule_free(optimizer):
+        # Schedule-Free keeps its own average of the weights (saves and previews use it), so an EMA would average
+        # an average; and Adam-atan2 / its update scaling do the job of clipping, which would only throw its
+        # rate estimate off (the optimizer's own advice)
+        if ema_decay and str(ema_decay).lower() not in ("0", "0.0", "off"):
+            logger.info("[ema] off - Prodigy + Schedule-Free averages the weights itself; saves and previews use "
+                        "its average")
+            ema_decay = 0.0
+        if max_grad_norm:
+            logger.info("[optimizer] gradient clipping off - Prodigy + Schedule-Free bounds its own steps")
+            max_grad_norm = 0.0
     ema = None
     if str(ema_decay).lower().startswith("short"):
         # short-run mode (from H3): the normal ramp never reaches 0.98 on a short run, so the window is sized to the
@@ -2115,20 +2159,22 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
         ema = EMAWeights(net, float(ema_decay), on_cpu=ema_on_cpu)
         logger.info(f"[ema] ON at decay {float(ema_decay):g} - checkpoints and previews use the running average"
                     + (" (kept in system memory, averaged while the next step trains)" if ema.on_cpu else ""))
+    evw = eval_weights(optimizer, ema)  # what every save, preview and training map uses (training/eval_weights.py)
 
     start_epoch = global_step = 0
     if resume_state_dir:
         _fresh_lrs = [g["lr"] for g in optimizer.param_groups] if optimizer is not None else []
         start_epoch, global_step, meta = _load_state(resume_state_dir, net, optimizer, device, arch,
                                                      untagged_own=desc.resumes_untagged_states, driver=driver)
-        if global_step is None:
-            global_step = start_epoch * steps_per_epoch
-        elif int(meta.get("batch_size", 1)) != bsz:
-            # it trained at another Batch size (moved to or from a pod that batches): a state is an epoch end, so the
-            # steps so far are its epochs at this run's steps per epoch - the LR schedule carries on from there
-            logger.info(f"[resume] it trained {meta.get('batch_size', 1)} picture(s) a step and goes on at {bsz}: "
-                        f"step {global_step} -> {start_epoch * steps_per_epoch}")
-            global_step = start_epoch * steps_per_epoch
+        expected = start_epoch * steps_per_epoch
+        if global_step is None or global_step != expected:
+            # a state is an epoch end, so the steps so far are its epochs at this run's steps per epoch - the LR
+            # schedule carries on from there (the batch size or the dataset size changed since the state was saved)
+            if global_step is not None:
+                why = (f"it trained {meta.get('batch_size', 1)} picture(s) a step" if int(meta.get("batch_size", 1)) != bsz
+                       else "the dataset size changed since the state was saved")
+                logger.info(f"[resume] {why}: step {global_step} -> {expected}")
+            global_step = expected
         if adaptive:
             adaptive.load_state_dict(meta.get("adaptive_lr_state"))
         if (optimizer is not None and meta.get("own_state") and not meta.get("fresh_optimizer")
@@ -2274,6 +2320,8 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
         if masked_training:
             md.update({"ss_masked_training": "True", "ss_mask_floor": f"{float(mask_floor):g}",
                        "ss_masked_images": str(masked_images)})
+            if bg_kept < 1.0:
+                md["ss_background_kept"] = f"{bg_kept:g}"
             if mask_prior:
                 md["ss_mask_prior"] = f"{mask_prior:g}"
         if folder_repeats:
@@ -2333,13 +2381,13 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
         if ftr is not None:
             ftr.save(path, epoch)
             return
-        if ema is not None:
-            ema.swap_in()
+        if evw is not None:
+            evw.swap_in()
         try:
             net.save(path, metadata(epoch))
         finally:
-            if ema is not None:
-                ema.swap_out()
+            if evw is not None:
+                evw.swap_out()
         logger.info(f"[save] {path}")
 
     previews_off = [False]
@@ -2476,13 +2524,13 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
                 rd = os.path.join(output_dir, HELPER_ROUNDS, f"{epoch:06d}")
                 try:
                     os.makedirs(rd, exist_ok=True)
-                    if ema is not None:
-                        ema.swap_in()
+                    if evw is not None:
+                        evw.swap_in()
                     try:
                         net.save(os.path.join(rd, "lora.safetensors"), dtype=torch.bfloat16)   # as the checkpoint takes it
                     finally:
-                        if ema is not None:
-                            ema.swap_out()
+                        if evw is not None:
+                            evw.swap_out()
                     cpu = lambda x: ({k: cpu(v) for k, v in x.items()} if isinstance(x, dict) else
                                      [cpu(v) for v in x] if isinstance(x, (list, tuple)) else
                                      x.detach().cpu() if torch.is_tensor(x) else x)
@@ -2526,7 +2574,7 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
                     # the asked CFG, not the checkpoint's own: _render_previews reads CFG 1 as "the recipe's"
                     speed=speed_desc.settings if turbo_ck else dataclasses.replace(ck, cfg=ck_cfg),
                     swapped=bool(swp), refs=ref_latents)
-            ckpt_previews.render(dit, net, ema, _ck_render)
+            ckpt_previews.render(dit, net, evw, _ck_render)
             write_mode({"model": os.path.basename(ckpt_previews.path), "steps": ck_steps, "cfg": ck_cfg,
                         "turbo": speed_desc.name if turbo_ck else "", "strength": strength_now if turbo_ck else 0},
                        epoch)
@@ -2546,15 +2594,15 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
             rd = os.path.join(output_dir, HELPER_ROUNDS, f"{epoch:06d}")
             try:
                 os.makedirs(rd, exist_ok=True)
-                if ema is not None:
-                    ema.swap_in()
+                if evw is not None:
+                    evw.swap_in()
                 try:
                     # exactly what trains; half the size (bf16) for a helper on a slow link (the lead measures it)
                     net.save(os.path.join(rd, "lora.safetensors"),
                              dtype=torch.bfloat16 if hp.get("dtype") == "bf16" else torch.float32)
                 finally:
-                    if ema is not None:
-                        ema.swap_out()
+                    if evw is not None:
+                        evw.swap_out()
                 # the encoded prompts too: the helper needs no text encoder, and conditions exactly as here
                 cpu = lambda x: ({k: cpu(v) for k, v in x.items()} if isinstance(x, dict) else
                                  [cpu(v) for v in x] if isinstance(x, (list, tuple)) else
@@ -2608,7 +2656,7 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
                 shutil.rmtree(rd, ignore_errors=True)
         local = _render_previews(driver, dit, net, vae, conds, sample_dir, epoch, output_name=output_name,
                          steps=steps_now, cfg=cfg_now, neg=neg, width=w, height=h,
-                         seed=sd, ema=ema,
+                         seed=sd, ema=evw,
                          speed=speed_now, lowmem=lowmem,
                          swapped=bool(swapped), refs=ref_latents, slider=slider,
                          strengths=sample_strengths if epoch > 0 else (),   # before training the LoRA is all zero
@@ -3091,8 +3139,9 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
     def _share_ok():
         # gradient_checkpointing off (or partly): a big card planned this run without it, and a helper trains with it - the halves
         # would differ, so no share (set a helper to share before the run starts and it keeps checkpointing)
+        # Schedule-Free: a helper's half loaded into the weights would leave its average behind
         return (not (slider or ftr is not None or dop_cond) and watch.watch is None and optimizer is not None
-                and gradient_checkpointing and not gc_off_blocks)
+                and gradient_checkpointing and not gc_off_blocks and not schedule_free(optimizer))
 
     def _worker_epochs():
         """--share_worker: each epoch the lead hands over (its job file: the start LoRA, the share, the LR), in turn;
@@ -3155,7 +3204,7 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
             if maps.keys:
                 maps.start(resume=bool(resume_state_dir))
                 if not resume_state_dir:
-                    maps.capture(0, driver, dit, net, device, swapped=bool(swapped), ema=ema)
+                    maps.capture(0, driver, dit, net, device, swapped=bool(swapped), ema=evw)
             else:
                 logger.info("[maps] training maps: no picture could be read from the cache - off for this run")
                 maps = None
@@ -3496,7 +3545,7 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
                 if own:
                     refresh_checkpoint_thumbnail(os.path.join(output_dir, f"{output_name}-{done:06d}.safetensors"), own)
         if maps is not None:           # epoch-end work: already left out of the bar's s/it (between)
-            maps.capture(done, driver, dit, net, device, swapped=bool(swapped), ema=ema)
+            maps.capture(done, driver, dit, net, device, swapped=bool(swapped), ema=evw)
         if (os.path.exists(pause_flag) and done < max_train_epochs
                 and not (share_now[0] is not None and done < share_now[0]["last"])):   # a share round ends first
             if state_saved:
@@ -3561,6 +3610,8 @@ def setup_parser():
                    help="blocks streamed between CPU and GPU (not with nf4); -1 = as few as fit free VRAM")
     p.add_argument("--send_only_swap", action="store_true", default=False,
                    help="stream frozen base weights host -> device into a ring buffer without copying back")
+    p.add_argument("--block_swap_ring_size", type=int, default=2,
+                   help="GPU ring buffer slots for --send_only_swap (default 2; 3 holds 1 more block on the card)")
     p.add_argument("--network_dim", type=int, default=32)
     p.add_argument("--network_type", default="lora", choices=("lora", "lokr"))
     p.add_argument("--preview_lora", default=None,
@@ -3570,6 +3621,9 @@ def setup_parser():
     p.add_argument("--speed_lora_strength", type=float, default=None,
                    help="the preview speed LoRA's strength (default: the family's recommended value)")
     p.add_argument("--log_per_image_loss", action="store_true", help="detect problem images (Problem Images window)")
+    p.add_argument("--native_gqa", action="store_true",
+                   help="Krea 2: attention on each picture's own token count, unpadded, with SDPA's enable_gqa (no repeated "
+                        "key/value heads)")
     p.add_argument("--training_maps", action="store_true",
                    help="training maps: where a few fixed pictures are still wrong and where the LoRA acts, each epoch")
     p.add_argument("--training_maps_images", type=int, default=3, help="how many pictures the training maps follow")
@@ -3758,7 +3812,21 @@ def setup_parser():
     p.add_argument("--mask_prior", type=float, default=0.0,
                    help="masked training: outside the mask, keep the LoRA to the model's own prediction (LoRA at 0) "
                         "at this weight (OneTrainer's masked prior preservation; 0 = off; one extra forward a step)")
+    p.add_argument("--background_kept", default="1",
+                   help="masked training, a family that offers it: the share of the background (outside the mask and "
+                        "a ring around it) sent through the model each step, re-drawn every step - 1 = all (off), "
+                        "0.5, 0.25; auto = the share measured for this GPU (gpu_backend.BACKGROUND_KEPT_AUTO), else all")
     return p
+
+
+def _read_prompts_file(path):
+    """A --sample_prompts file's prompts: one a line, blank lines and # lines left out. Decoded as a caption file is
+    (UTF-8 with or without a byte-order mark, UTF-16, the ANSI code page): the file is the user's own, and Windows
+    tools write all of those."""
+    from fizgig.dataset.caption_file import decode_caption
+    with open(path, "rb") as f:
+        text = decode_caption(f.read(), path)
+    return [ln.strip() for ln in text.splitlines() if ln.strip() and not ln.lstrip().startswith("#")]
 
 
 def main():
@@ -3775,14 +3843,14 @@ def main():
     a = setup_parser().parse_args()
     prompts = None
     if a.sample_prompts and os.path.exists(a.sample_prompts):
-        with open(a.sample_prompts, encoding="utf-8") as f:
-            prompts = [ln.strip() for ln in f if ln.strip() and not ln.lstrip().startswith("#")]
+        prompts = _read_prompts_file(a.sample_prompts)
     if not prompts and a.sample_image and a.sample_prompts:
         prompts = [""]          # a reference alone: 'generate from this picture'
     train_family(
         a.family, a.dit, a.dataset_config, a.output_dir, a.output_name, precision=a.precision,
-        blocks_to_swap=a.blocks_to_swap, send_only_swap=a.send_only_swap, speed_lora_strength=a.speed_lora_strength, network_type=a.network_type, lokr_factor=a.lokr_factor,
+        blocks_to_swap=a.blocks_to_swap, send_only_swap=a.send_only_swap, block_swap_ring_size=a.block_swap_ring_size, speed_lora_strength=a.speed_lora_strength, network_type=a.network_type, lokr_factor=a.lokr_factor,
         log_per_image_loss=a.log_per_image_loss, per_image_lr=a.per_image_lr, auto_recaption=a.auto_recaption,
+        native_gqa=a.native_gqa,
         training_maps=a.training_maps, training_maps_images=a.training_maps_images,
         warmup_look_outliers=a.warmup_look_outliers, trigger_word=a.trigger_word, trigger_position=a.trigger_position,
         recaption_triggers=a.recaption_triggers,
@@ -3837,7 +3905,7 @@ def main():
         dop_ft_samples=a.dop_ft_samples,
         lr_boost=[(x.split("=", 1)[0], float(x.split("=", 1)[1])) for x in a.lr_boost if "=" in x] or None,
         share_worker=a.share_worker, masked_training=a.masked_training, mask_floor=a.mask_floor,
-        mask_prior=a.mask_prior, face_weight=a.face_weight, face_area=a.face_area, face_cycle=a.face_cycle, face_until=a.face_until, caption_dropout=a.caption_dropout, stage_dataset_config=a.stage_dataset_config,
+        mask_prior=a.mask_prior, background_kept=a.background_kept, face_weight=a.face_weight, face_area=a.face_area, face_cycle=a.face_cycle, face_until=a.face_until, caption_dropout=a.caption_dropout, stage_dataset_config=a.stage_dataset_config,
         stage_until=a.stage_until, stage_blend=a.stage_blend)
 
 

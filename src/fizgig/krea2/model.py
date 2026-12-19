@@ -12,6 +12,7 @@ varlen / cu_seqlens machinery handle text padding. See docs/THIRD_PARTY_NOTICES.
 from __future__ import annotations
 
 import math
+import os
 from dataclasses import dataclass
 
 import torch
@@ -480,11 +481,27 @@ class SingleStreamDiT(nn.Module):
         # machinery (cu_seqlens / key-padding mask / trim) exclude it, so it is numerically inert.
         fulllen = combined.shape[1]
         # ComfyUI's Sage inference runs the real sequence, without training's shape padding.
-        padlen = 0 if self.attn_mode == "sageattn" and not torch.is_grad_enabled() else (-fulllen) % 256
+        from fizgig.krea2 import attention as _ka
+        padlen = 0 if (self.attn_mode == "sageattn" and not torch.is_grad_enabled()) or _ka.NATIVE_GQA else (-fulllen) % 256
         if padlen > 0:
             combined = F.pad(combined, (0, 0, 0, padlen))
             pos = F.pad(pos, (0, 0, 0, padlen))
             txtmask = F.pad(txtmask, (0, padlen), value=False)
+        elif (_ka.NATIVE_GQA and not self.split_attn and self.attn_mode not in ("flash", "sageattn")
+                and os.environ.get("FIZGIG_ATTN_TRIM", "1") != "0" and txtmask is not None):
+            # Pre-trim to the uniform valid length BEFORE entering the compiled blocks so AttentionParams
+            # carries no Python int lengths (which Dynamo guards as constants and recompiles per caption length)
+            # and blocks skip MLP/QKV/RMSNorm/RoPE work on the dead padding tail.
+            seqlens = txtmask.sum(dim=1) + imglen
+            if bool(torch.all(seqlens == seqlens[0])):
+                valid = int(seqlens[0])
+                if valid < combined.shape[1]:
+                    combined = combined[:, :valid]
+                    pos = pos[:, :valid]
+                fulllen = combined.shape[1]
+                txtmask = None
+                from fizgig.modules.sdpa import note_shape as _note_shape
+                _note_shape(fulllen)
 
         # Main blocks: bidirectional attention over [image (img_len, all valid) + text (padded)].
         # Image-first ordering keeps each sample's valid tokens a contiguous prefix, which the

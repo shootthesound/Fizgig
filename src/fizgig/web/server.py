@@ -629,6 +629,66 @@ def prompt_set_path(name) -> str:
     return os.path.join(PROMPT_SETS_DIR, name + ".txt")
 
 
+CAPTION_SETS_DIR = os.path.join(PRESETS_DIR, "caption_instructions")
+
+
+def caption_sets() -> list:
+    """The Captions tab's saved instructions, by name (presets/caption_instructions/<name>.txt): a captioner's
+    instruction kept under a name of your own, to load into any task's instructions box (#461)."""
+    try:
+        return sorted((f[:-4] for f in os.listdir(CAPTION_SETS_DIR) if f.endswith(".txt")), key=str.lower)
+    except OSError:
+        return []
+
+
+def caption_set_path(name) -> str:
+    name = str(name or "").strip()
+    if not name or any(c in name for c in '<>:"/\\|?*') or name.startswith("."):
+        raise ValueError('A name can\'t be empty or hold < > : " / \\ | ? *')
+    return os.path.join(CAPTION_SETS_DIR, name + ".txt")
+
+
+def caption_set(action, name, text="", new="", overwrite=False) -> dict:
+    """One saved instruction: "load" -> {text}; "save" (exists: True when the name is taken and overwrite isn't
+    set), "delete" and "rename" (to `new`; exists: True when that name is taken) -> {ok, sets}. ValueError says
+    what's wrong in words for the page."""
+    p = caption_set_path(name)
+    if action == "load":
+        try:
+            with open(p, encoding="utf-8") as f:
+                return {"text": f.read().strip()}
+        except OSError:
+            raise ValueError("That saved instruction's file can't be read.")
+    if action == "save":
+        text = str(text or "").strip()
+        if not text:
+            raise ValueError("Type the instructions first.")
+        if os.path.exists(p) and not overwrite:
+            return {"exists": True}
+        try:
+            os.makedirs(CAPTION_SETS_DIR, exist_ok=True)
+            with open(p, "w", encoding="utf-8", newline="\n") as f:
+                f.write(text + "\n")
+        except OSError:                  # a name the disk won't take (far too long, a tab or a line break in it)
+            raise ValueError("That name can't be used for a file. Try a shorter one, without tabs or line breaks.")
+    elif action == "delete":
+        if os.path.isfile(p):
+            os.remove(p)
+    elif action == "rename":
+        q = caption_set_path(new)
+        if not os.path.isfile(p):
+            raise ValueError("That saved instruction isn't there any more.")
+        if os.path.normcase(p) != os.path.normcase(q) and os.path.exists(q):
+            return {"exists": True}
+        try:
+            os.replace(p, q)             # the same name in other capitals renames in place
+        except OSError:
+            raise ValueError("That name can't be used for a file. Try a shorter one, without tabs or line breaks.")
+    else:
+        raise ValueError("Unknown action.")
+    return {"ok": True, "sets": caption_sets()}
+
+
 def _code_stamp():
     """The newest change to the web UI's server code (and the shared modules it runs): a page served after an update
     while this server still runs the old code is told to restart it."""
@@ -1196,8 +1256,9 @@ def _multi_person_notes(vals, image_folder, multi_person=True):
         notes[f"_subject{n}_as"] = "\n".join(lines)
     notes["__placeholders"] = found
     if multi_person and fused_rules:          # the previews' prompts, as they will be read
+        from fizgig.families.sample_prompts import with_trigger
         prompts = [ln.strip() for ln in str(vals.get("SAMPLE_PROMPT") or "").splitlines() if ln.strip()]
-        read = [mp.fuse(p, fused_rules) for p in prompts]
+        read = [mp.fuse(with_trigger(p, vals.get("CAPTION_TRIGGER_WORD")), fused_rules) for p in prompts]
         if any(a != b for a, b in zip(prompts, read)):
             notes["SAMPLE_PROMPT"] = "Previews will use: " + " | ".join(read)
     same = sorted({c for c in classes if classes.count(c) > 1})
@@ -2311,7 +2372,7 @@ def _start_ai_captions(b):
         ext=captions.caption_ext(b.get("ext")), threshold=float(b.get("threshold") or 0.35),
         leave_out=str(b.get("leave_out") or ""), underscores=bool(b.get("underscores")),
         add_line=bool(b.get("add_line")), first_line=bool(b.get("first_line")) and bool(only),
-        clip_frames=int(b.get("clip_frames") or 1))
+        clip_frames=int(b.get("clip_frames") or 1), revise=bool(b.get("revise")))
 
 
 def _queue_starter(item):
@@ -2655,8 +2716,11 @@ def run_prompts(out_dir, name) -> list:
     norm = lambda p: os.path.normcase(os.path.abspath(p or "."))
     for r in history.runs():
         if (r.get("lora") or "") == name and norm(r.get("output_dir")) == norm(out_dir):
-            text = str((r.get("values") or {}).get("SAMPLE_PROMPT") or "")
-            return [ln.strip() for ln in text.splitlines() if ln.strip()]
+            from fizgig.families.sample_prompts import with_trigger
+            vals = r.get("values") or {}
+            text = str(vals.get("SAMPLE_PROMPT") or "")              # {trigger}: as its previews read it (#455)
+            lines = [with_trigger(ln.strip(), vals.get("CAPTION_TRIGGER_WORD")) for ln in text.splitlines() if ln.strip()]
+            return [ln for ln in lines if ln]
     return []
 
 
@@ -3842,6 +3906,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.json({"builtin": built, "user": [n for n in user_presets(desc) if n not in built]})
         if path == "/api/prompt_sets":           # the Samples tab's saved prompt sets
             return self.json({"sets": prompt_sets()})
+        if path == "/api/caption_sets":          # the Captions tab's saved instructions
+            return self.json({"sets": caption_sets()})
         if path == "/api/runs/next_name":           # the next free name for another run of the same thing (name_2)
             return self.json({"name": next_run_name((qs.get("name") or [""])[0], (qs.get("dir") or [""])[0])})
         if path == "/api/studio/families":
@@ -4526,8 +4592,14 @@ class Handler(BaseHTTPRequestHandler):
             except OSError:
                 text = None
             p = os.path.join(folder, n)
+            try:
+                mtime = os.path.getmtime(p)
+            except OSError:                                  # gone since the listdir: no time, but not a failed list
+                mtime = None
             mask = mask_for_stem(folder, stem, lower)        # masked training: the picture's mask, shown on its row
-            out.append((n, p, {"caption": text, "size": _media_size(p),
+            # its own time rides along so the address names this exact file: mediaFor appends it as &v=, which is
+            # what lets the browser keep the picture across a re-render - a Sort click, a search, a page turn
+            out.append((n, p, {"caption": text, "size": _media_size(p), "time": mtime,
                                **({"mask": os.path.basename(mask)} if mask else {})}))
         return pair_songs(out)
 
@@ -4782,7 +4854,8 @@ class Handler(BaseHTTPRequestHandler):
                                 checkpoint_file=bool(ckf and os.path.isfile(ckf)),
                                 base_file=pref_path(prefs, dit) if dit else "",
                                 checkpoint_path=ckf if ckf and os.path.isfile(ckf) else "",
-                                look_file=bool(lkf and os.path.isfile(lkf)), look_fetch=_look_fetch(desc, vals, lkf))
+                                look_file=bool(lkf and os.path.isfile(lkf)), look_fetch=_look_fetch(desc, vals, lkf),
+                                send_only=str(prefs.get("send_only_block_swap", "0")).strip() in ("1", "True", "true"))
                 if getattr(desc, "preview_small_card_option", 0):   # Faster, smaller previews: cards under 20 GB
                     vt = _stats["vram"][1]
                     if vt and vt / 1e9 >= 20.0 and "FAMILY_PREVIEW_SMALL" not in st["hidden"]:
@@ -4802,7 +4875,8 @@ class Handler(BaseHTTPRequestHandler):
                         busy = _run["proc"] is not None and _run["proc"].poll() is None
                     bn, bpend = batch_plan.line(desc, vals, gpu_env(dict(os.environ, PYTHONPATH=os.path.join(
                         BASE_DIR, "src")), prefs), busy=busy,
-                        files=batch_plan.models(desc, lambda k: pref_path(prefs, k)))
+                        files=batch_plan.models(desc, lambda k: pref_path(prefs, k)),
+                        send_only=str(prefs.get("send_only_block_swap", "0")).strip() in ("1", "True", "true"))
                     if bn:
                         st["notes"]["BATCH_SIZE"] = bn
                     st["pending"] = st.get("pending") or bpend
@@ -4837,6 +4911,13 @@ class Handler(BaseHTTPRequestHandler):
                               {k: v for k, v in vals.items() if not str(k).startswith("__") and k != "H3_TRAIN_BASE"},
                               f, indent=4)
                 return self.json({"ok": True, "user": user_presets(desc)})
+            if path in ("/api/caption_set", "/api/caption_set/save", "/api/caption_set/delete",
+                        "/api/caption_set/rename"):
+                try:
+                    return self.json(caption_set(path.rsplit("/", 1)[1].replace("caption_set", "load"), b.get("name"),
+                                                 text=b.get("text"), new=b.get("new"), overwrite=bool(b.get("overwrite"))))
+                except ValueError as e:
+                    return self.json({"error": str(e)}, 400)
             if path in ("/api/prompt_set", "/api/prompt_set/save", "/api/prompt_set/delete"):
                 try:
                     p = prompt_set_path(b.get("name"))
@@ -5107,6 +5188,10 @@ class Handler(BaseHTTPRequestHandler):
                         _run["values"] = {**(_run.get("values") or {}), **ok_keys}
                 side = os.path.join(out, ".sample_override.json")
                 prompts = [ln.strip() for ln in str(b.get("prompts") or "").splitlines() if ln.strip()]
+                from fizgig.families.sample_prompts import with_trigger
+                with _lock:                      # {trigger}: the running run's trigger word (#455)
+                    _trig = str((_run.get("values") or {}).get("CAPTION_TRIGGER_WORD") or "")
+                prompts = [p for p in (with_trigger(ln, _trig) for ln in prompts) if p]
                 if not b.get("on") or not prompts:
                     try:
                         os.remove(side)
@@ -5259,6 +5344,13 @@ class Handler(BaseHTTPRequestHandler):
                         _lan_announce(_LAN_PORT[0])
                 return self.json({"ok": True})
             if path == "/api/state":
+                if b.get("fresh_training"):               # a different training folder: its subjects and
+                    from fizgig.families.form import fresh_training   # regularisation start over, every model
+                    with _lock:
+                        st = load_state()
+                        if isinstance(st.get("values"), dict):
+                            st["values"] = fresh_training(st["values"])
+                            _write_json(STATE_FILE, st)
                 one = b.get("model_values")
                 if isinstance(one, dict) and one.get("family") and isinstance(one.get("values"), dict):
                     with _lock:                         # one model's settings, merged into the saved ones

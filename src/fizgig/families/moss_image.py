@@ -67,6 +67,7 @@ MOSS_IMAGE = FamilyDescription(
     trigger_attention=True,           # training maps' trigger-word map (an experiment)
     start_lr_bands=(("lora", 1.7e-5, 3e-4), ("finetune", 3e-6, 3e-5), ("slider", 7e-5, 6e-4)),
     masked_training=True,
+    background_thinning=True,         # Background kept: moss_image/driver.py _kept_loss
     element_boost=True,
     batch_training=True,              # Batch size (Other Options): training_loss_batch, exact per picture
     batch_gb=(0.45, 1.35),          # GB each extra picture takes: fixed, per MP (batch 1 vs 3)
@@ -358,11 +359,11 @@ MOSS_IMAGE = FamilyDescription(
         # Standard at 1 MP (MOSS-Image pretrained to 1024²); Fast is Standard at 0.25 MP and rank 16, which does very
         # well on face-cropped datasets (Peter's runs, 18 Oct 2026). 70 epochs: a 53-image run was still
         # improving at 1,590 steps (epoch 30), so a 25-image set needs ~65 epochs to get there (Peter, 18 Oct 2026)
-        # a fixed learning rate: Adaptive LR walks to its floor on MOSS-Image's flat loss (@Murf-Code's runs, PR
-        # #195; Peter's runs agree that 1e-4 suits it). Adaptive LR stays on the Training tab, off by default
+        # Adaptive LR from 1e-4 to 2e-4 (Peter, 5 Dec 2026): it walks to its floor on MOSS-Image's flat loss (@Murf-Code's
+        # runs, PR #195), so the floor is the 1e-4 that suits it (Peter's runs) and the run starts at ~1.4e-4
         # Fast first, so a first visit applies it (Peter, 27 Oct 2026)
-        ("✨ MOSS-Image Fast (rank 16, 0.25 MP)", _preset(16, epochs=70, mp="0.25")),
-        ("✨ MOSS-Image Standard (rank 32, 1e-4)", _preset(32, epochs=70, face=True)),
+        ("✨ MOSS-Image Fast (rank 16, 0.25 MP)", _preset(16, adaptive=("1e-4", "2e-4"), epochs=70, mp="0.25")),
+        ("✨ MOSS-Image Standard (rank 32, 1e-4 to 2e-4)", _preset(32, adaptive=("1e-4", "2e-4"), epochs=70, face=True)),
         # Style on CAME (#416, Peter 28 Nov 2026): on an 8-picture papercut set Muon at 5e-5 learned no style in 50
         # epochs; CAME at 5e-5 had it by epoch 20, and still beat Muon at 5.5e-4, which moved the model as far
         ("✨ MOSS-Image Style (rank 16, 5e-5)", {**_preset(16, lr=5e-5, epochs=50), "FAMILY_EMA": "Off",

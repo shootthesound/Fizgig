@@ -18,11 +18,11 @@ On Krea 2 and Qwen the fine-tune card counts in rotations: **Train for N rotatio
 
 The "trains on 8 GB" figures elsewhere apply to **LoRA** training. Fine-tuning tiers itself to your card: the planner measures free VRAM at launch, picks the largest plan that fits, and prints what it chose and why. At the default training resolution:
 
-| Your card | MOSS-Image — photos | Flux 3 Image Klein — photos | Krea 2 — photos | MiniMax H3 — photos | H3 — voice | H3 — video, confirmed | H3 — video on likeness blocks, expected |
-|---|---|---|---|---|---|---|---|
-| **16 GB** | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ up to **2.3 s** | up to **3.8 s** |
-| **24 GB** | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ up to **2.3 s** | up to **5.2 s** |
-| **32 GB** | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ up to **3.8 s** | up to **5.2 s** |
+| Your card | Ideogram 4.6 — photos | MOSS-Image — photos | Flux 3 Image Klein — photos | Krea 2 — photos | MiniMax H3 — photos | H3 — voice | H3 — video, confirmed | H3 — video on likeness blocks, expected |
+|---|---|---|---|---|---|---|---|---|
+| **16 GB** | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ up to **2.3 s** | up to **3.8 s** |
+| **24 GB** | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ up to **2.3 s** | up to **5.2 s** |
+| **32 GB** | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ up to **3.8 s** | up to **5.2 s** |
 
 - Clip lengths follow Gizmo's grid: **2.3 s is the 56-frame slot**, confirmed by measured runs on every tier. **3.8 s is confirmed on 32 GB**, even with video training the whole model.
 - The expected column assumes **Training mode: Default** (the default), which confines clips to the likeness blocks; in our tests that trains video as well as the whole model and makes clips far lighter. Those figures are conservative arithmetic from measured constants, not individually measured.
@@ -40,7 +40,7 @@ A naive full fine-tune of Krea 2 (12.9B) needs roughly **78 GB** — bf16 weight
 - **A 4-bit NF4 frozen base** (the default). The frozen rest of the model is held at half size; on 16 GB it streams from system RAM.
 - **A CPU-resident bf16 master copy** as the source of truth. Training never round-trips through a quantiser, so small updates aren't erased, and checkpoints are written in bf16 from the master.
 - **Optimizer-in-backward**, which consumes and frees each gradient as it lands (saves 5.2 GB).
-- **Adafactor** by default, whose factored state is ~10× smaller than AdamW's. Optimizer Type also offers AdamW8bit, AdamW, AdEMAMix8bit and Lion8bit for a fine-tune (the window planner makes room for their larger state); Muon, Prodigy and Automagic are LoRA optimizers, and a fine-tune given one trains with Adafactor.
+- **Adafactor** by default, whose factored state is ~10× smaller than AdamW's. Optimizer Type also offers AdamW8bit, AdamW, AdEMAMix8bit and Lion8bit for a fine-tune (the window planner makes room for their larger state); Muon, Prodigy, Prodigy + Schedule-Free and Automagic are LoRA optimizers, and a fine-tune given one trains with Adafactor.
 
 ## Model files
 
@@ -62,6 +62,10 @@ A finished fine-tune checkpoint is a valid base for its family:
 ## Why fine-tune
 
 A LoRA constrains every update to a low-rank subspace, so concepts compete for the same few directions. That is why LoRAs tend to drag pose, framing and lighting toward the training set along with the likeness. A full-rank update can change how the model *represents* a concept, so it composes with what the model already knows. In our tests, multi-character and concept teaching landed at a much deeper level than LoRA training, with much better results. [Checkpoint to LoRA](#turn-it-back-into-a-lora) turns the result into a shareable file.
+
+## Ideogram 4.6
+
+Measured at 1 MP: the whole model trains as **one window at 24.1 GB** (21.6 GB at 0.25 MP), so a 32 GB card fine-tunes it in one go; a 24 GB card uses **2 windows** (peak 21.1 GB) and a 16 GB card **5** (peak 13.7 GB). Each window epoch saves a full 18.6 GB checkpoint, so leave room on the disk. Fine-tunes are Model Derivatives under Ideogram's non-commercial licence: see [IDEOGRAM46.md](IDEOGRAM46.md).
 
 ## MOSS-Image
 

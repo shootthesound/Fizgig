@@ -16,6 +16,7 @@ _SPECS = {
     "minimax": ("auto", None, None),
     "minimax_refmod": ("auto", None, None),          # H3's own text encoder
     "qwen_image21": ("auto", "Qwen/Qwen-Image-2.1", "processor"),
+    "ideogram46": ("auto", "Qwen/Qwen-Image-2.1", "processor"),     # Qwen 2.1's tokenizer (ideogram46/embedder.py)
     "klein": ("qwen2", "Qwen/Qwen3-8B", None),
     "zimage": ("auto", "Tongyi-MAI/Z-Image-Turbo", "tokenizer"),
     "zimage_base": ("auto", "Tongyi-MAI/Z-Image", "tokenizer"),

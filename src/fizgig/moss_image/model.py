@@ -226,11 +226,18 @@ class MOSSImageDiT(nn.Module):
         dt = lin.weight.dtype
         return dt if dt.is_floating_point else torch.bfloat16
 
-    def forward(self, hidden_states, timestep, encoder_hidden_states, encoder_attention_mask=None, skip_layers=()):
+    def forward(self, hidden_states, timestep, encoder_hidden_states, encoder_attention_mask=None, skip_layers=(),
+                token_keep=None):
         """hidden_states [B, 128, h, w] (normalised packed latents), timestep [B] or scalar on the reference's
         0-1000 scale (1000 * sigma), encoder_hidden_states [B, L, 4096], mask [B, L] (True = real token; padded tokens
         are dropped, as the reference does). skip_layers: block indices left out (the negative branch's layer 22).
-        Returns the velocity [B, 128, h, w]."""
+        Returns the velocity [B, 128, h, w].
+
+        token_keep (training, one picture; Background kept, families/thinning.py): a LongTensor of image-token indices
+        (row-major over h x w) to run; the others are left out of the sequence and each kept token keeps its own
+        position. Returns the kept tokens' velocity, [1, len(token_keep), 128]."""
+        if token_keep is not None and hidden_states.shape[0] != 1:
+            raise ValueError("token_keep is for one picture")
         skip = frozenset(skip_layers or ())
         batch, _, height, width = hidden_states.shape
         mask = encoder_attention_mask
@@ -256,6 +263,10 @@ class MOSSImageDiT(nn.Module):
             video = self.video_embedder(video.to(self._io_dtype(self.video_embedder)).contiguous())
             rope = self.rope(height, width, context.shape[1], hidden_states.device).to(video.dtype)
             text = self.text_embedder(context, rope[:, height * width:])
+            if token_keep is not None:
+                keep = token_keep.to(video.device)
+                video = video[:, keep]
+                rope = torch.cat((rope[:, :height * width][:, keep], rope[:, height * width:]), 1)
             x = torch.cat((video, text), 1)
             attn_probe.layout((0, video.shape[1]), video.shape[1], x.shape[1])
             m = mod[index:index + 1]
@@ -271,9 +282,11 @@ class MOSSImageDiT(nn.Module):
                         x = layer(x, rope, m)
                 if self.blocks_to_swap:
                     self.offloader.submit_move_blocks_forward(layers, i)
-            x = self.final_norm_video(x[:, :height * width].to(self.final_norm_video.weight.dtype))
+            x = self.final_norm_video(x[:, :video.shape[1]].to(self.final_norm_video.weight.dtype))
             x = x * (1 + head[index:index + 1, 1, None]) + head[index:index + 1, 0, None]
             x = self.final_linear_video(x.to(self._io_dtype(self.final_linear_video)))
+            if token_keep is not None:
+                return x
             outputs.append(x.transpose(1, 2).reshape(1, -1, height, width))
         return torch.cat(outputs)
 

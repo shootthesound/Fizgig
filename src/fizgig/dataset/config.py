@@ -377,7 +377,11 @@ def load_user_config(file: str) -> dict:
             raise
     elif path.suffix.lower() == ".toml":
         try:
-            config = toml.load(path)
+            # a dataset file written by hand: decoded as a caption file is (UTF-8 with or without a byte-order
+            # mark, UTF-16, the ANSI code page - what Notepad and PowerShell write), then parsed
+            from fizgig.dataset.caption_file import decode_caption
+            with open(path, "rb") as f:
+                config = toml.loads(decode_caption(f.read(), str(path)))
         except Exception:
             logger.error(f"Failed to parse TOML config: {path}")
             raise

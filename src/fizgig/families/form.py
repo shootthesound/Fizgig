@@ -111,7 +111,7 @@ DEFAULTS = {
     "FAMILY_FT_FUSED": True, "FAMILY_FT_REG_DIR": "", "FAMILY_FT_REG_MULT": "0.2",
     "FAMILY_REG_ON": False, "FAMILY_REG_DIR": "", "FAMILY_REG_CAPTION": "", "FAMILY_REG_MULT": "1.0", "FAMILY_REG_USE": REG_MATCH,
     "DATASET_MEGAPIXELS": "0.25", "DATASET_CAPTION_EXT": ".txt", "ENABLE_BUCKET": True, "BUCKET_NO_UPSCALE": True,
-    "ENABLE_CACHE": True, "MASKED_TRAINING": False, "MASK_FLOOR": "0.1 (recommended)", "MASK_PRIOR": "Off", "FACE_BOOST": False, "FACE_BOOST_AREA": "Face and hair",
+    "ENABLE_CACHE": True, "NATIVE_GQA": False, "SWAP_RING_SIZE": "2 (default)", "MASKED_TRAINING": False, "MASK_FLOOR": "0.1 (recommended)", "MASK_PRIOR": "Off", "BACKGROUND_KEPT": "Auto", "FACE_BOOST": False, "FACE_BOOST_AREA": "Face and hair",
     "METADATA_TITLE": "", "METADATA_AUTHOR": "", "METADATA_DESCRIPTION": "", "METADATA_LICENSE": "",
     "METADATA_TAGS": "", "METADATA_TRIGGER_PHRASE": "", "METADATA_THUMBNAIL": "",
     "SAMPLE_ENABLED": True, "SAMPLE_PROMPT": "A high quality photo", "SAMPLE_SEED": "1234",
@@ -123,6 +123,12 @@ DEFAULTS = {
 BATCH_HINT = ("How many pictures train together each step. Faster when blocks are swapped, and on smaller models "
               "like SDXL and Anima. Uses more memory (Auto allows for it). Settings that need 1 grey out. Auto (where "
               "offered): the batch measured fastest for this model at your size, on a 40 GB+ card; 1 elsewhere.")
+GQA_HINT = ("The attention runs each picture's own token count, with no padding, on PyTorch's grouped-query path. "
+            "About 6-9% faster a step once warm. With Compile Blocks on, sequences are trimmed before the compiled "
+            "blocks so distinct caption lengths share at most two compiled graphs (8-aligned and unaligned).")
+SWAP_RING_HINT = ("Blocks held ready on the card when Faster block swap (send-only) streams from RAM. Default 2 "
+                  "prefetches 1 block ahead; 3 prefetches 2 ahead (~4% faster on a 5090 / ~5% on a 4080, holding 1 "
+                  "more block on the card — ~0.8 GB in bf16); 4 holds 2 more (~6% faster on a 5090).")
 BATCH_OFF = "Off while Batch size is above 1: it reads one picture a step."
 
 TRAINING_ORDER = ("model", "output", "params", "edit", "slider", "finetune", "memory", "optimizer", "other")
@@ -245,6 +251,25 @@ def slider_sources(desc):
 
 
 CONCEPT_COUNTS = ("2 subjects", "3 subjects", "4 subjects")
+# What belongs to one training's dataset, back to its defaults for every model when a different training folder is
+# picked on Start: the Subjects card (one subject, an ordinary LoRA) and the regularisation sets. A new training
+# doesn't start with the last run's other subjects, Isolation and regularisation folder (Peter, 4 Dec 2026: a run
+# trained two old subject folders and a regularisation set nobody could see on the closed cards). Subject 1's
+# trigger word and class stay: they describe the training folder. web/static/app.js holds the same list.
+FOLDER_KEYS = ("FAMILY_SUBJECTS", "FAMILY_MULTICONCEPT", "FAMILY_CONCEPT_COUNT", "FAMILY_CONCEPT_DIR",
+                "FAMILY_CONCEPT_DIR3", "FAMILY_CONCEPT_DIR4", "FAMILY_CONCEPT_BALANCE", "FAMILY_SUBJECT_KIND2",
+                "FAMILY_SUBJECT_KIND3", "FAMILY_SUBJECT_KIND4", "FAMILY_DOP_TRIGGER2", "FAMILY_DOP_CLASS2",
+                "FAMILY_DOP_TRIGGER3", "FAMILY_DOP_CLASS3", "FAMILY_DOP_TRIGGER4", "FAMILY_DOP_CLASS4",
+                "FAMILY_PEOPLE_MODE", "FAMILY_DOP", "FAMILY_MULTI_PERSON", "FAMILY_MP_MANUAL",
+                "FAMILY_MP_FACECROPS_FIRST", "FAMILY_REG_ON", "FAMILY_REG_DIR", "FAMILY_REG_CAPTION",
+                "FAMILY_REG_MULT", "FAMILY_REG_USE", "FAMILY_FT_REG_DIR", "FAMILY_FT_REG_MULT")
+
+
+def fresh_training(saved):
+    """Every model's saved settings ({family: values}) with FOLDER_KEYS left out, so each comes back at its
+    defaults. A new dict; anything that isn't a model's settings is passed through."""
+    return {fam: ({k: v for k, v in vals.items() if k not in FOLDER_KEYS} if isinstance(vals, dict) else vals)
+            for fam, vals in (saved or {}).items()}
 SUBJECT_COUNTS = ("1 subject",) + CONCEPT_COUNTS
 # the Subjects card's "Your subject and other people": off / DOP / Fizgig LoRA Isolation (DOP + multi-person, the measured recipe)
 PEOPLE_MODES = ("Off - a normal LoRA", "Leave the rest of the model alone",
@@ -279,6 +304,16 @@ SUBJECTS_HINT = ("Each subject is a folder of its own training {files}, with its
 # measured on people, so only where the family has the people modes (not a music model)
 SUBJECTS_PEOPLE_HINT = ("For people: up to 4 work well, with 2 or 3 of them in one picture. With a person the model "
                         "already knows well in the picture too: 2 is reliable, 3 is hit and miss.")
+
+# the Learning Rate box, every model (#461: a 2,000-image set needed a tenth of the preset's rate)
+LR_HINT = ("The presets suit datasets of under 100 images. With a bigger set, each epoch has many more steps, so the "
+           "same rate can push too hard. Try a lower one. From a preset at 1e-4, try 5e-5, and for several hundred "
+           "images or more go as low as 1e-5. From a preset at 5e-5, try 2e-5, then 5e-6. If you use Adaptive LR, "
+           "setting its Min LR to 1e-5 may help, as that gives it room to ease off by itself.")
+
+# the Prompts box's hint ends with this for every model, after the model's own text or the shared one (#455)
+TRIGGER_HINT = ("Write {trigger} where the trigger word goes and each run puts its own in, so one set of prompts "
+                "serves a whole queue.")
 
 def form(desc):
     opts = [o for o in desc.options if o.kind != "fixed"]
@@ -317,7 +352,7 @@ def form(desc):
              note_table=True, full=True, child=True),
         _row("MULTI_CAPTION", "Several captions per picture (one per line)", "check", MULTI_CAPTION_HINT,
              default=False, note_info=True, full=True) if desc.multi_caption else None,
-        _row("LEARNING_RATE", "Learning Rate", default=DEFAULTS["LEARNING_RATE"]),
+        _row("LEARNING_RATE", "Learning Rate", hint=LR_HINT, default=DEFAULTS["LEARNING_RATE"]),
     ]
     if desc.adaptive_lr:
         params += [
@@ -561,7 +596,15 @@ def form(desc):
                  "model's look stay its own. The higher the number, the firmer.\n"
                  "Speed: each step takes up to about half as long again.",
                  launch.MASK_PRIORS, hint_labels=True),                 # one spaced line per choice, name in bold
-        ])
+        ] + ([_row("BACKGROUND_KEPT", "Reduce the background sent through the model (faster training)", "choice",
+                   "Trains faster by sending only part of the background through the model each step. The subject "
+                   "and a narrow ring around it always go through; of the rest, a fresh random share each step, so "
+                   "the subject still sees the scene it sits in (its light and colour).\n\n"
+                   "Auto: the share measured fastest with the same look on your kind of GPU; off where that hasn't been measured yet.\n"
+                   "Off: every step sees the whole picture, as before.\n"
+                   "To half / To a quarter: fewer tokens a step, so each step is quicker. The smaller your subject in the "
+                   "frame, the more it saves. One picture at a time (Batch size 1).",
+                   launch.BACKGROUND_KEPT)] if desc.background_thinning else []))
     add("subjects", "Subjects", "training", subjects,
         help={"href": VIDEO, "text": "How to set up Fizgig LoRA Isolation",
               "sub": "A step-by-step video of this card · Watch on YouTube"})
@@ -700,10 +743,13 @@ def form(desc):
     add("memory", "Memory & Precision", "training", [
         _row("BLOCKS_SWAP", "Blocks Swap", "combo", "Auto plans the fewest swapped blocks that fit your free VRAM.",
              SWAP) if launch.swaps_blocks(desc) else None,       # SDXL, Anima, ACE-Step: no block swap to set
+        _row("SWAP_RING_SIZE", "Faster block swap: blocks held on the card", "choice", SWAP_RING_HINT,
+             ["2 (default)", "3", "4"], default="2 (default)") if desc.swap_ring_size else None,
         _row("FAMILY_PRECISION", desc.precision_label or "Base precision", "choice", desc.precision_hint,
              [labels[p] for p in precisions], default=labels["auto"]) if len(desc.precisions) > 1 else None,
         _row("COMPILE_BLOCKS", "Compile Blocks", "choice", desc.compile_hint, ["Auto", "On", "Off"])
         if desc.compiles else None,
+        _row("NATIVE_GQA", "Attention without padding", "check", GQA_HINT) if desc.native_gqa else None,
         _row("RESUME_TRAINING", "Resume Training", "folder", "Empty for a normal run. The easy way to carry "
              "a run on is Continue on Runs & outputs: from its newest save, with its own settings (a run that trained "
              "all its epochs asks how far to go). Here, a state folder (myLora-000012-state) continues that run with "
@@ -800,12 +846,12 @@ def form(desc):
         _row("SAMPLE_ENABLED", "Make previews while training", "check"),
         _row("_prompts_note", " ".join(t for k, t in desc.samples_text if k == "prompts"), "note")
         if any(k == "prompts" for k, _t in desc.samples_text) else None,
-        _row("SAMPLE_PROMPT", "Prompts", "text", default=desc.sample_prompt or None, hint=" ".join(
+        _row("SAMPLE_PROMPT", "Prompts", "text", default=desc.sample_prompt or None, hint=(" ".join(
              t for k, t in desc.samples_text if k == "banner") or
              "One prompt per line: Enter starts the next. Write them as your captions are, trigger word first, e.g. "
              "\"zwxem, a woman in a garden\" or \"zwxem, a harbour at dusk\". The numbers are the gallery's Prompt "
              "1, 2, 3…. End a line with --seed 77 to render that prompt on its own seed every round (two prompts on "
-             "one seed compare with and without the trigger word).",
+             "one seed compare with and without the trigger word).") + " " + TRIGGER_HINT,     # a model's own text too
              lines=True),
         _row("_overtrain_tip", "Tip - catch overtraining early: give one prompt something your dataset doesn't have, "
              "a pose, angle, setting or subject none of your pictures show. Early epochs follow it. When the LoRA starts to "
@@ -914,7 +960,9 @@ def turbo_ticked_off(desc, values):
 
 NOT_IN_PRESETS = ("FAMILY_TURBO_STRENGTH", "FAMILY_TURBO_ON", "FAMILY_PREVIEW_SMALL", "FAMILY_TURBO_STEPS", "FAMILY_TURBO_PACE", "CACHE_SAMPLE_MODEL",
                   "FAMILY_PREVIEW_LOOK",
-                  "RESUME_TRAINING", "CAPTION_TRIGGER_WORD")     # the trigger word is the training folder's
+                  "RESUME_TRAINING", "CAPTION_TRIGGER_WORD",     # the trigger word is the training folder's
+                  "LORA_NAME")           # the name is the run's own (the training folder's unless typed): a preset
+#                                          saved from one run gave the next run that run's name (#455)
 # boxes a preset can't put an unknown value in (the desktop's _STRICT_COMBO_KEYS): the current choice stays
 STRICT_CHOICES = ("OPTIMIZER_TYPE", "ADAPTIVE_LR_MIN", "ADAPTIVE_LR_MAX", "LR_SCHEDULER", "NETWORK_TYPE")
 LEGACY_AREAS = {"All Layers": "Full Model", "Identity Blocks": "Identity",
@@ -1270,7 +1318,7 @@ def _uncaptioned(folder, ext):
 
 
 def state(desc, values, image_folder="", captioner="", speed_file=False, checkpoint_file=False, base_file="",
-          checkpoint_path="", look_file=False, look_fetch=("", None), speed_missing=""):
+          checkpoint_path="", look_file=False, look_fetch=("", None), speed_missing="", send_only=False):
     """What the current values hide, grey out or note (see the module docstring), and force: values the page sets
     (as the desktop unticks what automagic3 owns). captioner: the shared captioner's file when it is set and on disk
     (auto-recaption needs it); speed_file: the preview Turbo LoRA is set and on disk; checkpoint_file: the preview
@@ -1333,7 +1381,7 @@ def state(desc, values, image_folder="", captioner="", speed_file=False, checkpo
             hidden.add("masks")             # a prompt slider makes its own pictures; a folder of clips has none to mask
             hidden |= {"FACE_BOOST", "FACE_BOOST_AREA"}   # nor anything for Element boost to find
         elif not values.get("MASKED_TRAINING"):
-            hidden |= {"MASK_FLOOR", "MASK_PRIOR"}
+            hidden |= {"MASK_FLOOR", "MASK_PRIOR", "BACKGROUND_KEPT"}
         else:
             note = _mask_note(desc, values, image_folder)
             if note:
@@ -1341,6 +1389,9 @@ def state(desc, values, image_folder="", captioner="", speed_file=False, checkpo
             if kind in ("slider", "finetune"):      # it switches the LoRA off for a step: a slider or a fine-tune has none
                 disabled.add("MASK_PRIOR")
                 notes["MASK_PRIOR"] = "For a LoRA: a slider or a fine-tune trains without it."
+            if kind == "slider":                     # a slider's pairs weigh every token: all of each picture runs
+                disabled.add("BACKGROUND_KEPT")
+                notes["BACKGROUND_KEPT"] = "A slider trains on all of each picture."
     lokr = str(values.get("NETWORK_TYPE", "")).startswith("LoKR") and kind not in ("slider", "finetune")
     hidden |= {"NETWORK_DIM", "NETWORK_ALPHA"} if lokr else {"LOKR_FACTOR"}
     if lokr:
@@ -1378,11 +1429,10 @@ def state(desc, values, image_folder="", captioner="", speed_file=False, checkpo
             hidden |= {"ADAPTIVE_LR_MIN", "ADAPTIVE_LR_MAX"}
         notes["OPTIMIZER_TYPE"] = f"{opt} sets its own learning rate: Adaptive LR, per-image LR and the look " \
                                   "warm-up are off."
-    elif opt in ("prodigy", "muon"):             # #292: its own Optimizer Args when the box is empty or the other's
-        from fizgig.training.optimizers import MUON_DEFAULT_ARGS, PRODIGY_DEFAULT_ARGS
-        mine, other = ((PRODIGY_DEFAULT_ARGS, MUON_DEFAULT_ARGS) if opt == "prodigy" else
-                       (MUON_DEFAULT_ARGS, PRODIGY_DEFAULT_ARGS))
-        if str(values.get("OPTIMIZER_ARGS") or "").strip() in ("", other):
+    elif opt in ("prodigy", "muon", "prodigyplus"):   # #292 / #429: its own Optimizer Args when the box is empty or
+        from fizgig.training.optimizers import OWN_ARGS  # holds another of these optimizers' own
+        mine = OWN_ARGS[opt]
+        if str(values.get("OPTIMIZER_ARGS") or "").strip() in ("", *(a for k, a in OWN_ARGS.items() if k != opt)):
             force["OPTIMIZER_ARGS"] = mine
         if opt == "muon":
             notes["OPTIMIZER_TYPE"] = "muon matches AdamW's step size: the usual learning rates and Adaptive LR apply."
@@ -1394,15 +1444,22 @@ def state(desc, values, image_folder="", captioner="", speed_file=False, checkpo
             hidden.discard("LEARNING_RATE")
             if str(values.get("LEARNING_RATE") or "").strip() != "1.0":
                 force["LEARNING_RATE"] = "1.0"
-            notes["OPTIMIZER_TYPE"] = ("prodigy finds its own learning rate: the Learning Rate box is a multiplier, "
+            notes["OPTIMIZER_TYPE"] = (f"{opt} finds its own learning rate: the Learning Rate box is a multiplier, "
                                        "locked to 1.0, and Adaptive LR and the look warm-up are off. Per-image LR "
                                        "still works, as a weight on each picture's loss.")
-    if kind != "finetune" and opt not in ("prodigy", "muon"):
+            if opt == "prodigyplus":
+                # Schedule-Free averages the weights itself (saves and previews use its average): no EMA on top
+                if "FAMILY_EMA" in values:
+                    disabled.add("FAMILY_EMA")
+                notes["OPTIMIZER_TYPE"] += (" It averages its own weights instead of following a schedule, so saves "
+                                            "and previews use that average and EMA is off; gradient clipping is "
+                                            "off too (it bounds its own steps).")
+    if kind != "finetune" and opt not in ("prodigy", "muon", "prodigyplus"):
         # switched away from Muon / Prodigy (every picture preset is on Muon): their default args left in the box made
         # AdamW / AdamW8bit fail to build and fall back to plain, unfused AdamW, with only a log warning. Exactly their
         # defaults are cleared; anything typed by hand stays.
-        from fizgig.training.optimizers import MUON_DEFAULT_ARGS, PRODIGY_DEFAULT_ARGS
-        if str(values.get("OPTIMIZER_ARGS") or "").strip() in (MUON_DEFAULT_ARGS, PRODIGY_DEFAULT_ARGS):
+        from fizgig.training.optimizers import OWN_ARGS
+        if str(values.get("OPTIMIZER_ARGS") or "").strip() in OWN_ARGS.values():
             force["OPTIMIZER_ARGS"] = ""
     hidden |= {s for s, k in (("edit", "edit"), ("slider", "slider"), ("finetune", "finetune")) if k != kind}
     if kind == "finetune":
@@ -1525,6 +1582,10 @@ def state(desc, values, image_folder="", captioner="", speed_file=False, checkpo
         hidden.add("_overtrain_tip")
     if kind != "edit":
         hidden.add("_edit_samples_note")
+    else:
+        # an Edit LoRA run previews on its own card's Test photo: the Samples tab's Reference is not used, and shown
+        # beside it the two looked like a pair to fill in (#449)
+        hidden.add("SAMPLE_REFERENCE")
     ts = _timestep_note(values)
     if ts:
         notes["MAX_TIMESTEP"] = ts
@@ -1692,6 +1753,8 @@ def state(desc, values, image_folder="", captioner="", speed_file=False, checkpo
             disabled |= off
             for k in off:
                 notes.setdefault(k, BATCH_OFF)
+    if desc.swap_ring_size and not send_only:      # the ring only exists with Faster block swap on in Preferences
+        hidden.add("SWAP_RING_SIZE")
     return {"hidden": sorted(hidden), "disabled": sorted(disabled), "notes": notes, "kind": kind,
             "media": sorted(media), "turbo_file": bool(speed_file), "force": force, "actions": actions,
             "shown": shown, "checkpoint_file": bool(checkpoint_file), "labels": labels, "checkpoint_turbo": ck_turbo,
@@ -1788,7 +1851,7 @@ def _lr_hint(desc, values, kind, image_folder):
     hint = getattr(desc, "lr_hint", (2e-4, 125))
     if not hint or kind != "standard" or not image_folder:
         return None
-    if str(values.get("OPTIMIZER_TYPE") or "") in ("prodigy", "automagic4"):    # they set their own rate
+    if str(values.get("OPTIMIZER_TYPE") or "") in ("prodigy", "prodigyplus", "automagic4"):   # their own rate
         return None
     adaptive = bool(values.get("ADAPTIVE_LR"))
     key = "ADAPTIVE_LR_MIN" if adaptive else "LEARNING_RATE"
@@ -1855,13 +1918,15 @@ def inputs(desc, values, *, models, python, repo_dir, image_folder, cache_root, 
         FAMILY_TURBO_PACE=s("FAMILY_TURBO_PACE"), FAMILY_PREVIEW_LOOK=b("FAMILY_PREVIEW_LOOK"), FAMILY_PREVIEW_SMALL=b("FAMILY_PREVIEW_SMALL"),
         CAPTION_DROPOUT=caption_dropout_share(s("CAPTION_DROPOUT")) if desc.caption_dropout else 0.0,
         MASKED_TRAINING=b("MASKED_TRAINING") and desc.masked_training, MASK_FLOOR=s("MASK_FLOOR"),
-        MASK_PRIOR=s("MASK_PRIOR"), FACE_BOOST=b("FACE_BOOST") and desc.element_boost, FACE_BOOST_AREA=s("FACE_BOOST_AREA"),
+        MASK_PRIOR=s("MASK_PRIOR"), BACKGROUND_KEPT=s("BACKGROUND_KEPT"), FACE_BOOST=b("FACE_BOOST") and desc.element_boost, FACE_BOOST_AREA=s("FACE_BOOST_AREA"),
         python=python, repo_dir=repo_dir, models=models, image_folder=image_folder,
         caption_ext=s("DATASET_CAPTION_EXT") or ".txt", batch_size=1, megapixels=s("DATASET_MEGAPIXELS"),
         STAGE_MP=s("STAGE_MP") if desc.resolution_stages else "", STAGE_UNTIL=s("STAGE_UNTIL"),
         clip_megapixels=s("CLIP_MEGAPIXELS") if "clip" in desc.media else "",
         enable_bucket=b("ENABLE_BUCKET"), no_upscale=b("BUCKET_NO_UPSCALE"), cache_root=cache_root,
         blocks_swap=s("BLOCKS_SWAP"), enable_cache=b("ENABLE_CACHE"), resuming=bool(s("RESUME_TRAINING")),
+        block_swap_ring_size=s("SWAP_RING_SIZE") if desc.swap_ring_size else "2 (default)",
+        native_gqa=b("NATIVE_GQA"),
         send_only_swap=bool(send_only_swap),
         loss_watch={"detect": b("KREA2_LOSS_WATCH") and desc.loss_watch,
                     "per_image_lr": b("KREA2_PER_IMAGE_LR") and desc.loss_watch,
@@ -1923,7 +1988,7 @@ def refmod_form(h3, ref_dit_set=False):
             _row("MINIMAX_REFMOD_GRID", "Grid", "choice", "", rm.REFMOD_GRID_OPTIONS, rm.REFMOD_GRID_OPTIONS[0]),
             _row("MINIMAX_REFMOD_REFS", "References", "combo", "", rm.REFMOD_REFS_OPTIONS,
                  rm.REFMOD_DEFAULTS["MINIMAX_REFMOD_REFS"]),
-            _row("REFMOD_TOKENS", "", "note"),
+            _row("REFMOD_TOKENS", "", "note", note_info=True),   # neutral under the cap, a warning over it
             _row("MINIMAX_REFMOD_STEPS", "Steps", "combo", "", rm.REFMOD_STEP_OPTIONS,
                  rm.REFMOD_DEFAULTS["MINIMAX_REFMOD_STEPS"]),
             _row("DATASET_MEGAPIXELS", "Target MP", "choice", "", rm.REFMOD_MP_OPTIONS, "0.25"),

@@ -57,6 +57,7 @@ except ValueError:
     _TRIM_MULTIPLE = int(_TRIM_DEFAULT)
 
 COMPILED_BLOCKS = False      # the DiT's blocks are torch.compiled: attend the padded length, never trim (below)
+NATIVE_GQA = False           # experimental: use PyTorch native enable_gqa=True + unmasked exact trim (skip repeat_interleave & 256-pad)
 
 
 @dataclass
@@ -94,7 +95,7 @@ class AttentionParams:
         # gradients, the LoRA off, trigger-free captions) a run with many picture sizes kept rebuilding for minutes.
         # Padded to a multiple of 256, the lengths are a handful; the mask keeps the padding out of the attention.
         if (self.seqlens is not None and self.attention_mask is not None and not self.split_attn
-                and not COMPILED_BLOCKS
+                and (NATIVE_GQA or not COMPILED_BLOCKS)
                 and os.environ.get("FIZGIG_ATTN_TRIM", "1") != "0"
                 and self.attn_mode not in ("flash", "sageattn")):
             if bool(torch.all(self.seqlens == self.seqlens[0])):
@@ -105,7 +106,7 @@ class AttentionParams:
                 # own token count, which turned 36 images into 30 distinct shapes and made every
                 # shape-planning backend (cuDNN, torch.compile) pay a first-sight cost it could
                 # never amortize. At x64 that is 10 shapes for +3.6% tokens.
-                q = _TRIM_MULTIPLE
+                q = 1 if NATIVE_GQA else _TRIM_MULTIPLE
                 if q > 1 and self.max_seqlen:
                     rounded = min(((valid + q - 1) // q) * q, int(self.max_seqlen))
                     self.uniform_exact = rounded == valid
@@ -313,7 +314,8 @@ def attention(
             q, k, v = None, None, None
 
         else:
-            if enable_gqa:  # expand k/v heads to avoid SDPA's slow enable_gqa math path
+            use_native_gqa = bool(NATIVE_GQA and enable_gqa)
+            if enable_gqa and not use_native_gqa:  # expand k/v heads to avoid SDPA's slow enable_gqa math path
                 g = q.shape[1] // k.shape[1]  # [B, H, L, D] -> heads at dim 1
                 k = k.repeat_interleave(g, dim=1)
                 v = v.repeat_interleave(g, dim=1)
@@ -321,7 +323,8 @@ def attention(
             if x is None:
                 with _masked_ctx(attn_params.attention_mask):
                     x = torch.nn.functional.scaled_dot_product_attention(
-                        q, k, v, attn_mask=attn_params.attention_mask, dropout_p=drop_rate)
+                        q, k, v, attn_mask=attn_params.attention_mask, dropout_p=drop_rate,
+                        **({"enable_gqa": True} if use_native_gqa else {}))
             q, k, v = None, None, None
 
     elif attn_params.attn_mode == "xformers":

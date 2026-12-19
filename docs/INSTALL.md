@@ -14,7 +14,7 @@ Fizgig ships as a ready-made cloud image: the whole app in a browser tab, not a 
 
 ## Requirements
 
-- **GPU** — NVIDIA RTX 30 / 40 / 50-series, or **AMD Radeon** with ROCm (RDNA1 through RDNA4, Strix Point / Halo, Instinct MI300+). **Klein 9B** trains on 10 GB (the 4-bit base below 16 GB), **Flux 3 Image Klein** and **Krea 2** train on 8 GB, **Fibo 2.0** on 12 GB, **MiniMax H3** on 16 GB, **Qwen Image 2.1** on 10 GB — see [VRAM guidance](#vram-guidance). The fp8 Base's VRAM savings apply on NVIDIA Ada+; on AMD, NF4 and INT8 are the primary quant paths.
+- **GPU** — NVIDIA RTX 30 / 40 / 50-series, or **AMD Radeon** with ROCm (RDNA1 through RDNA4, Strix Point / Halo, Instinct MI300+). **Klein 9B** trains on 10 GB (the 4-bit base below 16 GB), **Flux 3 Image Klein** and **Krea 2** train on 8 GB, **Fibo 2.0** on 12 GB, **MiniMax H3** on 16 GB, **Qwen Image 2.1** on 10 GB, **Ideogram 4.6** on 8 GB, and **SenseNova U1.6** on 12 GB — see [VRAM guidance](#vram-guidance). The fp8 Base's VRAM savings apply on NVIDIA Ada+; on AMD, NF4 and INT8 are the primary quant paths.
 - **NVIDIA driver** — 555+ on Windows, 550+ on Linux (CUDA 12.8 wheels).
 - **AMD ROCm** — **Windows:** `install_fizgig_rocm.bat` (supported path; launcher and installer improvements by [@scryptio](https://github.com/scryptio)). **Linux:** `./install_fizgig_rocm.sh`, **highly experimental**: newer gfx such as RDNA4, a desktop compositor sharing the training GPU, and driver resets are common. Use Windows ROCm or NVIDIA Linux for production training. Optional system `amdrocm-amdsmi` gives accurate status-bar VRAM via `amd-smi`.
 - **OS** — Windows 10 / 11 or Linux. macOS handles captioning and image prep; training needs CUDA or ROCm.
@@ -151,6 +151,19 @@ NVIDIA uses `pynvml` / `nvidia-smi`; the AMD readers (`vram_monitor.read_amd_gpu
 
 Three small models download on first use: InsightFace `buffalo_l` (~300 MB, during install), Florence-2 (~500 MB–1.5 GB, first AI caption), the WD EVA02 tagger (1.3 GB, first booru tagging), JoyCaption Beta One (16 GB, first used), and Helsinki-NLP `opus-mt-en-zh` (~300 MB, first bilingual translation). If you use the furry / anime face backends, two more download on first use: the deepghs anime head model (~40 MB) and DINOv2-base (~350 MB). See [face backends](FACE_BACKENDS.md).
 
+### Updating without the files of models you don't use
+
+An update also downloads a few small files Fizgig's models use by default, about 2.1 GB in all the first time: the Krea 2 and Qwen Image 2.1 Turbo LoRAs (previews) and the Qwen Image 2.1 and MiniMax H3 training adapters. They are fetched once, whichever models you have, so a model you set up later is ready to train.
+
+To fetch them only for the models you have set up in Preferences, set `FIZGIG_UPDATE_MY_MODELS_ONLY=1` before updating. Without it nothing changes.
+
+```
+setx FIZGIG_UPDATE_MY_MODELS_ONLY 1        (Windows, once, in a Command Prompt; then open a new window or double-click update_fizgig.bat)
+FIZGIG_UPDATE_MY_MODELS_ONLY=1 ./update_fizgig.sh        (Linux / macOS)
+```
+
+The update then names each file it left out. When you set up one of those models later, its **Download models for me** button in Preferences fetches the file with the rest, and so does the next update. To go back, run `setx FIZGIG_UPDATE_MY_MODELS_ONLY ""` (Windows).
+
 ## Model downloads
 
 Fizgig doesn't bundle weights; download only the family you use. **Preferences has a ⬇ Download models for me button** under each model card that downloads, verifies, and fills in the paths. Pressing **Start** on the Training tab for a model you haven't downloaded does the same for you, then starts the run once the files are in (Klein and Flux 3 need the token first, so those go through Preferences). Klein and Flux 3 Image Klein need a free HuggingFace token for BFL's licence; Krea 2 needs no account. Every row also has a manual **Download** link. From the command line:
@@ -227,6 +240,10 @@ Use **Download models for me** in the MiniMax H3 Image section of Preferences: t
 
 Use the **Download models for me** button in the Qwen Image 2.1 section of the Preferences tab: about 34 GB, plus Krea 2's ~5 GB Qwen3-VL-4B captioner if you don't already have it. Details in [QWEN_IMAGE.md](QWEN_IMAGE.md).
 
+### Ideogram 4.6
+
+Use the **Download models for me** button in the Ideogram 4.6 section of the Preferences tab: about 36 GB (the DiT, Qwen Image 2.1's text encoder and the Flux.2 VAE; files you already have for Qwen Image 2.1 or Klein / Flux 3 are reused), plus Krea 2's ~5 GB captioner if you don't have it. The DiT is gated: accept its licence on [Hugging Face](https://huggingface.co/ideogram-ai/Ideogram-4.6-dev-Comfy) and give Fizgig a token. Details in [IDEOGRAM46.md](IDEOGRAM46.md).
+
 ## VRAM guidance
 
 ### Klein 9B
@@ -273,6 +290,14 @@ Trains on cards down to **12 GB**. Auto picks the int8 base where it fits (22.7 
 ### Qwen Image 2.1
 
 Trains on cards down to **10 GB**. At the presets' 0.5 MP, Auto picks bf16 on 24 GB+, INT8 with no block swap on 12–16 GB, and 4-bit NF4 on 10 GB. See [QWEN_IMAGE.md](QWEN_IMAGE.md).
+
+### Ideogram 4.6
+
+Trains on cards down to **8 GB**. At 0.5 MP, Auto picks bf16 on 32 GB+, INT8 with no block swap on 16–24 GB, 4-bit NF4 on 12 GB, and INT8 with most blocks swapped on 8 GB (previews render at 768 px under 20 GB). Fine-tunes fit 16 GB and up. See [IDEOGRAM46.md](IDEOGRAM46.md).
+
+### SenseNova U1.6
+
+Runs down to a **12 GB** card, and the caption cache is what sets it: that stage needs 11,259 MiB, which fits a 12 GiB card once the base is held in the checkpoint's own INT8 ConvRot codes instead of decoded — **with about 11 GiB of the card free**, which under Windows a 12 GB card is not: there the desktop leaves about 10, and the caption-cache stage stops with a sentence saying so rather than failing part-way. With previews on — the way a normal run goes — a step peaks at **12.0 GiB at 0.25 MP and 12.7 GiB at 1.0 MP** on the int8 form and **10.3 GiB** at 1.0 MP on the NF4 one (whole-card readings on an RTX PRO 6000 Blackwell, 5 Dec). Auto plans `nf4, block swap 0` on a simulated 12 GiB card, measuring 10,699 MiB, and `int8, block swap 0` from 16 GiB up. At 8 GiB the 4-bit form is no option — it carries no per-block saving, so it cannot stream — and Auto answers int8 with 36 of the 42 blocks streamed, a plan never run. Disk is the 17.6 GB checkpoint plus a few MB of tokenizer files. See [SENSENOVA_U16.md](SENSENOVA_U16.md).
 
 ### 12 GB cards + previews (Windows): leave the paging file system-managed
 

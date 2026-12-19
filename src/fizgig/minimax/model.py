@@ -817,7 +817,8 @@ class MiniMaxH3DiT(nn.Module):
                 text_embeds: torch.Tensor, audio_noise: torch.Tensor = None, *,
                 audio_rows: torch.Tensor = None, return_audio: bool = False,
                 ref_latents=None, text_token_tags: torch.Tensor = None, seed: int = 0,
-                visual_cond_noise_aug: float = VISUAL_COND_TIMESTEP, keyframes=None, _pack_only=False):
+                visual_cond_noise_aug: float = VISUAL_COND_TIMESTEP, keyframes=None, _pack_only=False,
+                token_keep=None):
         """
         _pack_only   : return the packed sequence instead of running the blocks (forward_packed).
         keyframes    : optional list of (frame_index, latent [1, C, 1, h, w]) — fl2va first /
@@ -854,8 +855,13 @@ class MiniMaxH3DiT(nn.Module):
                        as the wrong modality.
         seed         : RNG seed for the condition noise augmentation. The reference restarts the
                        same stream for every condition, so this is deliberately not per-ref.
+        token_keep   : training only, a still (T=1): a LongTensor of the picture's patch-token
+                       indices (row-major over the patch grid) to run; the others are left out of
+                       the sequence, the kept ones keep their own RoPE positions and modulation
+                       rows (background thinning, families/thinning.py).
         returns      : [1, C, T, H, W] video prediction — or (video, audio [A*2, adim]) when
-                       return_audio.
+                       return_audio — or, with token_keep, the kept tokens' rows
+                       [len(token_keep), C*pt*ph*pw] (patchify_video's layout).
         """
         if video_latent.shape[0] != 1:
             raise ValueError("MiniMax H3 image training is batch size 1 (pack one image per step)")
@@ -1011,6 +1017,11 @@ class MiniMaxH3DiT(nn.Module):
                                  keyframes=kf_indices or None).to(device)
         cos, sin = rope_cos_sin(pos, self.rope.inv_freq.to(device))
         cos, sin = cos.to(dtype), sin.to(dtype)
+        if token_keep is not None:
+            if latent_t != 1 or _pack_only or return_audio:
+                raise ValueError("token_keep is for a still's training forward")
+            _k = torch.cat([torch.arange(video_start, device=device), token_keep.to(device) + video_start])
+            h, cos, sin, mod_row = h[_k], cos[_k], sin[_k], mod_row[_k]
         if _pack_only:
             return {"h": h, "t_emb": t_emb, "mod_row": mod_row, "cos": cos, "sin": sin, "video_start": video_start,
                     "video_t_index": video_t_index, "shape": (latent_t, lat_h, lat_w), "dtype": video_latent.dtype}
@@ -1074,6 +1085,8 @@ class MiniMaxH3DiT(nn.Module):
                 _off.submit_move_blocks_forward(i)
 
         v = self.final_layer(h[video_start:], t_emb, video_t_index)              # [n_video, video_patch_dim]
+        if token_keep is not None:
+            return v.to(video_latent.dtype)
         out = unpatchify_video(v, latent_t, lat_h // self.patch_size[1], lat_w // self.patch_size[2],
                                self.latents_dim, self.patch_size)
         out = out.to(video_latent.dtype)

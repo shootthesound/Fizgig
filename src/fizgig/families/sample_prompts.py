@@ -13,6 +13,21 @@ def split_line(line):
     return line.split(" --")[0].strip(), (int(m.group(1)) if m else None)
 
 
+_TRIGGER = re.compile(r"\{trigger\}", re.IGNORECASE)
+
+
+def with_trigger(line, trigger):
+    """A preview prompt with {trigger} replaced by the run's trigger word, so one set of prompts serves every run in
+    a queue (#455). Without a trigger word the placeholder goes, and the comma and spaces that followed it."""
+    line = str(line or "")
+    if not _TRIGGER.search(line):
+        return line
+    trigger = str(trigger or "").strip().rstrip(",").strip()
+    if trigger and trigger.lower() != "trigger_word":
+        return _TRIGGER.sub(lambda _m: trigger, line)
+    return re.sub(r"\s{2,}", " ", re.sub(r"\{trigger\}\s*,?\s*", "", line, flags=re.IGNORECASE)).strip()
+
+
 def own_seeds(lines):
     """Each prompt's own seed (None = the Seed box's, counted up), or None when no line names one."""
     seeds = [split_line(ln)[1] for ln in lines]

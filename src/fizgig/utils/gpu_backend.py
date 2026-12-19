@@ -151,5 +151,38 @@ def fix_rocm_sdpa_masks() -> None:
     F.scaled_dot_product_attention = scaled_dot_product_attention
 
 
+# Background kept's Auto (masked training): the share of the background a family keeps on this AMD GPU, measured
+# there - {arch: {family: share}}. gfx1151, MOSS-Image, all blocks at 0.25 MP: all 0.80 s/step, a quarter 0.61, with
+# likeness and lighting judged the same (Peter, 29 Nov 2026). Every other GPU (NVIDIA too, until measured): all.
+BACKGROUND_KEPT_AUTO = {"gfx1151": {"moss_image": 0.25}}
+
+
+def background_kept_auto(family: str, arch: str = None) -> float:
+    """Background kept's Auto for this family on this GPU: a share from BACKGROUND_KEPT_AUTO, else 1.0 (all)."""
+    if arch is None:
+        if not is_rocm():
+            return 1.0
+        try:
+            import torch
+            arch = (getattr(torch.cuda.get_device_properties(torch.cuda.current_device()), "gcnArchName", "")
+                    or "").split(":")[0]
+        except Exception:
+            return 1.0
+    return float(BACKGROUND_KEPT_AUTO.get(arch, {}).get(family, 1.0))
+
+
+def background_kept(value, family: str, arch: str = None) -> float:
+    """train.py --background_kept as a share 0-1: "auto" (background_kept_auto), else the number (1 = all); anything
+    unreadable is all."""
+    v = str(value or "1").strip().lower()
+    if v.startswith("auto"):
+        return background_kept_auto(family, arch)
+    try:
+        f = float(v)
+    except ValueError:
+        return 1.0
+    return f if 0.0 < f <= 1.0 else 1.0
+
+
 def backend_label() -> str:
     return "ROCm" if is_rocm() else "CUDA"

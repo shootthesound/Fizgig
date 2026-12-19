@@ -169,14 +169,19 @@ class Flux3Driver(FamilyDriver):
         t = torch.sigmoid(torch.randn(1, generator=generator)).item()
         return min_t + (max_t - min_t) * S.shift(t)
 
-    def _forward(self, dit, xt, t, cond, h, w, refs=None):
+    def _forward(self, dit, xt, t, cond, h, w, refs=None, keep=None):
+        """keep (Background kept, no references): the image-token indices to run - the others are left out, each kept
+        token with its own position id - and the result is those tokens' rows."""
         device = xt.device
         ref = None
         if refs:              # as sampling.sample: each reference's tokens, its l axis -(1 + i), at time 0
             toks = [S.to_tokens(r.float()).to(device, torch.bfloat16) for r in refs]
             rids = [S.image_ids(r.shape[-2], r.shape[-1], device, ref_index=i) for i, r in enumerate(refs)]
             ref = (torch.cat(toks), torch.cat(rids))
-        packed = S.pack([[S.text_item(cond["tokens"], device), ref, (xt, S.image_ids(h, w, device))]])
+        ids = S.image_ids(h, w, device)
+        if keep is not None:
+            xt, ids = xt[keep], ids[keep]
+        packed = S.pack([[S.text_item(cond["tokens"], device), ref, (xt, ids)]])
         packed.timesteps["image"].fill_(t)
         with torch.autocast("cuda", dtype=torch.bfloat16, enabled=xt.is_cuda):
             if dit.flow_map:   # a distilled DiT predicts the jump to a target time; training uses the Base
@@ -190,6 +195,20 @@ class Flux3Driver(FamilyDriver):
         noise = torch.randn(x0.shape, generator=generator).to(latents.device)
         t = self._sample_t(generator, min_t, max_t)
         xt = (1 - t) * x0 + t * noise
+        from fizgig.families import thinning
+        frac = thinning.wanted(self, loss_mask, refs, diff_ref, latents.shape[0] if latents.dim() == 4 else 1)
+        if frac is not None:                                       # Background kept: part of the background left out
+            lm = loss_mask.float().to(x0.device)
+            keep = thinning.kept_tokens(self, logger, lm if lm.dim() == 4 else lm[None], 1,
+                                        int(S.text_item(cond["tokens"], x0.device)[0].shape[0]), generator, frac)
+            if keep is not None:
+                tgt, mwk = (noise - x0)[keep], S.to_tokens(lm).mean(dim=-1)[keep]
+                base = prior_base(prior, loss_mask, lambda: self._forward(dit, xt, t, cond, h, w, keep=keep).float())
+                pred = self._forward(dit, xt, t, cond, h, w, keep=keep).float()
+                loss = weighted_loss((pred - tgt).pow(2).mean(dim=-1), None, mwk)
+                if base is not None:
+                    loss = with_prior(loss, prior, base, (pred - base).pow(2).mean(dim=-1), mwk, None)
+                return loss, {"t": t}
         base = prior_base(prior, loss_mask, lambda: self._forward(dit, xt, t, cond, h, w, refs=refs))
         pred = self._forward(dit, xt, t, cond, h, w, refs=refs)
         target = noise - x0

@@ -1,6 +1,6 @@
-# Driver excerpts: Qwen Image 2.1 and MiniMax H3
+# Driver excerpts: Qwen Image 2.1, MiniMax H3 and SenseNova U1.6
 
-Real code from two shipped drivers, at the places new drivers most often go wrong. Qwen Image 2.1 (`qwen_image21/driver.py`) is the reference for a stills model; MiniMax H3 (`minimax/driver.py`) for a model that trains on clips and sound. Read them beside [STILLS.md](STILLS.md) and [VIDEO.md](VIDEO.md).
+Real code from three shipped drivers, at the places new drivers most often go wrong. Qwen Image 2.1 (`qwen_image21/driver.py`) is the reference for a stills model; MiniMax H3 (`minimax/driver.py`) for a model that trains on clips and sound; SenseNova U1.6 (`sensenova/driver.py`) for the shapes a stills driver doesn't cover, like a model with no VAE at all. Read them beside [STILLS.md](STILLS.md) and [VIDEO.md](VIDEO.md).
 
 Every block below is copied from the source by `src/fizgig/families/doc_excerpts.py`, and `--check` fails if one no longer matches, so what you read here is what Fizgig runs.
 
@@ -40,7 +40,9 @@ def from_pretrained(cls, repo_id: str, **kwargs):
 ```python
 @torch.no_grad()
 def encode_images(self, vae, images):
-    x = torch.stack([torch.from_numpy(np.ascontiguousarray(a[..., :3])) for a in images])
+    # a see-through picture keeps its alpha (description rgba); an RGB one is opaque (encode_image)
+    x = torch.stack([torch.from_numpy(np.ascontiguousarray(
+        a if a.shape[-1] == 4 else np.concatenate([a, np.full_like(a[..., :1], 255)], -1))) for a in images])
     x = x.permute(0, 3, 1, 2).float().div(127.5).sub(1.0)
     p = next(vae.parameters())
     return [z.to(torch.bfloat16).cpu() for z in S.encode_image(vae, x.to(p.device, p.dtype))]
@@ -70,7 +72,7 @@ def _sample_t(n_tokens, generator, min_t, max_t):
 <!-- excerpt: qwen_image21/driver.py QwenImage21Driver.training_loss -->
 ```python
 def training_loss(self, dit, latents, cond, generator, *, min_t=0.0, max_t=1.0, refs=None, diff_ref=None,
-                  diff_weight=0.0):
+                  diff_weight=0.0, loss_mask=None, prior=None):
     device = latents.device
     h, w = latents.shape[-2:]
     n = h * w
@@ -87,7 +89,30 @@ def training_loss(self, dit, latents, cond, generator, *, min_t=0.0, max_t=1.0, 
     elif ref_mask is not None and ref_mask.any():
         raise RuntimeError("edit conditioning without its reference latents - re-cache the latents")
     tt = torch.tensor([t], device=device, dtype=torch.bfloat16)
+    from fizgig.families import thinning
+    frac = thinning.wanted(self, loss_mask, refs, diff_ref, latents.shape[0])
+    if frac is not None and not (ref_mask is not None and ref_mask.any()):
+        # Background kept: part of the background left out (a token is one position of the packed latent, S.pack)
+        keep = thinning.kept_tokens(self, logger, loss_mask.float().to(device), 1,
+                                    int(enc.shape[1]), generator, frac)
+        if keep is not None:
+            k = keep.numel()
+
+            def run():
+                return dit(xt.to(torch.bfloat16), enc.to(torch.bfloat16), tt, [shapes], img_mask, enc_mask,
+                           token_keep=keep)[:, -k:].float()
+            tgt = (noise - x0)[:, keep]
+            mwk = S.pack(loss_mask.to(device).float()).mean(dim=-1)[:, keep]
+            base = prior_base(prior, loss_mask, run)
+            pred = run()
+            loss = weighted_loss((pred - tgt).pow(2).mean(dim=-1), None, mwk)
+            if base is not None:
+                loss = with_prior(loss, prior, base, (pred - base).pow(2).mean(dim=-1), mwk, None)
+            return loss, {"t": t}
+    base = prior_base(prior, loss_mask, lambda: dit(xt.to(torch.bfloat16), enc.to(torch.bfloat16), tt, [shapes],
+                                                     img_mask, enc_mask)[:, -n:])
     pred = dit(xt.to(torch.bfloat16), enc.to(torch.bfloat16), tt, [shapes], img_mask, enc_mask)[:, -n:]
+    w = None
     if diff_ref is not None and diff_weight > 0.0:
         # slider disentanglement: tokens where the two poles differ count more (Krea 2's formula)
         d = S.pack((latents.float() - diff_ref.to(device).float()).abs()).mean(dim=-1)     # (1, N)
@@ -96,9 +121,13 @@ def training_loss(self, dit, latents, cond, generator, *, min_t=0.0, max_t=1.0, 
         w = (1.0 - float(diff_weight)) + float(diff_weight) * r
         w = w / w.mean(dim=1, keepdim=True).clamp_min(1e-8)
         w = torch.where(dm > 1e-6, w, torch.ones_like(w))      # identical pair: uniform, never all-zero
-        se = (pred.float() - (noise - x0)).pow(2).mean(dim=-1)
-        return (se * w).mean(), {"t": t}
-    return F.mse_loss(pred.float(), noise - x0), {"t": t}
+    mw = None if loss_mask is None else S.pack(loss_mask.to(device).float()).mean(dim=-1)   # (1, N)
+    if w is None and mw is None:
+        return F.mse_loss(pred.float(), noise - x0), {"t": t}
+    loss = weighted_loss((pred.float() - (noise - x0)).pow(2).mean(dim=-1), w, mw)
+    if base is not None:
+        loss = with_prior(loss, prior, base, (pred.float() - base).pow(2).mean(dim=-1), mw, w)
+    return loss, {"t": t}
 ```
 
 ### Sampling
@@ -118,7 +147,8 @@ def generate(self, dit, cond, width, height, *, steps, seed, cfg=1.0, neg_cond=N
     if sigmas is not None and len(sigmas) != steps:
         sigmas = None                   # an explicit schedule only applies at its own step count
     return S.sample(dit, cond["hidden_states"], height, width, steps=steps, seed=seed, cfg=cfg, neg_emb=neg,
-                    device=device, sigmas=sigmas, shift_terminal=shift_terminal, noise=noise, on_step=on_step,
+                    device=device, sigmas=sigmas, shift_terminal=shift_terminal,
+                    dynamic_shift=bool(opts.get("dynamic_shift", True)), noise=noise, on_step=on_step,
                     text_mask=cond.get("mask"), neg_mask=neg_mask, ref_latents=refs or None,
                     ref_mask=cond.get("ref_mask"), neg_ref_mask=neg_cond.get("ref_mask") if neg is not None else None)
 ```
@@ -298,4 +328,34 @@ def save_preview(self, result, path):
             pass
     result["image"].save(path)
     return out + [path]
+```
+
+## SenseNova U1.6: a model with no VAE at all
+
+U1.6 generates straight in pixel space, so there is no autoencoder to load and no path to
+honour: the family's VAE row sits `inside` the DiT's own file and is never fetched. Returning
+`None` from `load_vae` is wrong here even though the guide offers it for models that don't use
+one, because the shared layer's picture paths are written against a module, and this family may
+not edit them. The answer is an identity module, which is also what ComfyUI does for a
+pixel-space model. It keeps the latent cache honest: the cache's entries are the training
+pictures in [-1, 1], exactly what the DiT is conditioned on and generated its output in, so
+nothing is encoded away and nothing has to be recovered.
+
+<!-- excerpt: sensenova/driver.py SenseNovaU16Driver.load_vae -->
+```python
+def load_vae(self, path: str, device):
+    """The identity (``PixelSpaceIdentityVAE``) — and ``path`` is not looked at.
+
+    There is no VAE file for this model, so there is no path to honour: the description's vae
+    row is optional and sits ``inside`` the DiT's own file, and a card that never downloads a
+    second file still gets pictures. The identity is built on ``device`` like any other VAE so
+    the ``next(vae.parameters())`` reads in ``decode`` behave as they do everywhere else.
+
+    Why the identity and not ``None`` is on the class: the shared layer's picture paths are
+    written against a module, this family may not edit them, and an identity is what ComfyUI
+    itself does for a pixel-space model. It also makes the cache honest — the latent cache's
+    entries are the training pictures in [-1,1], which is exactly what the DiT is conditioned
+    on and generated its output in, so nothing is encoded away and nothing has to be recovered.
+    """
+    return PixelSpaceIdentityVAE().to(device).eval()
 ```

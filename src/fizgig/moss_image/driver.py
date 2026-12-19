@@ -286,11 +286,31 @@ class MOSSImageDriver(FamilyDriver):
                         + (" - at half the learning rate (the lower share, after the slide)" if half else ""))
         return cached[1]
 
-    def _forward(self, dit, xt, t, cond):
+    def _forward(self, dit, xt, t, cond, keep=None):
         hidden = cond["hidden_states"]
         hidden = hidden if hidden.dim() == 3 else hidden[None]
         tt = torch.tensor([t * S.TRAIN_STEPS], device=xt.device)
+        if keep is not None:
+            return dit(xt, tt, hidden.to(xt.device), token_keep=keep)
         return dit(xt, tt, hidden.to(xt.device))
+
+    def _kept_loss(self, dit, xt, target, t, cond, mw, prior, frac, generator):
+        """training_loss with part of the background left out (Background kept, families/thinning.py): the kept
+        tokens' prediction against their own target under their own mask weights - the ordinary masked loss when
+        every token is kept. None when nothing would be left out this step."""
+        from fizgig.families import thinning
+        hidden = cond["hidden_states"]
+        keep = thinning.kept_tokens(self, logger, mw[:, None], 1, int(hidden.shape[-2]), generator, frac)
+        if keep is None:
+            return None
+        tgt = target.flatten(2)[0].transpose(0, 1)[keep]                                   # (k, 128)
+        w = mw.flatten(1)[:, keep]                                                         # (1, k)
+        base = prior_base(prior, mw, lambda: self._forward(dit, xt, t, cond, keep).float()[0])
+        pred = self._forward(dit, xt, t, cond, keep).float()[0]                            # (k, 128)
+        loss = weighted_loss((pred - tgt).pow(2).mean(dim=1)[None], None, w)
+        if base is not None:
+            loss = with_prior(loss, prior, base, (pred - base).pow(2).mean(dim=1)[None], w, None)
+        return loss, {"t": t}
 
     def training_loss(self, dit, latents, cond, generator, *, min_t=0.0, max_t=1.0, refs=None, diff_ref=None,
                       diff_weight=0.0, loss_mask=None, prior=None):
@@ -300,6 +320,13 @@ class MOSSImageDriver(FamilyDriver):
         noise = torch.randn(x0.shape, generator=generator).to(x0.device)
         t = self._sample_t(generator, min_t, max_t, self._t_mu())
         xt = (1 - t) * x0 + t * noise
+        from fizgig.families.thinning import wanted
+        frac = wanted(self, loss_mask, refs, diff_ref, x0.shape[0])
+        if frac is not None:
+            out = self._kept_loss(dit, xt, noise - x0, t, cond, loss_mask.float().to(x0.device)[:, 0], prior, frac,
+                                  generator)
+            if out is not None:
+                return out
         base = prior_base(prior, loss_mask, lambda: self._forward(dit, xt, t, cond))
         pred = self._forward(dit, xt, t, cond).float()
         target = noise - x0

@@ -1217,6 +1217,8 @@ def train_command(desc, inputs, plan):
         cmd += ["--caption_dropout", f"{float(st['CAPTION_DROPOUT']):g}"]
     if masked_on(desc, st):
         cmd += ["--masked_training", "--mask_floor", f"{mask_floor(st):g}"]
+        if background_kept(desc, st) != "1":
+            cmd += ["--background_kept", background_kept(desc, st)]
         if mask_prior(desc, st) and batch_size(desc, st) <= 1:
             cmd += ["--mask_prior", f"{mask_prior(desc, st):g}"]
     if face_weight(desc, st) is not None:
@@ -1291,6 +1293,8 @@ def train_command(desc, inputs, plan):
         cmd += ["--folder_repeats", _json.dumps({lab: r for lab, _f, _n, r in repeat_rows(desc, st) if r > 1})]
     if st.get("TRAINING_MAPS") and desc.training_maps:     # training/train_maps.py: the Samples tab's Training maps
         cmd += ["--training_maps"]
+    if st.get("native_gqa") and desc.native_gqa:
+        cmd += ["--native_gqa"]
     # per-image loss watch (families/loss_watch.py): at any Batch size, a batch's pictures weighed and recorded
     # one by one
     lw = (st.get("loss_watch") or {}) if desc.loss_watch else {}
@@ -1333,6 +1337,9 @@ def train_command(desc, inputs, plan):
         cmd += ["--blocks_to_swap", str(swap)]       # -1: the trainer sizes it for the precision that runs
     if st.get("send_only_swap"):
         cmd += ["--send_only_swap"]
+        rs = swap_ring_size(st.get("block_swap_ring_size"))
+        if swap and desc.swap_ring_size and rs != 2:
+            cmd += ["--block_swap_ring_size", str(rs)]
     if desc.ema_default:
         ema = str(st.get("FAMILY_EMA", "") or desc.ema_default).split(" ")[0]
         if ema != "Off":
@@ -1449,13 +1456,17 @@ def _preview_flags(desc, st, plan, cmd):
         plan.dirs.append(samples_dir)
         plan.files.append((prompts, (str(own or "").strip() or "a photo") + "\n"))   # the trainer reads the captions
     else:
-        from fizgig.families.sample_prompts import split_line
+        from fizgig.families.sample_prompts import split_line, with_trigger
         lines = []
         for raw in sm.get("prompts") or []:
             ln = raw.strip()
             if not ln or ln.startswith("#"):
                 continue
             ln, own = split_line(ln)              # inline flags dropped; a --seed N kept for that prompt (#420)
+            # {trigger}: this run's trigger word (#455) - the folder's on the Captions tab, else the word its
+            # captions open with (a folder captioned elsewhere and never opened there: the server's DOP_FOLDER_TRIGGER)
+            _trig = _s(st.get("caption_trigger"))
+            ln = with_trigger(ln, _trig if _trig and _trig.lower() != "trigger_word" else st.get("DOP_FOLDER_TRIGGER"))
             if ln:
                 lines.append(ln)
                 own_seeds.append(own)
@@ -1684,6 +1695,12 @@ def swap_blocks(text):
     return int(m.group()) if m else 0
 
 
+def swap_ring_size(val):
+    """The trainer's --block_swap_ring_size for SWAP_RING_SIZE (default 2)."""
+    m = re.search(r"\d+", _s(val))
+    return max(1, int(m.group(0))) if m else 2
+
+
 def train_side(mp):
     """The square side the dataset TOML trains Target Megapixels at (that area on the 16-pixel grid)."""
     return int((mp * 1_000_000) ** 0.5) // 16 * 16
@@ -1883,7 +1900,8 @@ def dop_automagic_line(desc, st):
 
 
 def prodigy(inputs):
-    return _s(inputs.get("OPTIMIZER_TYPE")).lower() == "prodigy"
+    """Prodigy or Prodigy + Schedule-Free: the Learning Rate box is a multiplier on the rate it finds."""
+    return _s(inputs.get("OPTIMIZER_TYPE")).lower() in ("prodigy", "prodigyplus")
 
 
 def _dop_folders(st):
@@ -1926,6 +1944,20 @@ def dop_on(desc, st):
 MASK_FLOORS = ("0 - not at all", "0.05", "0.1 (recommended)", "0.2", "0.3", "0.5")
 # masked prior preservation (OneTrainer's weight): outside the mask, the model's own picture at this weight
 MASK_PRIORS = ("Off", "0.5", "1", "2")
+# Background kept (masked training, a family with background_thinning): the share of the background sent through the
+# model each step (families/thinning.py)
+BACKGROUND_KEPT = ("Auto", "Off (send all of it)", "To half", "To a quarter (fastest)")
+
+
+def background_kept(desc, st):
+    """The Training tab's Background kept as train.py's --background_kept: "auto" (the trainer picks the share measured
+    for the GPU: gpu_backend.BACKGROUND_KEPT_AUTO), "1" (all), "0.5" or "0.25"; all unless the family offers it and
+    masked training runs."""
+    if not (getattr(desc, "background_thinning", False) and masked_on(desc, st)):
+        return "1"
+    v = str(st.get("BACKGROUND_KEPT") or "").lower()
+    return ("auto" if v.startswith("auto") or not v else "0.25" if "quarter" in v
+            else "0.5" if "half" in v else "1")
 
 
 def no_photos(folder, include_subfolders=False):
@@ -2130,6 +2162,11 @@ def start_problems(desc, inputs):
         if lr > 1e-3:
             out.append(f"Automagic v3 starts at the Learning Rate you give and finds its own rate: {lr:g} is an AdamW "
                        f"number. Use 1e-6 (its default) or at most 0.001.")
+    if not ft_on(desc, v):               # Optimizer Args it doesn't take would stop the run as it starts (#429)
+        from fizgig.training.optimizers import args_problem
+        why = args_problem(_s(v.get("OPTIMIZER_TYPE")), _s(v.get("OPTIMIZER_ARGS")))
+        if why:
+            out.append(why)
     out += checks.context_lora(v)
     raw_swap = str(v.get("blocks_swap") or "").strip()
     m = re.match(r"\d+", raw_swap)

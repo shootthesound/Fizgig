@@ -35,6 +35,7 @@ Every script supports `--help` for the full argument list. This document covers 
 - [Flux 3 Image Klein training](#flux-3-image-klein-training)
 - [Fibo 2.0 training](#fibo-20-training)
 - [MOSS-Image training](#moss-image-training)
+- [Ideogram 4.6 training](#ideogram-46-training)
 - [Krea 2 training](#krea-2-training)
 - [MiniMax H3 training](#minimax-h3-training)
 - [MiniMax H3 Image training](#minimax-h3-image-training)
@@ -43,6 +44,7 @@ Every script supports `--help` for the full argument list. This document covers 
 - [SDXL training](#sdxl-training)
 - [Anima training](#anima-training)
 - [ACE-Step training (songs)](#ace-step-training-songs)
+- [SenseNova U1.6 training](#sensenova-u16-training)
 - [Masked training](#masked-training)
 - [Start at a smaller size](#start-at-a-smaller-size)
 - [Batch size](#batch-size)
@@ -94,6 +96,15 @@ Headless, there is no Preferences tab: **model locations are passed as flags on 
 | Autoencoder `flux2-vae.safetensors` | vae/ | `--vae` (cache step: `--model`) |
 | Text encoder `qwen3vl_4b_bf16.safetensors` | text_encoders/ | `--text_encoder` (cache step: `--model`) |
 | Turbo LoRA `fibo_2.0_turbo_lora_avg_rank_270_bf16.safetensors` | loras/ | 4-step previews (`--speed_lora`, with `--sample_steps 4 --sample_cfg_scale 1`) |
+
+**Ideogram 4.6** (the DiT is gated: accept its licence and give a token):
+
+| File | Download | Used for |
+|---|---|---|
+| DiT `ideogram_4.6_bf16.safetensors` | [ideogram-ai/Ideogram-4.6-dev-Comfy → diffusion_models](https://huggingface.co/ideogram-ai/Ideogram-4.6-dev-Comfy/tree/main/diffusion_models) (`ideogram_4.6_int8_convrot.safetensors` also loads) | training and previews (`--dit`); quantised to INT8 or NF4 at load when `--precision` asks |
+| Text encoder `qwen3vl_8b_bf16.safetensors` | [Comfy-Org/Qwen-Image-2.1 → text_encoders](https://huggingface.co/Comfy-Org/Qwen-Image-2.1/tree/main/text_encoders) (the same file as Qwen Image 2.1's) | `--text_encoder` (cache step: `--model`) |
+| Autoencoder `flux2-vae.safetensors` | [Comfy-Org/flux2-klein → split_files/vae](https://huggingface.co/Comfy-Org/flux2-klein/tree/main/split_files/vae) (the same file as Klein's and Flux 3's) | `--vae` (cache step: `--model`) |
+| Fizgig training adapter *(recommended)* | [fizgig_ideogram_4.6_training_adapter_v2.safetensors](https://huggingface.co/ShootTheSound/Fizgig-Ideogram-4.6-Training-Adapter) | `--training_adapter` — frozen in training, off in previews and the saved LoRA |
 
 **MOSS-Image** (none gated):
 
@@ -178,13 +189,28 @@ Headless, there is no Preferences tab: **model locations are passed as flags on 
 | VAE `ace_1.5_vae.safetensors` | vae/ | `--vae` (cache step: `--model`) |
 | Text encoder `qwen_0.6b_ace15.safetensors` | text_encoders/ | `--text_encoder` (cache step: `--model`) |
 
+**SenseNova U1.6** (`--family sensenova_u16`, from [Comfy-Org/SenseNova-U1](https://huggingface.co/Comfy-Org/SenseNova-U1)):
+
+| File | Download | Used for |
+|---|---|---|
+| Checkpoint `sensenova_u1.6_8b_mot_int8_convrot.safetensors` (17.6 GB) | checkpoints/ | training (`--dit`) — the only build this family's loader takes |
+| Autoencoder | — none: the model is pixel-space | the latent cache writes pixel tensors, not VAE latents |
+| Text encoder | — inside the checkpoint | there is no separate `--text_encoder` file |
+
+One file carries the model: the understanding copy, the generation copy and the tokenizer are all inside the
+checkpoint, so both cache stages pass it as `--model` and no command here takes a `--vae`. The tokenizer's
+small files (`added_tokens.json`, `merges.txt`, `special_tokens_map.json`, `tokenizer_config.json`, the
+vocab) come from the vendor
+repo [sensenova/SenseNova-U1.6-8B-MoT](https://huggingface.co/sensenova/SenseNova-U1.6-8B-MoT), which the
+fetcher caches so a run works with the Hub switched off.
+
 The quickest way to get every file is the fetcher the Preferences download button runs — `python -m fizgig.scripts.fetch_models --family qwen_image21 --include-optional` (from the repo root with `src` on `PYTHONPATH`). It also caches the tokenizer files so training works offline.
 
 ---
 
 ## What's family-specific at a glance
 
-Every family trains through the same two scripts — `src/fizgig/families/cache.py` and `src/fizgig/families/train.py`, selected with `--family` (`klein`, `flux3`, `fibo2`, `moss_image`, `krea2`, `minimax`, `minimax_image`, `qwen_image21`, `zimage`, `zimage_base`, `sdxl`, `anima`, `acestep15xl`) — and shares the dataset format, pause/resume, Context LoRA, LoKR, sliders, fine-tuning and the memory planner. What differs:
+Every family trains through the same two scripts — `src/fizgig/families/cache.py` and `src/fizgig/families/train.py`, selected with `--family` (`klein`, `flux3`, `fibo2`, `moss_image`, `ideogram46`, `krea2`, `minimax`, `minimax_image`, `qwen_image21`, `zimage`, `zimage_base`, `sdxl`, `anima`, `acestep15xl`, `sensenova_u16`) — and shares the dataset format, pause/resume, Context LoRA, LoKR, sliders, fine-tuning and the memory planner. What differs:
 
 | Feature | Klein 9B | Flux 3 Image Klein | MiniMax H3 | Krea 2 | Qwen Image 2.1 |
 |---|---|---|---|---|---|
@@ -237,7 +263,7 @@ python src/fizgig/families/cache.py --family qwen_image21 --stage text    --data
 python src/fizgig/families/train.py --family qwen_image21 --dataset_config my_dataset.toml ...   # full example below
 ```
 
-Every other family follows the same pattern with its own VAE and text encoder from the [download table](#model-files-where-they-come-from-where-they-go): `--family zimage`, `zimage_base`, `sdxl` (the checkpoint itself as the text step's `--model`), `anima`, `flux3`, `moss_image`, `acestep15xl`.
+Every other family follows the same pattern with its own VAE and text encoder from the [download table](#model-files-where-they-come-from-where-they-go): `--family zimage`, `zimage_base`, `sdxl` (the checkpoint itself as the text step's `--model`), `anima`, `flux3`, `moss_image`, `ideogram46`, `acestep15xl`.
 
 Re-running a cache step is cheap: pass `--skip_existing` to only encode new images. Stale cache files for images that were removed from the dataset are deleted automatically (pass `--keep_cache` to keep them, but see the warning in the next section).
 
@@ -460,6 +486,23 @@ Without `--speed_lora`, previews render on the Dev model: `--sample_steps 30 --s
 
 ---
 
+## Ideogram 4.6 training
+
+Ideogram 4.6 trains through the shared cache script and trainer with `--family ideogram46`. You need the three files from the [download table](#model-files-where-they-come-from-where-they-go); the dataset TOML is the same as the other families'. Previews run Ideogram's own sampler: 12 Euler steps on its logit-normal schedule, no CFG (`--sample_cfg_scale 1`, no negative). The LoRA trains the 34 blocks' attention and MLP; training timesteps follow Ideogram's own recipe (logit-normal, mean 1, std 1). Edit LoRAs take before/after pairs (`control_directory` in the TOML) and `--sample_reference` for edit previews.
+
+### Full example
+
+The **Fast** preset: rank 16, 0.25 MP (`resolution = [512, 512]` in the TOML), Adaptive LR 1e-4 to 2e-4 on Muon, 70 epochs:
+
+```bash
+python src/fizgig/families/cache.py --family ideogram46 --stage latents --dataset_config my_dataset.toml --model /models/flux2-vae.safetensors
+python src/fizgig/families/cache.py --family ideogram46 --stage text    --dataset_config my_dataset.toml --model /models/qwen3vl_8b_bf16.safetensors
+
+python src/fizgig/families/train.py   --family ideogram46   --dataset_config my_dataset.toml   --dit /models/ideogram_4.6_bf16.safetensors   --output_dir ./output_loras/my_subject   --output_name my_subject   --network_dim 16 --network_alpha 16   --learning_rate 1.4e-4 --adaptive_lr --adaptive_lr_min 1e-4 --adaptive_lr_max 2e-4   --optimizer_type muon   --max_train_epochs 70 --save_every_n_epochs 1 --seed 42   --precision auto --compile_blocks auto --ema_decay 0.98   --save_state --save_state_on_train_end --keep_last_n_states 2   --vae /models/flux2-vae.safetensors   --text_encoder /models/qwen3vl_8b_bf16.safetensors   --training_adapter /models/fizgig_ideogram_4.6_training_adapter_v2.safetensors   --sample_prompts sample_prompts.txt --sample_every_n_epochs 10   --sample_width 1024 --sample_height 1024 --sample_steps 12 --sample_cfg_scale 1
+```
+
+See [Ideogram 4.6](IDEOGRAM46.md) for the presets, memory and licence.
+
 ## MOSS-Image training
 
 MOSS-Image trains through the shared cache script and trainer with `--family moss_image`. You need the three files from the [download table](#model-files-where-they-come-from-where-they-go); the dataset TOML is the same as the other families'. Previews run res_multistep for 30 steps with CFG 4. The LoRA trains every Linear in all 42 blocks, block 22 included; with MOSS-Image SFT or a fine-tune of it as `--dit`, add `--family_option lora_sft=1` so it trains attention only (the GUI's Train attention only; it also lowers a fine-tune's VRAM on Base, at a possible cost in quality). `--family_option lownoise_pct=40` sets the clean-end share (a single value; leave it out for the model's own schedule, about 11%); `lownoise_pct=11:7:40:8:3` is the GUI's Slide (the default), 11% until epoch 7, then sliding in a straight line to 40% by epoch 8 (here one step), and after that 40% with every 3rd epoch at 11%, at half the learning rate (the every-N epochs take the lower share, whichever comes first; leave off `:3` for none); `60:7:30:15:2` slides over eight epochs instead; `lownoise_pct=75:5:40` drops at once, 75% for the first 5 epochs, then 40%. Train on the Base: a LoRA trained on Kromoss began to overbake after about 750 steps in our test. With SFT as `--preview_checkpoint`, `--speed_lora` (the Turbo LoRA) is left out of the previews; it joins previews on the Base.
@@ -552,7 +595,7 @@ The non-obvious flags (`--help` lists them all):
 **Core**
 
 - `--precision auto|int8|nf4|bf16` — the frozen base. `auto` reads free VRAM at launch and your training resolution and picks INT8 where it fits, else NF4, and logs the choice as an `Auto plan` line; bf16 is a manual choice. INT8 is the fastest and ~7× more accurate than NF4 in forward error; NF4 (~5.6 GB base) fits 10-12 GB cards. The CLI default is `bf16`, so pass `auto` to get the GUI's behaviour.
-- `--blocks_to_swap N` — blocks streamed between CPU and GPU; `-1` plans the fewest that fit. **Swapping is the slow path** (4.4× the time, 4× the CPU): Auto quantises first and only swaps when even NF4 will not fit. NF4 cannot swap.
+- `--blocks_to_swap N` — blocks streamed between CPU and GPU; `-1` plans the fewest that fit. **Swapping is the slow path** (4.4× the time, 4× the CPU): Auto quantises first and only swaps when even NF4 will not fit. A 4-bit base streams only where the family has a measured per-block figure for it.
 - **Krea 2's text cache** is stored compact: only a caption's real tokens, padded back at load (old full-length caches load as they are). `FIZGIG_COMPACT_TEXT=0` writes full-length files.
 - **A saved LoRA's metadata** carries the kohya `ss_*` training keys (`ss_seed`, `ss_batch_size_per_device`, `ss_num_epochs`, `ss_steps`, `ss_lr_scheduler`, `ss_resolution`, `ss_bucket_info`, `ss_sd_model_name`, `ss_dataset_dirs` with anonymous dataset keys…) and one `fizgig_training_config` JSON: the family, rank and alpha, optimizer, learning rate and Adaptive LR range, timesteps, precision, block swap and the training features on. Names only - no paths, captions or tags; a key Fizgig already writes is never replaced.
 - `--send_only_swap` — LoRA runs with block swap: each swapped block is only copied to the card, never back, through a 2-slot GPU ring taken out of the resident blocks (same VRAM, same results). The GUI's **Faster block swap (send-only)** tick in Preferences → Speed-ups for your graphics card. It stands down, with a log line, for fine-tunes, NF4, runs without gradient checkpointing and fewer than 4 blocks swapped. `FIZGIG_PIN_SWAP=1` keeps the swapped blocks in pinned RAM (only with their size plus 4 GB free; the GUI's **Keep swapped blocks in pinned RAM** tick).
@@ -583,7 +626,7 @@ Persistent artifacts: exclusions are recorded per model family in `<image_direct
 
 **Optimizer**
 
-- `--optimizer_type` — `muon` (every picture model's built-in presets: step size matched to AdamW's, so AdamW's rates apply; its arguments default to `adjust_lr_fn=match_rms_adamw weight_decay=0.01 momentum=0.95 nesterov=True ns_steps=5`), `adamw8bit`, `adamw` (fp32 state, CUDA-fused where available; the trainer's default when the flag is left out), `adafactor`, `came` (an Adafactor variant whose steps grow where the update holds steady, so they run larger than AdamW's at the same rate), `pagedadamw8bit`, `ademamix8bit`, `pagedademamix8bit`, `lion8bit`, `prodigy` (estimates its own rate: pass `--learning_rate 1.0`), `automagic3` / `automagic4` (set their own rate from the LR you give as a start). Anything else is taken as a full `module.path.ClassName`, so an optimizer Fizgig has never heard of works without a release. The list the CLI actually offers on your machine is in `--help` — entries whose package is missing are filtered out. `adafactor` runs at a fixed rate (the Learning Rate box). A full fine-tune defaults to `adafactor` and also takes `adamw8bit`, `adamw`, `pagedadamw8bit`, `ademamix8bit`, `pagedademamix8bit` or `lion8bit`; given a LoRA optimizer (`muon`, `prodigy`, `automagic3/4`) it trains with `adafactor` and says so in the log.
+- `--optimizer_type` — `muon` (every picture model's built-in presets: step size matched to AdamW's, so AdamW's rates apply; its arguments default to `adjust_lr_fn=match_rms_adamw weight_decay=0.01 momentum=0.95 nesterov=True ns_steps=5`), `adamw8bit`, `adamw` (fp32 state, CUDA-fused where available; the trainer's default when the flag is left out), `adafactor`, `came` (an Adafactor variant whose steps grow where the update holds steady, so they run larger than AdamW's at the same rate), `pagedadamw8bit`, `ademamix8bit`, `pagedademamix8bit`, `lion8bit`, `prodigy` (estimates its own rate: pass `--learning_rate 1.0`), `prodigyplus` (Prodigy + Schedule-Free: Prodigy's own rate, with the weights averaged instead of a schedule; pass `--learning_rate 1.0`; its arguments default to `d0=1e-5 weight_decay=0.01 use_orthograd=True eps=None` (add `use_bias_correction=True` for its warm-up, which on a run of a few hundred steps keeps the rate near its start); saves and previews use the average, and EMA, gradient clipping and a helper's training share are off with it), `automagic3` / `automagic4` (set their own rate from the LR you give as a start). Anything else is taken as a full `module.path.ClassName`, so an optimizer Fizgig has never heard of works without a release. The list the CLI actually offers on your machine is in `--help` — entries whose package is missing are filtered out. `adafactor` runs at a fixed rate (the Learning Rate box). A full fine-tune defaults to `adafactor` and also takes `adamw8bit`, `adamw`, `pagedadamw8bit`, `ademamix8bit`, `pagedademamix8bit` or `lion8bit`; given a LoRA optimizer (`muon`, `prodigy`, `prodigyplus`, `automagic3/4`) it trains with `adafactor` and says so in the log.
 - `--optimizer_args` — extra kwargs, e.g. `--optimizer_args "weight_decay=0.01 betas=0.9,0.99"`. Values are parsed as Python literals.
 
 Two warnings worth internalising before you reach for the dropdown. **Learning rates do not transfer between families:** Lion applies the *sign* of the update and wants roughly a tenth of an AdamW LR. Fizgig logs a warning when the LR looks wrong for the family, but it will not override you. And **saving optimizer memory buys you little here** — a LoRA's state is tens of MB against a 13–19 GB base, so the reason to change optimizer is update *behaviour*, not VRAM. If a run fails to construct the optimizer it falls back to plain AdamW and says so in the log; the choice is recorded in the output LoRA as `ss_optimizer`.
@@ -713,13 +756,13 @@ The other two presets change only a few flags. **Standard** is `--network_dim 16
 **Memory and precision**
 
 - `--precision auto|bf16|int8|nf4` — the base precision. `auto` reads free VRAM at launch and your training resolution, picks the most precise base that fits without block swap (bf16, then INT8, then NF4), and logs the choice as an `Auto plan` line. The CLI default is `bf16`, so pass `auto` to get the GUI's behaviour.
-- `--blocks_to_swap N` — blocks streamed between CPU and GPU; `-1` plans the fewest that fit. Auto quantises before it swaps, because swapping costs far more speed. NF4 cannot swap.
+- `--blocks_to_swap N` — blocks streamed between CPU and GPU; `-1` plans the fewest that fit. Auto quantises before it swaps, because swapping costs far more speed. A 4-bit base streams only where the family has a measured per-block figure for it.
 
 **The recipe**
 
 - `--training_adapter FILE` — the Fizgig training adapter, frozen for every training step, off for previews and absent from the saved LoRA. Without it Qwen 2.1 LoRAs tend to collapse into texture or wobble part-way through.
 - `--ema_decay 0.98` — weight averaging: checkpoints and previews come from a smoothed average of the weights. `0` (the CLI default) turns it off.
-- `--optimizer_type adamw8bit|adamw|automagic3|automagic4|prodigy|muon` — `automagic3` and `automagic4` set their own learning rate from `--learning_rate` as a start, and turn off `--adaptive_lr`, `--per_image_lr` and `--warmup_look_outliers`; `automagic4` never climbs past 2.5e-4 unless `--optimizer_args` sets `max_lr=`. `prodigy` finds its own rate too: give `--learning_rate 1.0` (a multiplier); Adaptive LR and the look warm-up stand down, per-image LR stays. `muon` takes AdamW's learning rates.
+- `--optimizer_type adamw8bit|adamw|automagic3|automagic4|prodigy|prodigyplus|muon` — `automagic3` and `automagic4` set their own learning rate from `--learning_rate` as a start, and turn off `--adaptive_lr`, `--per_image_lr` and `--warmup_look_outliers`; `automagic4` never climbs past 2.5e-4 unless `--optimizer_args` sets `max_lr=`. `prodigy` finds its own rate too: give `--learning_rate 1.0` (a multiplier); Adaptive LR and the look warm-up stand down, per-image LR stays. `prodigyplus` is the same with Schedule-Free's averaging: EMA and gradient clipping are off with it. `muon` takes AdamW's learning rates.
 - `--network_type lokr --lokr_factor 8` — LoKR instead of LoRA.
 - `--min_timestep` / `--max_timestep` — restrict training to a noise band, on a 0-1 scale.
 
@@ -861,6 +904,52 @@ To train on the SFT model, pass its DiT as `--dit` with `--family_option base=sf
 
 ---
 
+## SenseNova U1.6 training
+
+`--family sensenova_u16` trains a LoRA over the generation expert of the 8B MoT checkpoint. It is the one
+family here with no VAE and no separate text encoder: its "latents" are pixel images on a merged 32-patch
+token grid, and the understanding copy that conditions every step lives inside the same file. Both cache
+stages therefore take the checkpoint as `--model`, and the trainer takes it as `--dit`. The GUI's preset is
+rank 32 / alpha 32 on Muon with Adaptive LR over 5e-5 to 2e-4, starting at 1e-4, for 30 epochs at 0.25 MP,
+every one saved. Muon matches AdamW's step size, so the usual rates apply and the Learning Rate box holds
+the value the band starts from; per-image LR and the loss watch ride with it.
+
+```bash
+python src/fizgig/families/cache.py --family sensenova_u16 --stage latents --dataset_config my_dataset.toml --model /models/sensenova_u1.6_8b_mot_int8_convrot.safetensors
+python src/fizgig/families/cache.py --family sensenova_u16 --stage text    --dataset_config my_dataset.toml --model /models/sensenova_u1.6_8b_mot_int8_convrot.safetensors
+
+python src/fizgig/families/train.py \
+  --family sensenova_u16 \
+  --dataset_config my_dataset.toml \
+  --dit /models/sensenova_u1.6_8b_mot_int8_convrot.safetensors \
+  --output_dir ./output_loras/my_subject \
+  --output_name my_subject \
+  --network_dim 32 --network_alpha 32 \
+  --optimizer_type muon --learning_rate 1e-4 \
+  --adaptive_lr --adaptive_lr_min 5e-5 --adaptive_lr_max 2e-4 \
+  --max_train_epochs 30 --save_every_n_epochs 1 --seed 42 \
+  --per_image_lr --log_per_image_loss \
+  --ema_decay 0.98 --max_grad_norm 1.0 \
+  --save_state --save_state_on_train_end --keep_last_n_states 2 \
+  --precision int8 \
+  --sample_prompts sample_prompts.txt --sample_every_n_epochs 1 \
+  --sample_width 1024 --sample_height 1024 --sample_seed 1234
+```
+
+`--precision int8` is the build the released checkpoint ships, and the family offers `nf4` beside it
+(`precisions`), so `auto` has a ladder and walks it: on a simulated 12 GiB card the
+plan is `nf4, block swap 0`, measuring 10,699 MiB, and from 16 GiB up it takes `int8, block swap 0`. With
+previews on — the way a normal run goes — a step peaks at 12.0 GiB at 0.25 MP and 12.7 GiB at 1.0 MP on the
+int8 form, and 10.3 GiB at 1.0 MP on the NF4 one (whole-card readings on an RTX PRO 6000 Blackwell). 12 GB
+is the floor and it is measured: the caption-cache stage that sets it needs 11,259 MiB (11.0 GB), which a
+12 GiB card covers only **with about 11 GB of it free** — under Windows a 12 GB card leaves about 10, and the
+caption-cache stage stops there with a sentence saying so rather than failing part-way; see
+[VRAM guidance](#vram-guidance-block-swap).
+torch.compile is off for this family (never measured), and so are sliders, edit LoRAs, masked training and
+fine-tuning; each has its reason in [the guide](SENSENOVA_U16.md).
+
+---
+
 ## Masked training
 
 Every picture family. A mask is a black-and-white picture beside its photo, `photo-masklabel.png` for `photo.jpg`: white trains fully, grey partly, black only as much as `--mask_floor` says. The photo still trains whole; the mask weights its loss. Pictures without a mask train as normal, and a mask that isn't its picture's shape (aspect ratio more than 2% off) is named in the log and left out. A mask at a different size is scaled to its picture.
@@ -870,6 +959,7 @@ Every picture family. A mask is a black-and-white picture beside its photo, `pho
 | `--masked_training` | turn it on |
 | `--mask_floor 0.1` | how much outside the mask counts: 0 = nothing, 1 = as much as inside (default 0.1) |
 | `--mask_prior W` | prior preservation outside the mask: keep the LoRA to the model's own prediction there, at weight W (0 = off; the GUI offers 0.5, 1 and 2). One extra forward a step |
+| `--background_kept S` | the share of the background sent through the model each step, re-drawn every step: `1` = all (the default), `0.5`, `0.25`; `auto` = the share measured for this GPU, else all. The subject and a ring around it always run. Batch size 1; not SDXL or the video models |
 
 The saved LoRA records `ss_masked_training`, `ss_mask_floor` and how many pictures had a mask. The GUI's Image Prep tab makes masks (a person finder, or SAM 3.1 from words) and edits them by hand. Guide: [Masked training](MASKED_TRAINING.md).
 

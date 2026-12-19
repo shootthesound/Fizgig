@@ -165,6 +165,13 @@ class ZImageDriver(FamilyDriver):
         noise = torch.randn(x0.shape, generator=generator).to(x0.device)
         sb = sig.view(-1, 1, 1, 1)
         xt = (1 - sb) * x0 + sb * noise
+        from fizgig.families import thinning
+        frac = thinning.wanted(self, loss_mask, refs, diff_ref, n)
+        if frac is not None and cond.get("mask") is None:         # Background kept: part of the background left out
+            out = self._kept_loss(dit, xt, noise - x0, sig, _cap(cond, 0)[0], loss_mask.float().to(x0.device), prior,
+                                  frac, generator)
+            if out is not None:
+                return out
         base = prior_base(prior, loss_mask, lambda: self._velocity(dit, xt, sig, [_cap(cond, i) for i in range(n)]))
         pred = self._velocity(dit, xt, sig, [_cap(cond, i) for i in range(n)])
         target = noise - x0
@@ -183,6 +190,36 @@ class ZImageDriver(FamilyDriver):
         loss = weighted_loss((pred - target).pow(2).mean(dim=1).flatten(1), w, mw)
         if base is not None:
             loss = with_prior(loss, prior, base, (pred.float() - base).pow(2).mean(dim=1).flatten(1), mw, w)
+        return loss, {"t": float(sig.mean())}
+
+    @staticmethod
+    def _rows(x):
+        """(1, C, H, W) -> (tokens, 4, C): each 2 x 2 patch's four latent positions, in the DiT's own token order and
+        layout (model.patchify_and_embed)."""
+        _, c, h, w = x.shape
+        return x[0].view(c, h // 2, 2, w // 2, 2).permute(1, 3, 2, 4, 0).reshape(-1, 4, c)
+
+    def _kept_loss(self, dit, xt, target, sig, cap, mw, prior, frac, generator):
+        """training_loss with part of the background left out (Background kept, families/thinning.py): the kept
+        tokens' prediction against their own target, latent position by latent position, under their own mask weights
+        - the ordinary masked loss when every token is kept. None when nothing would be left out this step."""
+        import logging
+        from fizgig.families import thinning
+        keep = thinning.kept_tokens(self, logging.getLogger(__name__), mw, 2, int(cap.shape[0]), generator, frac)
+        if keep is None:
+            return None
+        tgt = self._rows(target)[keep]                                                   # (k, 4, C)
+        w = self._rows(mw)[keep][..., 0].reshape(1, -1)                                  # (1, k * 4)
+        t = (1.0 - sig).to(xt.device, torch.float32)
+
+        def run():
+            rows = dit([xt[0].unsqueeze(1).to(DTYPE)], t, [cap.to(xt.device, DTYPE)], token_keep=keep)
+            return -rows.float().reshape(-1, 4, tgt.shape[-1])
+        base = prior_base(prior, mw, run)
+        pred = run()
+        loss = weighted_loss((pred - tgt).pow(2).mean(dim=-1).reshape(1, -1), None, w)
+        if base is not None:
+            loss = with_prior(loss, prior, base, (pred - base).pow(2).mean(dim=-1).reshape(1, -1), w, None)
         return loss, {"t": float(sig.mean())}
 
     def stack_conds(self, conds):

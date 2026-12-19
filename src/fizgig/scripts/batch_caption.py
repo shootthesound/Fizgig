@@ -204,12 +204,33 @@ def request_for(desc, job: dict):
                           max_new_tokens=int(job.get("max_new_tokens") or 120)), ""
 
 
+def existing_caption(path: str, ext: str, trigger: str) -> str:
+    """The caption a picture has now, for Revise (#466): its file's first line without the trigger word, or "" when it
+    has none. Read as training reads it (a UTF-16 or Windows-1252 file too)."""
+    from fizgig.dataset.caption_file import read_caption
+    from fizgig.krea2.caption_text import drop_trigger
+    try:
+        text = read_caption(os.path.splitext(path)[0] + (ext or ".txt"))
+    except OSError:
+        return ""
+    lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+    return drop_trigger(lines[0], trigger) if lines else ""
+
+
 def caption_file(state: CaptionState, path: str, request, job: dict) -> str:
     """One file's caption as Fizgig writes it (the captioner's result finished, the trigger word first), or "".
     A clip, with job["clip_frames"] above 1 and a captioner that takes several frames: that many frames from through
     it, with the instruction told they are one clip (#351)."""
     from fizgig import captioners
     n = min(int(job.get("clip_frames") or 1), int(getattr(state.desc, "frames", 1) or 1))
+    if job.get("revise") and request.instruction:
+        # Revise (#466): the captioner is handed the caption the file has now and corrects it against the picture, as
+        # auto-recaption's first try does (#244). A file with no caption yet is captioned from scratch
+        old = existing_caption(path, job.get("caption_ext") or ".txt", job.get("trigger") or "")
+        if old:
+            from dataclasses import replace as _replace
+            from fizgig.krea2.caption_text import revise_instruction
+            request = _replace(request, instruction=revise_instruction(request.instruction, old))
     seen = picture(path)
     if n > 1 and os.path.splitext(path)[1].lower() in VIDEO_EXTENSIONS:
         frames = clip_frames(path, n)
@@ -321,6 +342,8 @@ def setup_parser() -> argparse.ArgumentParser:
     p.add_argument("--device", default=None)
     p.add_argument("--task", default="", help="One of the captioner's tasks (Florence: <DETAILED_CAPTION>...)")
     p.add_argument("--instruction_file", default="", help="The instruction, for a captioner that follows one")
+    p.add_argument("--revise", action="store_true",
+                   help="Hand each file's existing caption to the captioner to correct, for one that follows instructions")
     p.add_argument("--caption_ext", default=".txt")
     p.add_argument("--fetch", default="", help="Download a captioner's files now (its key), so it works offline")
     return p
@@ -364,6 +387,7 @@ def main() -> int:
         return 1
     _run_job(state, {"list_file": args.list_file, "trigger": args.trigger, "max_new_tokens": args.max_new_tokens,
                      "stop_file": args.stop_file, "task": args.task, "instruction_file": args.instruction_file,
+                     "revise": args.revise,
                      "caption_ext": args.caption_ext})
     free(state)
     return 0

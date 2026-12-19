@@ -325,7 +325,10 @@ MOSS_IMAGE = FamilyDescription(
                       "2.1 GB). It's made for Fizgig's previews: don't load it in ComfyUI, where you run MOSS-Image "
                       "SFT itself.",
     preview_look_on=True,             # part of the preview recipe (Peter, 8 Nov 2026)
-    preview_look_strength=1.5,
+    # 1.0 (Peter, 19 Dec 2026; was 1.5): on a trained person LoRA 1.5 gave the most skin detail but a heavier,
+    # more furrowed brow, and likeness fell on every seed (0.72 / 0.71 / 0.67 at 0.5 / 1.0 / 1.5, three seeds);
+    # 1.0 keeps the likeness with most of the detail
+    preview_look_strength=1.0,
     # Studio / Royale / Profiler follow the Samples tab only (SFT while its tick is on): no separate SFT choice
     # (Peter, 8 Nov 2026)
     # over an enlarged preview in the gallery: how it was made, and what gives a better read of quality (Peter, 20 Oct)

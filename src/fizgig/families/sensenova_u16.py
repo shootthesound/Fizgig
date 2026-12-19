@@ -92,7 +92,7 @@ _ADAPTER = "loras/sensenova_u1.6_8b_mot_8step_lora_bf16.safetensors"
 # second download for this family, since whether the driver's text loader accepts a PE build at all is
 # not known here. Prompt enhancement itself is unmeasured.
 
-def _preset(rank=32, lr=1e-4, adaptive=("5e-5", "2e-4"), epochs=30, mp="0.25"):
+def _preset(rank=32, lr=1e-4, adaptive=("5e-5", "2e-4"), epochs=30, mp="0.25", slider=False, edit=False):
     """The Training-tab preset's values, in the standard layer's keys — the shape moss_image.py:39 uses.
 
     Rank 32 with alpha matching, as the community trains this model: ai-toolkit's `sensenova_u16`
@@ -121,7 +121,7 @@ def _preset(rank=32, lr=1e-4, adaptive=("5e-5", "2e-4"), epochs=30, mp="0.25"):
         "MAX_GRAD_NORM": 1.0, "DATASET_MEGAPIXELS": mp, "BLOCKS_SWAP": "Auto (detect from GPU)",
         "FAMILY_PRECISION": "Auto (fits your free VRAM)", "FAMILY_EMA": "0.98 (recommended)",
         "KREA2_LOSS_WATCH": True, "KREA2_PER_IMAGE_LR": True, "KREA2_AUTO_RECAPTION": False,
-        "KREA2_WARMUP_LOOK": False, "FAMILY_EDIT": False, "FAMILY_SLIDER": False, "FAMILY_FAST_ID": False,
+        "KREA2_WARMUP_LOOK": False, "FAMILY_EDIT": edit, "FAMILY_SLIDER": slider, "FAMILY_FAST_ID": False,
     }
 
 
@@ -145,9 +145,11 @@ SENSENOVA_U16 = FamilyDescription(
     # Start warns when a LoRA's rate sits outside this band (launch.py:616). The span is Vimoo's, to the
     # digit; Fibo 2 carries the same top under a 3e-5 floor. The preset starts inside it — Muon at 1e-4
     # over the band 5e-5 to 2e-4 — so the check never warns for the preset, and answers a hand-set rate
-    # outside the span. "lora" only: this family offers no slider and no edit preset, and no fine-tune
-    # at all.
-    start_lr_bands=(("lora", 3.3e-5, 3e-4),),
+    # outside the span. "slider" carries the same span, because the rank-8 slider runs the rank-32
+    # preset's own optimizer and rate. There is no band for fine-tune — it isn't offered — and none
+    # for edit: an edit pair is a LoRA run (launch.py:615's kind is finetune, slider or lora, and an
+    # edit pair is neither of the first two), so it takes the lora band.
+    start_lr_bands=(("lora", 3.3e-5, 3e-4), ("slider", 3.3e-5, 3e-4)),
 
     # ---- model files: the SDXL single-file shape (sdxl.py:54-72) ---------------------------------
     # One required DiT row; the VAE and the text encoder ride
@@ -313,6 +315,14 @@ SENSENOVA_U16 = FamilyDescription(
     # batch_auto stays unset: we measured what a second picture costs, not that it trains faster.
     batch_gb=(0.46, 0.0),
     batch_training=True,
+    # masked_training: the mapping this family declined as missing is generic and shape-driven —
+    # dataset/image_dataset.py asks the cached latent for its own spatial size and stretches the
+    # picture's -masklabel.png onto it (masks.load_mask) — so a family whose latents ARE its
+    # pictures gets a picture-resolution mask and there is no VAE factor to reconcile. The driver
+    # weights the velocity MSE with it, through the shared weighted_loss. The prior-preservation
+    # picker lands with it rather than after it: form.py:566 builds that row for every family
+    # offering masked training, and a refusal there would be a box that dies mid-run.
+    masked_training=True,
     # network_types: LoKR is on offer alongside the plain LoRA, on the shared machinery alone — the
     # format is dotted with the `diffusion_model.` prefix, so a LoKR file takes the LyCORIS standard
     # stems (no kohya special case). The parity gap that kept it at the default closed on 11 Dec 2026:
@@ -426,9 +436,26 @@ SENSENOVA_U16 = FamilyDescription(
     # No family options. The one this family had — a Samples-tab row choosing whether the resolution
     # noise scale follows the render or the size the LoRA trained at — is gone: the reference has no
     # such choice, and the alternative could not be tested on fixed weights. sampling.py records it.
-    workbench_follows_samples=True,       # a family sampled with CFG sets it (CHECKLIST.md, Workbench);
-    #                                       inert until a U16 workbench engine exists, but the honest
-    #                                       value for a CFG family either way
+
+    # The four workbench tools this family enables. The tuple IS the gate
+    # (registry.workbench_families, :67): "repair" the Studio (web/studio.py:1195), "profiler" the
+    # Profiler (web/server.py:3936 tools.families("profiler")), "extract" the rank-reduction tab
+    # (web/tools.py:27, whose default kind is "extract") and "royale" LoRA Royale (web/royale.py:18).
+    # Not "refmod" — H3's. And not "profile": the Profiler's *job* kind is "profile"
+    # (web/tools.py:24, web/server.py:305) while its *workbench* token is "profiler", and
+    # FamilyDescription.validate() (description.py:986) checks every other part of a description but
+    # this tuple, so a wrong token is a silently absent family — checks/test_sensenova_workbench.py
+    # calls the four tab functions for exactly that reason.
+    # None needs a new engine: workbench_engine stays "" and workbench_engine_class()
+    # (description.py:857) builds the generic WorkbenchEngine, whose block panel comes from the ABC
+    # block map over n_blocks / block_prefix / lora.block_modules. Extract and the Profiler's weights
+    # half read LoRA files and load no model at all (families/extract.py, families/block_profile.py).
+    workbench=("repair", "profiler", "extract", "royale"),
+    workbench_follows_samples=True,       # a family sampled with CFG sets it (CHECKLIST.md, Workbench):
+    #                                       Studio and Royale previews take the Samples tab's steps,
+    #                                       CFG and negative through the dict the GUI keeps current
+    #                                       (workbench.py:169), seeded from preview_steps/preview_cfg/
+    #                                       preview_negative below
 
     # ---- the tokenizer ---------------------------------------------------------------------------
     # From the vendor repo: `Qwen2Tokenizer.from_pretrained` is what the reference calls
@@ -446,13 +473,22 @@ SENSENOVA_U16 = FamilyDescription(
     # thing (the run-length-scaled decay) and stays unmeasured.
     ema_default="0.98",
 
-    # The built-in Training-tab presets. The first is what a first visit to the family applies. There
-    # is one because there is one thing this family does: a LoRA over the whole generation expert at
-    # every block. No Edit, Slider or Fine-tune preset — none of those abilities is offered, and the
-    # CHECKLIST wants no preset that leaves blocks out.
+    # The built-in Training-tab presets. The first is what a first visit to the family applies: a LoRA
+    # over the whole generation expert at every block. The second is the same preset at rank 8 — the
+    # house's slider line, on the family's own optimizer and rate. Edit keeps that rank-32 recipe and
+    # switches the dataset mode on; Fine-tune isn't offered at all, and no preset leaves blocks out.
     presets=(
         ("✨ SenseNova U1.6 (rank 32, full model)", _preset()),
+        # The slider is the rank-32 preset at rank 8 with the slider switch on: same optimizer, same
+        # adaptive band, same rate — which is why start_lr_bands' "slider" span is the lora span.
+        ("✨ SenseNova U1.6 Slider (rank 8, 1e-4)", _preset(8, slider=True)),
+        ("✨ SenseNova U1.6 Edit (rank 32, full model)", _preset(edit=True)),
     ),
+
+    # The released editor accepts five reference pictures in total: the before-picture and up to four
+    # supporting pictures. The shared Edit form exposes those extras through its own folder.
+    edit_training=True,
+    edit_references=5,
 
     # ---- what this family does not offer, and why ------------------------------------------------
     # The seven shared training features Maintainer Response #3 asked to switch on (7 Dec 2026) are
@@ -462,29 +498,18 @@ SENSENOVA_U16 = FamilyDescription(
     # pass (families/train.py:713) and the training maps — now find them implemented, and the
     # per-picture loss is built from the same pair.
 
-    # checks/test_family_abilities.py knows sixteen abilities; nine are listed here with their
-    # reasons. batch_training is offered rather than listed: a card run measured what a second
-    # picture costs and ran two, though Auto still picks one until throughput is measured. Five of
-    # the listed ones are "wanted" — at least half the picture families have them — and the audit fails
-    # a picture family that lacks one silently (the ability audit of 6 Nov 2026). The other four sit below the
-    # threshold; they are recorded too so this list is the family's complete position rather than the
-    # selected few, and so adding a sixteenth picture family cannot move the threshold out from
-    # under it.
+    # Slider training is on: a slider's step is the driver's own noise and prediction hooks, and the pair's
+    # difference weights through the shared weighted_loss — identical poles give the plain velocity MSE, a corner
+    # that differs carries the step at the clamp (checks/test_sensenova_driver.py).
+    slider_training=True,
+    int8_attention=True,              # workbench renders: comfy-kitchen's INT8 attention, with SDPA fallback
+    activation_cache=True,            # Reuse unchanged blocks: step-1 replay through the shared cache
+
+    # Fine-tuning and the three skipped optimizer/category items remain listed below. Activation-cache
+    # replay and INT8 attention use the shared workbench paths rather than a family-specific second path.
     not_offered={
-        "masked_training": "nothing maps a mask onto U1.6's pixel-space token grid — its latents are "
-                           "3-channel images at a merged 32-patch step, not VAE latents — the released "
-                           "template has no mask input, and the driver's training_loss takes no loss_mask",
-        "slider_training": "Slider LoRAs need the pair weighting in training_loss(diff_ref=, "
-                           "diff_weight=); the driver takes both and refuses them",
         "finetune": "no ft_spec: the INT8 ConvRot build is the only file the loader accepts, and no "
                     "fine-tune target on its folded Linears has ever been run",
-        "activation_cache": "Reuse unchanged blocks is a Repair Studio render, and PR 1 ships no U16 "
-                            "workbench engine to be the Reuse on",
-        "int8_attention": "same ground: INT8 attention is a Repair Studio / Royale render path, and "
-                          "there is no U16 render path yet",
-        "edit_training": "Edit LoRA needs the driver's supports_references; the model's own "
-                         "reference-image path (the template's HiDreamO1ReferenceImages) is not wired "
-                         "to training in PR 1",
         "preview_park_optimizer": "parking the optimizer state on CPU during previews only pays where a "
                                   "run nearly fills the card, which no U16 run has been measured doing, "
                                   "and park_for_preview is not implemented",

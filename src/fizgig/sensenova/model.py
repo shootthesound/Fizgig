@@ -54,11 +54,11 @@ family's memory model depends on.
 
 Two substitutions, both noted for the reviewer:
 
-* Attention runs on ``F.scaled_dot_product_attention`` with ``enable_gqa=True`` instead of
-  ``comfy.ldm.modules.attention.optimized_attention`` — the house surface, and this repo installs
-  ``gpu_backend.fix_rocm_sdpa_masks`` globally so a family's SDPA call is already the ROCm-safe
-  one. The generation attention has no mask at all (the prefix is concatenated into K/V rather
-  than padded), so the mask argument stays ``None``.
+* Attention first uses the shared opt-in INT8 kernel when a workbench render enables it, then falls
+  back to ``F.scaled_dot_product_attention`` with ``enable_gqa=True`` — the house surface, and this
+  repo installs ``gpu_backend.fix_rocm_sdpa_masks`` globally so a family's SDPA call is already the
+  ROCm-safe one. The generation attention has no mask at all (the prefix is concatenated into K/V
+  rather than padded), so the mask argument stays ``None``.
 * ``comfy.utils.resize_to_batch_size`` is ported in (``_resize_to_batch_size``) rather than
   imported: it is the fallback for a prefix batch that does not divide the sample batch, and it is
   arithmetic, not infrastructure.
@@ -74,6 +74,7 @@ from torch.utils.checkpoint import checkpoint
 # keeps that direction too: the sampling module owns the rule, the DiT consumes it. A second copy
 # here would be a numeric rule stated in two places — and ``noise_scale`` 1.0 (the value in the
 # reference's ``sampling_settings``) is fixed there, not threaded in from a caller.
+from fizgig.modules import int8_attention as _i8a
 from fizgig.sensenova.sampling import resolution_noise_scale
 
 
@@ -394,7 +395,9 @@ class Attention(nn.Module):
         query, key, value = self._project(hidden_states, rope)
         key = torch.cat((prefix_key, key), dim=2)
         value = torch.cat((prefix_value, value), dim=2)
-        output = F.scaled_dot_product_attention(query, key, value, enable_gqa=True)
+        output = _i8a.attend(query, key, value)
+        if output is None:
+            output = F.scaled_dot_product_attention(query, key, value, enable_gqa=True)
         batch, _, length, _ = output.shape
         return self.o_proj(output.transpose(1, 2).reshape(batch, length, NUM_HEADS * HEAD_DIM))
 

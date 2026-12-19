@@ -93,8 +93,38 @@ def test_fill_understanding_keeps_the_codes_in_place(tmp_path):
     assert len(linears) == 14                      # 7 in each of the two blocks
     assert all(m.qdata.dtype == torch.int8 and m.wscale.dtype == torch.float32 for m in linears)
     # The weights that moved out of `named_parameters` are the ones no longer held as bf16 arrays.
-    assert sum(p.numel() for _, p in branch.named_parameters()) < sum(
-        math.prod(s) for s in shapes.values()) // 2
+    # The count is the language arm's: the vision tower's convs are not ConvRot-able, so their
+    # 17,568,768 elements stay bf16 parameters and would swamp the ratio on either side of it.
+    language = {n: s for n, s in shapes.items() if n.startswith("language_model.")}
+    assert sum(p.numel() for n, p in branch.named_parameters()
+               if n.startswith("language_model.")) < sum(math.prod(s) for s in language.values()) // 2
+
+
+def test_a_device_string_fills_the_branch_the_same_way(tmp_path):
+    """A device given as a string reaches the reader as a device, or the fill dies on its ``.type``.
+
+    The first real-card render died exactly this way on 6 Dec 2026: the engine holds its device as the
+    string ``"cuda"``, the understanding branch is filled per prompt through that string, and the reader
+    asks the device for ``.type`` before it reads a weight. Every check here passed ``None``, so none of
+    them could see it. The two forms must place identical weights.
+    """
+    shapes = {n: tuple(p.shape) for n, p in _tiny_branch().named_parameters()}
+    path = _save(tmp_path, "device_form.safetensors", _state_dict(shapes))
+
+    by_string, by_object = _tiny_branch(), _tiny_branch()
+    assert fill_understanding(by_string, path, device="cpu", int8_resident=True) == len(shapes)
+    assert fill_understanding(by_object, path, device=torch.device("cpu"), int8_resident=True) == len(shapes)
+    for branch in (by_string, by_object):
+        branch.eval().requires_grad_(False)
+    torch.manual_seed(3)
+    ids = torch.randint(0, 90, (1, 6))
+    sk, sv, st = by_string.preprocess_prefix(ids)
+    ok, ov, ot = by_object.preprocess_prefix(ids)
+    assert torch.equal(st, ot)
+    for want, got in ((sk, ok), (sv, ov)):
+        assert len(want) == len(got)
+        for a, b in zip(want, got):
+            assert torch.equal(a, b)
 
 
 def test_resident_branch_produces_the_same_prefix_as_the_dense_decode(tmp_path):
@@ -192,3 +222,26 @@ def test_a_swapped_request_keeps_the_files_own_codes():
     plain = nn.Linear(WIDTH, 8, bias=False)
     _quantize_one(plain, driver, "int8", "cpu")
     assert plain._is_int8 is True
+
+
+def test_a_precision_the_family_does_not_offer_is_served_int8(monkeypatch):
+    """The Repair Studio's auto ladder asks for bf16 on any card holding 22.33 GB free, because
+    ``dit_gb`` is the *decoded* size (16.33 GB) plus the engine's 6 GB of room — and this family
+    offers no bf16. Letting the request through decodes 15.22 GiB of bf16 onto the card where the
+    resident form holds 7.67 GiB of codes, and nothing refuses it: the header check passes, because
+    the file genuinely is int8. So the request becomes int8, exactly as H3's ``load_planned``
+    answers the same question (``minimax/driver.py:198``). BF16 as a build stays deferred — this is
+    the family absorbing a request it never offered, not a second build."""
+    driver = get("sensenova_u16").load_driver()
+    asked = []
+    monkeypatch.setattr(driver, "_refuse_wrong_build", lambda path: asked.append(("header", path)))
+    monkeypatch.setattr(loader, "load_dit", lambda path, device=None, dtype=None, int8_resident=False:
+                        asked.append(("load", device, int8_resident)) or object())
+
+    out = driver.load_planned("u16.safetensors", "cpu", "bf16", 0)
+    assert out is not None and out[1] == 0                      # (dit, no blocks moved)
+    assert asked == [("header", "u16.safetensors"), ("load", "cpu", True)]
+
+    # the one request that genuinely needs the dense decode still declines the resident form
+    assert driver.load_planned("u16.safetensors", "cpu", "nf4", 0) is None
+    assert len(asked) == 2

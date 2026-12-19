@@ -26,11 +26,13 @@ builds for precisely this kind of model (``comfy/pixel_space_convert.py``'s
 the size side.
 
 Everything the port defers is deferred in the description's ``not_offered`` with its reason, and this
-file stays inside that list: no block swap (the base's 0), no fine-tune spec, no workbench engine,
-no park-for-preview, no reference-image (edit) conditioning, no slider weights, no loss mask. The
-batched loss is not on the list: ``stack_conds`` and ``training_loss_batch`` implement it, the
-description offers ``batch_training`` against a measured ``batch_gb``, and what keeps Auto on one
-picture a step is that a second picture's speed is unmeasured, not a missing path.
+file stays inside that list: no fine-tune spec, no workbench engine, no park-for-preview. Four
+abilities are offered and live here: block swap (``enable_block_swap``, on the family's own mover),
+edit conditioning (``encode_text_with_references``), the photo-pair slider's per-cell weighting
+(``training_loss``'s ``diff_ref``) and the mask's (``weighted_loss``). The batched loss is a fifth:
+``stack_conds`` and ``training_loss_batch`` implement it, the description offers ``batch_training``
+against a measured ``batch_gb``, and what keeps Auto on one picture a step is that a second picture's
+speed is unmeasured, not a missing path.
 """
 from __future__ import annotations
 
@@ -42,7 +44,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
-from fizgig.families.driver import FamilyDriver
+from fizgig.families.driver import FamilyDriver, prior_base, weighted_loss, with_prior
 from fizgig.krea2.safetensors_utils import MemoryEfficientSafeOpen
 from fizgig.minimax.convrot import parse_comfy_quant
 from fizgig.sensenova import branches, loader, prompts, sampling, text_model
@@ -50,12 +52,12 @@ from fizgig.sensenova.int8_resident import keep_convrot
 
 logger = logging.getLogger(__name__)
 
-# The three parts of the understanding tree ``text_model`` deliberately does not build, and so the
-# only understanding-side names the load may pass over: the final RMSNorm (its one reader is the
-# text-decode path), the LM head (the thinking pass is deferred) and the vision tower (no
-# input path in PR 1). ``text_model.py``'s header carries the reasons; anything else the tree lacks
-# is a name-map disagreement and a hard refusal, exactly as ``loader.fill_dit`` refuses one.
-_UNBUILT = ("language_model.model.norm.", "language_model.lm_head", "vision_model.")
+# The two parts of the understanding tree ``text_model`` deliberately does not build, and so the only
+# understanding-side names the load may pass over: the final RMSNorm (its one reader is the
+# text-decode path) and the LM head (the thinking pass is deferred). ``text_model.py``'s header carries
+# the reasons; anything else the tree lacks is a name-map disagreement and a hard refusal, exactly as
+# ``loader.fill_dit`` refuses one.
+_UNBUILT = ("language_model.model.norm.", "language_model.lm_head")
 
 # The two prefix tensors whose stack carries the batch *inside* it — (layers, batch, kv, tokens,
 # head), the layout the DiT indexes by block. Every path that re-axes or re-batches the
@@ -167,6 +169,11 @@ def fill_understanding(model: nn.Module, path: str, *, dtype=torch.bfloat16,
     unrotated markers still take the ordinary path. The default remains the decoded load, so callers
     that do not ask for the resident form get exactly the weights they did before.
     """
+    # The reader this fill hands its device to asks it for its ``.type`` (krea2/safetensors_utils.py:272),
+    # so a device arriving as a string raised ``AttributeError: 'str' object has no attribute 'type'``
+    # before a single weight landed: the way the first real-card run died on 4 Dec at ``load_dit``
+    # (loader.py:232), and the way the first Studio render died here on 6 Dec. Convert once, as there.
+    device = torch.device(device) if device is not None else None
     wanted = {name for name, _ in model.named_parameters()}
     placed = set()
     with MemoryEfficientSafeOpen(path) as f:
@@ -248,8 +255,22 @@ class SenseNovaU16Driver(FamilyDriver):
         and streams the codes themselves — ~1 byte/param, the same traffic a dense decode would pay for a
         weight it never needs. The requantisation (0.90–8.62% off the checkpoint against 0.47% for the
         file's own codes) therefore never runs for this family, at any footprint.
+
+        A precision this family does not offer becomes int8 rather than being honoured or refused.
+        ``WorkbenchEngine.ensure_pipeline`` asks for bf16 whenever the card holds ``dit_gb`` + 6 GB
+        free, and ``dit_gb`` is the *decoded* size — 16.33 GB — so any card with 22.33 GB free is
+        handed exactly that request, and a second door reaches the same place (the ``elif`` there
+        rewrites any explicit precision outside ``precisions`` to bf16). Letting it through decodes
+        15.22 GiB of bf16 onto the card where the resident form holds 7.67 GiB of codes, and nothing
+        stops it: ``_refuse_wrong_build`` reads the header, and the file genuinely is int8 — it has
+        never defended against a bf16 *request*, only a bf16 *file*. Refusing it leaves the Studio
+        with no build at all. H3, the only other family with no bf16 in ``precisions``, answers the
+        same question the same way (``minimax/driver.py:198``). BF16 as a build stays deferred — the
+        family absorbs a request it never offered. Training cannot reach it: ``launch.precision_key``
+        turns any label outside ``precisions`` into "auto", which ``quant.plan`` resolves to an
+        offered precision.
         """
-        if precision != "int8":
+        if precision == "nf4":
             return None
         self._refuse_wrong_build(path)
         swap = int(blocks_to_swap or 0)
@@ -484,6 +505,53 @@ class SenseNovaU16Driver(FamilyDriver):
                  "prefix_values": torch.stack(c["prefix_values"]),
                  "prefix_time": c["prefix_time"][0]} for c in conds]
 
+    supports_references = True
+
+    def load_reference_text_encoder(self, path, device):
+        return self.load_text_encoder(path, device)
+
+    @torch.no_grad()
+    def encode_text_with_references(self, te, captions, references):
+        """The edit arm: each caption with its before-pictures inside the prefix.
+
+        The picture never reaches the DiT's forward — it has no reference input (it takes ``x``, the
+        timesteps and the prefix K/V only) — so the images are baked into the conditioning here and
+        ``refs`` stays unused at the loss. The inverse of Klein, where the references reach the DiT
+        as latents only (``klein/driver.py:156``).
+        """
+        compute = next(te.model.parameters()).dtype
+        conds = prompts.encode_conditioning(te.tokenizer, te.model, captions, compute_dtype=compute,
+                                           references=references)
+        # The text arm's prefix_time is a (batch,) row and the edit arm's a 0-dim grid maximum; the
+        # DiT reads a scalar from either. Indexing the tensor itself worked for the row and raised
+        # on the scalar under torch 2.15, so take the first of a one-element view instead.
+        return [{"prefix_keys": torch.stack(c["prefix_keys"]),
+                 "prefix_values": torch.stack(c["prefix_values"]),
+                 "prefix_time": c["prefix_time"].reshape(1)[0]} for c in conds]
+
+    def pad_conditioning(self, conds):
+        """Prompt travel: zero-pad each layer's prefix K/V to one length and mark its real tokens.
+
+        The DiT has no prefix key mask, so `_real_prefix` removes zero-weight tokens again before
+        the forward. ``prefix_time`` stays at the real length: padding must not move the picture's
+        temporal RoPE position.
+        """
+        length = max(c["prefix_keys"].shape[-2] for c in conds)
+        out = []
+        for c in conds:
+            keys, values = c["prefix_keys"], c["prefix_values"]
+            n = keys.shape[-2]
+            pad = length - n
+            if pad:
+                keys = torch.cat((keys, keys.new_zeros(tuple(keys.shape[:-2]) + (pad, keys.shape[-1]))), dim=-2)
+                values = torch.cat((values, values.new_zeros(tuple(values.shape[:-2]) + (pad, values.shape[-1]))),
+                                   dim=-2)
+            mask = torch.ones((1, n), dtype=torch.bool, device=keys.device)
+            if pad:
+                mask = torch.cat((mask, mask.new_zeros((1, pad))), dim=1)
+            out.append({**c, "prefix_keys": keys, "prefix_values": values, "prefix_mask": mask})
+        return out
+
     def batch_cond(self, batch: dict, device) -> dict:
         """The cached conditioning with the loader's item dimension taken back off the prefix.
 
@@ -518,6 +586,21 @@ class SenseNovaU16Driver(FamilyDriver):
         """
         return {k: (v[0] if k in _PREFIX_KV and v.ndim == 6 else v)
                 for k, v in cond.items()}
+
+    @staticmethod
+    def _real_prefix(cond):
+        """Remove zero-weight Royale padding before the DiT's unmasked prefix attention."""
+        mask = cond.get("prefix_mask")
+        if mask is None:
+            return cond
+        weights = mask[0] if mask.dim() == 2 else mask
+        keep = (weights > 0).nonzero(as_tuple=False).flatten()
+        out = dict(cond)
+        for key in _PREFIX_KV:
+            value = cond[key]
+            out[key] = value.index_select(-2, keep.to(value.device))
+        out.pop("prefix_mask", None)
+        return out
 
     # ---- training --------------------------------------------------------------------------------
     @staticmethod
@@ -567,17 +650,24 @@ class SenseNovaU16Driver(FamilyDriver):
         else:
             timesteps = torch.as_tensor([1.0 - float(s) for s in t], device=device,
                                         dtype=torch.float32)
+        cond = self._real_prefix(cond)
         return dit(xt.to(device, torch.bfloat16), timesteps, **self._dit_cond(cond)).float()
 
     def noise_latents(self, latents, generator, *, min_t: float = 0.0, max_t: float = 1.0) -> dict:
-        """A noised training input for latents (1, C, h, w), drawn by the family's own timestep rule."""
+        """A noised training input: this family's own timestep draw, and the clean picture the pair
+        weighting measures against, through the house's ``noise_scaling``. Opaque to the caller;
+        handed back to ``predict``.
+
+        These are the two hooks the shared layer calls: DOP's step (``train.py:_dop_step``), a prompt
+        slider's poles (``_prompt_slider_step``), the training maps' per-pixel error.
+        """
         x0 = latents.float()
         t = self._sample_t(generator, min_t, max_t)
         noise = torch.randn(x0.shape, generator=generator).to(x0.device)
-        return {"t": t, "xt": sampling.noise_scaling(torch.as_tensor(t), noise, x0)}
+        return {"t": t, "x0": x0, "xt": sampling.noise_scaling(torch.as_tensor(t), noise, x0)}
 
     def predict(self, dit, state: dict, cond: dict):
-        """The model's prediction at a ``noise_latents`` state for this conditioning (batched dict)."""
+        """The model's prediction at a ``noise_latents()`` state for this conditioning."""
         return self._velocity(dit, state["xt"], state["t"], cond)
 
     def training_loss(self, dit, latents, cond: dict, generator, *, min_t: float = 0.0,
@@ -590,21 +680,41 @@ class SenseNovaU16Driver(FamilyDriver):
         the picture's size, which is also what the DiT embeds into its time embedding, so the two
         halves of the model see the same number — and the target is
         ``(x_t - x0) / max(sigma, 0.02)``, which recovers ``scale x noise - x0``, the velocity the
-        head computes. The MSE is unweighted: no sigma weighting, no mask, no pair difference,
-        because each of those is an ability the description declines with its reason.
+        head computes. A mask weights that MSE cell by cell through the shared ``weighted_loss``,
+        whose mean-1 scaling is what keeps a picture with a small mask training as hard as one
+        with a big one, and the prior that keeps the base model's own look outside the mask is
+        ``prior_base`` before the forward and ``with_prior`` on the loss. A photo-pair slider's
+        difference weights the same MSE by how much the two poles differ in each cell. The sigma
+        weighting stays out: the description declines it with its reason.
         """
-        if refs:
-            raise RuntimeError("SenseNova U1.6 has no edit (reference-image) conditioning in this port")
-        if diff_ref is not None and diff_weight > 0.0:
-            raise RuntimeError("SenseNova U1.6 takes no image-pair slider weights (not_offered: "
-                               "slider_training)")
-        if loss_mask is not None or prior is not None:
-            raise RuntimeError("SenseNova U1.6 takes no loss mask, and no prior outside one "
-                               "(not_offered: masked_training)")
+        # refs arrives for every edit pair (train.py:3378) and is deliberately unused: the picture is
+        # already inside the conditioning the cache wrote, and the DiT's forward has no reference
+        # input to put it in.
         state = self.noise_latents(latents, generator, min_t=min_t, max_t=max_t)
+        # The mask is already the floored weight map (families/train.py's _loss_mask), on the
+        # latent's own grid — for this family a picture-resolution one. Both it and a pair slider's
+        # difference weights apply to the same per-pixel error; weighted_loss multiplies them and
+        # normalises the product once, so a masked pair step is not just the masked step.
+        mw = None if loss_mask is None else loss_mask.to(latents.device, torch.float32).mean(dim=1)
+        base = prior_base(prior, loss_mask, lambda: self.predict(dit, state, cond))
         pred = self.predict(dit, state, cond)
         target = self.map_target(latents.float(), state)
-        return F.mse_loss(pred, target), {"t": state["t"]}
+        se = (pred - target).pow(2).mean(dim=1)             # (1, h, w), one cell per picture pixel
+        dw = None
+        if diff_ref is not None and diff_weight > 0.0:
+            # photo-pair sliders (Krea 2's weighting, per pixel cell): each cell's error weighted by how much the
+            # two poles differ there, so the slider learns what changes between them, not what they share
+            x0 = state["x0"]                                # noise_latents' own float copy of them
+            d = (x0 - diff_ref.float().to(x0.device)).abs().mean(dim=1)      # (1, h, w)
+            dm = d.mean().clamp_min(1e-8)
+            dw = (1.0 - float(diff_weight)) + float(diff_weight) * (d / dm).clamp(max=8.0)
+            dw = torch.ones_like(d) if float(dm) <= 1e-6 else dw / dw.mean().clamp_min(1e-8)
+        if mw is None and dw is None:
+            return F.mse_loss(pred, target), {"t": state["t"]}
+        loss = weighted_loss(se, dw, mw)
+        if base is not None:
+            loss = with_prior(loss, prior, base, (pred - base).pow(2).mean(dim=1), mw, dw)
+        return loss, {"t": state["t"]}
 
     def stack_conds(self, conds: list):
         """B pictures' batch_cond dicts (each batch 1) -> one dict with a batch of B, or None when
@@ -629,6 +739,8 @@ class SenseNovaU16Driver(FamilyDriver):
         captions of different lengths have different ``tokens``, and nothing pads one to the other's
         length (MOSS, #221: the prefix rides into the attention with no key mask).
         """
+        if any("prefix_mask" in c for c in conds):
+            return None
         keys = list(conds[0])
         if any(list(c) != keys for c in conds):
             return None
@@ -659,20 +771,22 @@ class SenseNovaU16Driver(FamilyDriver):
         Returns ``(loss, {"t": the pictures' mean timestep, "per": each picture's own loss stacked,
         "ts": each picture's t})`` — the shape ``families/train.py``'s ``_batch_loss`` weighs and
         records the pictures one by one from, a group's loss weighted by its share of the step. The
-        MSE is the same unweighted one as ``training_loss``'s, and a loss mask is refused exactly as
-        there.
+        MSE is ``training_loss``'s, mask included: the step's mask rows are the pictures' own
+        (B, 1, h, w), each picture weighted on its own grid, and the prior is no batch argument at
+        all — ``prior_base`` has no batch form to be taken from.
         """
-        if loss_mask is not None:
-            raise RuntimeError("SenseNova U1.6 takes no loss mask, and no prior outside one "
-                               "(not_offered: masked_training)")
         n = latents.shape[0]
         states = [self.noise_latents(latents[i:i + 1], generator, min_t=min_t, max_t=max_t)
                   for i in range(n)]
         pred = self.predict(dit, {"xt": torch.cat([s["xt"] for s in states]),
                                   "t": [s["t"] for s in states]}, cond)
-        per = torch.stack([F.mse_loss(pred[i:i + 1].float(),
-                                      self.map_target(latents[i:i + 1].float(), states[i]))
-                           for i in range(n)])
+        ws = None if loss_mask is None else loss_mask.to(latents.device, torch.float32)
+        per = []
+        for i in range(n):
+            p = pred[i:i + 1].float()
+            tgt = self.map_target(latents[i:i + 1].float(), states[i])
+            per.append(F.mse_loss(p, tgt) if ws is None else weighted_loss((p - tgt).pow(2), ws[i:i + 1]))
+        per = torch.stack(per)
         ts = [s["t"] for s in states]
         return per.sum() / n, {"t": sum(ts) / n, "per": per, "ts": ts}
 
@@ -726,7 +840,7 @@ class SenseNovaU16Driver(FamilyDriver):
         ``(sigma_next - sigma) x v``. The starting point is the reference's own ``noise_scaling`` at
         sigma 1: the noise scaled by the render's own resolution — the one scale the model uses
         everywhere else, which it computes from the same picture at every forward
-        (``model.py:553``) — with nothing of the (non-existent) image in it.
+        (``model.py:550``) — with nothing of the (non-existent) image in it.
 
         CFG is two forwards and a blend, not a doubled batch: the prefix conditioning is one
         caption's, and batching the guidance pair would need the negative's prefix resized to the
@@ -740,9 +854,10 @@ class SenseNovaU16Driver(FamilyDriver):
         0.4 % apart on one prediction and about 5 % apart after a full 50-step loop, while each sits
         4.7 % from its own float32 run. Carrying the state in float32 instead left the live pair in neither case, which
         is why the same seed gave two different pictures. The update is ``x = x + (sigma_next - sigma) * v``.
+
+        ``refs`` is the edit preview's own convention (``train.py:825``): an edit pair's picture is
+        already inside ``cond``, so the extra reference latents are accepted and ignored.
         """
-        if refs:
-            raise RuntimeError("SenseNova U1.6 has no edit (reference-image) conditioning in this port")
         if frames != 1 or audio:
             raise RuntimeError("SenseNova U1.6 is a still image model: it has no clip frames and no sound")
         schedule = sampling.upstream_sigmas(steps, sampling.SHIFT)

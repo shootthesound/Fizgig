@@ -271,6 +271,9 @@ Since November:
 - [elen07zz](https://github.com/elen07zz) and [tj5miniop](https://github.com/tj5miniop): the Ideogram 4.6 run that stopped at its first step, and the log that showed why ([#453](https://github.com/shootthesound/Fizgig/issues/453))
 - [amoszach](https://github.com/amoszach): `{trigger}` in sample prompts ([#455](https://github.com/shootthesound/Fizgig/issues/455))
 - [CoreyCorza](https://github.com/CoreyCorza): the Samples Reference row on Edit LoRAs ([#449](https://github.com/shootthesound/Fizgig/issues/449))
+- [CognitiveDiffusion](https://github.com/CognitiveDiffusion): saved caption instructions ([#461](https://github.com/shootthesound/Fizgig/issues/461)) and Revise for existing captions ([#466](https://github.com/shootthesound/Fizgig/issues/466))
+- [ClausMueller](https://github.com/ClausMueller): the picture viewer's double-click ([#467](https://github.com/shootthesound/Fizgig/issues/467))
+- [b550mZ](https://github.com/b550mZ): clips in the per-image loss window ([#468](https://github.com/shootthesound/Fizgig/issues/468))
 - WiseDuck (by email): Gizmo's **Prepare a folder** and clips at any audio sample rate
 - u/Obvious-Bad7548 on r/StableDiffusion: the LCM sampler recipe for H3 Image
 

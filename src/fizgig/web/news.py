@@ -7,6 +7,19 @@ _ARTICLE = "https://github.com/shootthesound/Fizgig/blob/master/docs/NEWS.md"
 
 NEWS = [
     {
+        "date": "19 Dec 2026",
+        "title": "Saved caption instructions, and Revise for captions you already have",
+        "body": (
+            "The Captions tab keeps an AI caption task's instructions under names of your own, to load into any "
+            "task later.\n\n"
+            "A new tick, Revise each file's existing caption, hands the captioner the caption a file already has to "
+            "correct against the picture. Also: a double-click in the picture viewer zooms again, and the per-image "
+            "loss window shows clips as videos."
+        ),
+        "links": [{"text": "Read more", "href": _ARTICLE + "#19-dec-2026-saved-caption-instructions-and-revise-for-captions-you-already-have"},
+                  {"text": "Release notes", "href": "https://github.com/shootthesound/Fizgig/releases/tag/v9.9.8"}],
+    },
+    {
         "date": "16 Dec 2026",
         "title": "An Ideogram training crash fixed, and one set of sample prompts for a whole queue",
         "body": (

@@ -1,5 +1,15 @@
 # Fizgig news
 
+## 19 Dec 2026: Saved caption instructions, and Revise for captions you already have
+
+**Save your caption instructions under a name.** The Captions tab keeps an AI caption task's instructions under names of your own, to load into any task later.
+
+**Revise captions instead of starting again.** A new tick hands the captioner each file's existing caption to correct against the picture, keeping what's right.
+
+**Also:** a double-click in the picture viewer zooms again, the per-image loss window shows clips as videos, and a saved preset no longer overwrites a new job's LoRA name.
+
+[Fizgig v9.9.8 release notes](https://github.com/shootthesound/Fizgig/releases/tag/v9.9.8)
+
 ## 16 Dec 2026: An Ideogram training crash fixed, and one set of sample prompts for a whole queue
 
 **Ideogram 4.6 trains again from the smaller download.** A run from ComfyUI's int8 file on a card that needs block swap stopped at its first step. That's fixed, and for Qwen Image 2.1's int8 file too.

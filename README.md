@@ -34,6 +34,7 @@
 </p>
 
 > ### 📰 Latest news
+> - **Fizgig 9.9.8 — Saved caption instructions, and Revise for captions you already have.** Keep a caption task's instructions under names of your own, and tick Revise to have the captioner correct each file's existing caption against the picture. [Release notes](https://github.com/shootthesound/Fizgig/releases/tag/v9.9.8)
 > - **Fizgig 9.9.7 — An Ideogram training crash fixed, and one set of sample prompts for a whole queue.** Ideogram 4.6 trains again from ComfyUI's int8 file on cards that need block swap. Write `{trigger}` in a sample prompt and each run in a queue puts its own trigger word there. [Release notes](https://github.com/shootthesound/Fizgig/releases/tag/v9.9.7)
 > - **Fizgig 9.9.6 — A better Ideogram training adapter, and Krea 2 fine-tuning on a B300.** Ideogram 4.6 gets a smaller, better training adapter, and the updater switches you over. A full fine-tune of Krea 2 took 49 minutes on a B300 and 7.7 hours on an RTX 5090, and cost less: [the write-up](docs/B300_FINETUNE.md) has the pictures, times and settings. Also a Krea 2 Fine-tune preset and the B300 in the Pods tab. [Release notes](https://github.com/shootthesound/Fizgig/releases/tag/v9.9.6)
 > - **Fizgig 9.9.5 — Ideogram 4.6 training adapter.** Following last night's Ideogram 4.6 support, its LoRAs and fine-tunes now train with Fizgig's own training adapter: skin keeps its real texture and likeness arrives sooner. It downloads with the other Ideogram files. [Release notes](https://github.com/shootthesound/Fizgig/releases/tag/v9.9.5)

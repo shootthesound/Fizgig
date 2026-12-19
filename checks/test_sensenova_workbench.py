@@ -71,14 +71,19 @@ def toy_lora(tmp_path_factory):
 
 
 def test_the_four_workbench_tabs_offer_the_family():
-    """The tabs' own family lists, not the tuple: a token nothing reads is invisible, not wrong."""
+    """The tabs' own family lists, not the tuple: a token nothing reads is invisible, not wrong. While the family is
+    hidden the tabs leave it out, as the model picker does, so then the check is that they do - and that the four
+    tokens are declared for the day `hidden` comes off."""
     from fizgig.web import royale, studio, tools
 
+    hidden = get(KEY).hidden
+    assert set(get(KEY).workbench) == {"repair", "profiler", "extract", "royale"}
     for name, fams in (("Repair Studio", studio.families()),
                        ("Royale", royale.families()),
                        ("Extract", tools.families()),
                        ("Profiler", tools.families("profiler"))):
-        assert KEY in [d.key for d in fams], f"{name} does not offer {KEY}"
+        listed = KEY in [d.key for d in fams]
+        assert listed is not hidden, f"{name} {'offers a hidden' if hidden else 'does not offer'} {KEY}"
 
 
 def test_the_family_is_not_in_the_tools_it_declines():

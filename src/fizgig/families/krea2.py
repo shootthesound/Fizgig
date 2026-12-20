@@ -114,6 +114,14 @@ KREA2 = FamilyDescription(
     ema_default="0.98",               # the original's default (Peter's A/B, 9 Sep 2026)
     precisions=("int8", "nf4", "bf16"),
     auto_precisions=("int8", "nf4"),
+    # Caption length (#472, measured 20 Dec 2026 on an RTX 4090, NF4, CAME, EMA, Native GQA, 24 pictures whose
+    # captions differ only in length, peak reserved GB at 15 / 125 / 227 / 337 / 477 tokens): LoKR factor 8 at
+    # 0.5 MP 13.7 / 14.2 / 15.0 / 15.8 / 16.5; from 15 to 477 tokens +2.8 GB at 0.25, 0.5 and 1.0 MP alike (0.61 GB
+    # per 100 tokens, whatever the picture size); a rank-16 LoRA +1.9 GB at 0.5 and 1.0 MP (0.41). train_memory
+    # with the adapter's own share is first passed near 310 tokens (LoKR, 0.25 MP: 14.6 planned), so the figures
+    # cover 300. A bilingual caption of 250-400 tokens put a 16 GB card's LoKR run into system memory (3.4 -> 7-10
+    # s/it) with nothing in the plan to say why
+    caption_memory=(300, 0.41, 0.61),
     compiles=True,
     native_gqa=True,
     swap_ring_size=True,

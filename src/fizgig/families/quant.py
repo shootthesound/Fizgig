@@ -331,6 +331,34 @@ def thinning_extra_gb(kept, platform=None) -> float:
     return THINNING_WINDOWS_GB if part and (platform or sys.platform) == "win32" else 0.0
 
 
+def longest_caption_tokens(paths) -> int:
+    """The most real (non-padding) tokens in any of these text caches: the sum of each file's attention mask, read
+    alone (512 bytes; a compact cache keeps it whole). 0 when none has one or none can be read."""
+    from safetensors import safe_open
+    most = 0
+    for path in paths:
+        try:
+            with safe_open(path, framework="pt") as f:
+                for k in f.keys():
+                    if k.endswith("attention_mask"):
+                        most = max(most, int(f.get_tensor(k).bool().sum()))
+        except Exception:
+            continue
+    return most
+
+
+def caption_extra_gb(desc, tokens, network_type="") -> float:
+    """GB the dataset's longest caption adds past what the description's train_memory figures cover
+    (desc.caption_memory: tokens covered, GB per 100 tokens past that for a LoRA, for a LoKR). 0 for a family
+    without the figure, and for captions inside what the figures cover - those runs plan as they did."""
+    fig = getattr(desc, "caption_memory", ()) or ()
+    if len(fig) < 3:
+        return 0.0
+    covered, lora, lokr = fig[:3]
+    rate = lokr if str(network_type or "").lower() == "lokr" else lora
+    return max(0.0, (int(tokens or 0) - int(covered)) / 100.0 * float(rate))
+
+
 def adapter_extra_gb(driver, run: dict) -> float:
     """GB this run's trainable adapter holds beyond what the description's train_memory figures already include
     (a rank-16 LoRA on adamw8bit with EMA): weights, gradients, optimizer state and the EMA copy, all fp32. Not a

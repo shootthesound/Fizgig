@@ -3488,6 +3488,9 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
             def _rec(lv, per=None, _e=epoch, _i=i, _g=global_step, _keys=batch.get("item_keys"), _ts=_info.get("ts"),
                      _t=_info.get("t", 0.5), _kept=(_kept if not slider and _many and _wb is not None else None),
                      _rate=_log_rate(global_step)):
+                if lv != lv or lv in (float("inf"), float("-inf")):
+                    logger.warning(f"[loss] step {_g}: the loss came out as {lv} - left out of avr_loss. One such "
+                                   "step is harmless; if every step does this, the run has gone wrong")
                 recorder.add(epoch=_e, step=_i, loss=lv)
                 steplog.add(step_off + _g, _e + 1 + (ftr.epochs_done if ftr is not None else 0), lv, _rate,
                             automagic4_braked(optimizer) if _rate is not None else None)

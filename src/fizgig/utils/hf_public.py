@@ -105,6 +105,12 @@ def snapshot(log=None, **kw):
     return _with_retry(snapshot_download, kw, log)
 
 
+def pretrained(cls, repo_id, log=None, **kw):
+    """cls.from_pretrained(repo_id, **kw) - a tokenizer, processor, config or small model - tried once more without the
+    login if the login is refused."""
+    return _with_retry(lambda **k: cls.from_pretrained(repo_id, **k), kw, log)
+
+
 def friendly_error(e):
     """The text a download card shows: one short line for a refused login, else the usual 'Name: message'."""
     if isinstance(e, LoginExpired) or _token_text(e):

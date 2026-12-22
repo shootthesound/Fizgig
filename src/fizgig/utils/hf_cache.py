@@ -53,7 +53,8 @@ def single_file_cache_first(cls, path: str, config: str, **kwargs):
         except Exception as e:
             logger.info(f"{cls.__name__}: the cached {config} config didn't load ({type(e).__name__}) - "
                         "asking the Hub")
-    return cls.from_single_file(path, config=config, **kwargs)
+    from fizgig.utils import hf_public
+    return hf_public._with_retry(lambda **k: cls.from_single_file(path, config=config, **k), kwargs, None)
 
 
 def has_files(repo_id: str, patterns) -> bool:
@@ -86,4 +87,5 @@ def from_pretrained_cache_first(cls, repo_id: str, **kwargs):
     except Exception:
         logger.info(f"{cls.__name__}: {repo_id} not in the local cache — fetching from the Hub "
                     "(one-time; later runs load offline)")
-        return cls.from_pretrained(repo_id, **kwargs)
+        from fizgig.utils import hf_public          # survives an expired Hugging Face login (#474)
+        return hf_public.pretrained(cls, repo_id, **kwargs)

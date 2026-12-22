@@ -621,6 +621,12 @@ def caption_set_path(name) -> str:
     return os.path.join(CAPTION_SETS_DIR, name + ".txt")
 
 
+def _disk_name(path):
+    """OSError for a file name with a tab or a line break in it: Windows refuses one itself, Linux (a pod) takes it."""
+    if any(ord(c) < 32 for c in os.path.basename(path)):
+        raise OSError("a control character in a file name")
+
+
 def caption_set(action, name, text="", new="", overwrite=False) -> dict:
     """One saved instruction: "load" -> {text}; "save" (exists: True when the name is taken and overwrite isn't
     set), "delete" and "rename" (to `new`; exists: True when that name is taken) -> {ok, sets}. ValueError says
@@ -639,6 +645,7 @@ def caption_set(action, name, text="", new="", overwrite=False) -> dict:
         if os.path.exists(p) and not overwrite:
             return {"exists": True}
         try:
+            _disk_name(p)
             os.makedirs(CAPTION_SETS_DIR, exist_ok=True)
             with open(p, "w", encoding="utf-8", newline="\n") as f:
                 f.write(text + "\n")
@@ -654,6 +661,7 @@ def caption_set(action, name, text="", new="", overwrite=False) -> dict:
         if os.path.normcase(p) != os.path.normcase(q) and os.path.exists(q):
             return {"exists": True}
         try:
+            _disk_name(q)
             os.replace(p, q)             # the same name in other capitals renames in place
         except OSError:
             raise ValueError("That name can't be used for a file. Try a shorter one, without tabs or line breaks.")

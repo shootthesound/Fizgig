@@ -65,7 +65,7 @@ No. I compared every render against all 2,102 training paintings with an image-s
 
 ## Try it yourself
 - **The preset:** in Fizgig, pick Krea 2 on the Training tab and load **✨ Krea 2 Fine-tune (1e-5)**. It's the exact settings from these runs: Adafactor at a constant 1e-5 learning rate, 1 megapixel, a checkpoint every pass. On a B300, Fizgig trains the whole model at full precision in one go without you setting anything. The preset runs 10 passes; four already gets you a strong result, and you can raise Rotations for a longer run.
-- **The card:** in Fizgig's Pods tab the B300 is in the list of cards to rent, or [deploy a B300 with Fizgig on RunPod](https://console.runpod.io/deploy?type=GPU&gpu=B300&count=1&template=bdrdew7hxw&ref=vkb387ep&utm_source=peter-neill&utm_medium=creator&utm_campaign=b300-supply-dec2026&utm_content=fizgig-krea2).
+- **The card:** in Fizgig's Pods tab the B300 is in the list of cards to rent, or [deploy a B300 with Fizgig on RunPod](https://get.runpod.io/peter-b300?ref=vkb387ep).
 - **For a LoRA:** a 5090 is all you need.
 - **To check my work:** the settings are below, and the [full list of paintings](assets/b300/training-paintings.csv) has every museum ID and caption. Renders are Krea 2 at 28 steps, CFG 4.5, euler / simple, 1024 × 1024, all on one RTX 5090. Every render is shown, with no re-rolls.
 

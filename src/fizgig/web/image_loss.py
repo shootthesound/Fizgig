@@ -6,6 +6,7 @@ the dataset at that noise level, falling = being learned. A family whose descrip
 writes the log, so it never has charts."""
 
 import json
+import math
 import os
 import re
 
@@ -41,6 +42,8 @@ def residuals(output_dir):
                 t, loss = float(r["t"]), float(r["loss"])
             except (ValueError, KeyError, TypeError):
                 continue                             # a line cut short by a crash / a write in progress
+            if not math.isfinite(loss):
+                continue                             # the watch leaves it out too; NaN isn't valid JSON for the page
             b = min(int(min(max(t, 0.0), 0.999999) * N_BUCKETS), N_BUCKETS - 1)
             bsum[b] += loss
             bcnt[b] += 1

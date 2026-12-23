@@ -140,7 +140,6 @@ SENSENOVA_U16 = FamilyDescription(
     aliases=("sensenova", "sensenova-u16", "u16"),
     media=("photo",),
     experimental=True,
-    hidden=True,                      # out of the model picker until Studio works with it (the trainer and CLI run it)
     workbench_engine="fizgig.sensenova.workbench:SenseNovaWorkbenchEngine",
 
     # Start warns when a LoRA's rate sits outside this band (launch.py:616). The span is Vimoo's, to the

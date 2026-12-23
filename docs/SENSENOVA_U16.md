@@ -8,7 +8,7 @@ SenseNova support is marked experimental, and one build is offered: the INT8 Con
 
 ## Getting set up
 
-1. On the **Preferences** tab, open the SenseNova U1.6 section and press **Download models for me**. It fetches the one checkpoint and the five tokenizer files, and fills in the paths.
+1. On the **Preferences** tab, open the SenseNova U1.6 section and press **Download models for me**. It fetches the checkpoint, the 8-step Turbo LoRA for fast previews and the five tokenizer files, and fills in the paths.
 2. On the **Training** tab, pick **SenseNova U1.6** as the Base Model and load the preset.
 
 From the command line:
@@ -22,6 +22,7 @@ python -m fizgig.scripts.fetch_models --family sensenova_u16
 | Checkpoint | `sensenova_u1.6_8b_mot_int8_convrot.safetensors` from [Comfy-Org/SenseNova-U1](https://huggingface.co/Comfy-Org/SenseNova-U1) | 17.6 GB |
 | VAE | none — the picture is the latent | — |
 | Text encoder | inside the checkpoint — it is the understanding side of the same file | — |
+| Turbo LoRA (previews) | `sensenova_u1.6_8b_mot_8step_lora_bf16.safetensors` from the same repo | 0.8 GB |
 
 The tokenizer is five small files from [sensenova/SenseNova-U1.6-8B-MoT](https://huggingface.co/sensenova/SenseNova-U1.6-8B-MoT), the vendor's repo, fetched once through the family's `helper_files` — the same pattern MOSS-Image and Anima use. The checkpoint holds the weights only, so the vocabulary is the one thing that lives outside it; after the fetch, everything runs offline.
 
@@ -57,9 +58,9 @@ The slider preset is the same recipe at rank 8 with the slider switch on: a dial
 
 ## Previews
 
-Previews render at 50 steps with CFG 4 against an empty negative prompt — the released template's own default. The thinking pass (the template's self-correction) is off in Fizgig's previews and in training: a preview is for judging the LoRA.
+Without the Turbo LoRA, previews render at 50 steps with CFG 4 against an empty negative prompt — the released template's own default. The thinking pass (the template's self-correction) is off in Fizgig's previews and in training: a preview is for judging the LoRA.
 
-**Fast previews:** the vendor's 8-step Turbo adapter is a Speed-ups entry, fetched with the family. With its strength at 1 the previews render in 8 steps at CFG 1; at 0 they stay on the 50-step arm. It is used for previews only, never in your saved LoRA.
+**Fast previews:** the vendor's 8-step Turbo adapter is a Speed-ups entry, fetched with the family. With its strength at 1, the default, the previews render in 8 steps at CFG 1; at 0 they use the 50-step settings above. It is used for previews only, never in your saved LoRA.
 
 Picture sizes should be multiples of 32.
 
@@ -73,7 +74,7 @@ Picture sizes should be multiples of 32.
 
 ## Workbench
 
-**The four workbench implementations are in place** — Studio, LoRA Royale, the Profiler and Extract. None needs an engine of its own: they run the generic `WorkbenchEngine`, and Extract and the Profiler's weights half read LoRA files and load no model at all. The family stays hidden from the model picker for now, so the tabs do not list it until that flag is removed. Royale prompt travel pads each layer's prefix K/V and removes zero-weight tokens before the DiT forward. The shared activation-cache and INT8-attention options are wired for workbench renders, with SDPA fallback when the INT8 kernel is not used. Hardware render measurements are still pending — a Studio picture, a Royale pass over a run's epochs, and the Profiler's rendered half.
+**Studio, LoRA Royale, the Profiler and Extract all work with it.** Studio has a slider for each of the 42 blocks, a donor LoRA, and a repaired LoRA you can save. With the Turbo LoRA on, its pictures render in 8 steps at CFG 1. An edit LoRA is tried on a before picture. Royale's prompt travel moves smoothly from one prompt to the other; halfway between two opposite prompts, such as laughing and crying, a frame can look double-exposed.
 
 ## Not offered yet
 

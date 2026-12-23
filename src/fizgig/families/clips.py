@@ -53,8 +53,9 @@ def probe(path: str) -> dict:
     """Container facts, read from ffmpeg's own stream banner. No decode.
 
     ffmpeg with no output exits non-zero and prints the streams to stderr; that is the documented way to get this
-    without ffprobe, which imageio-ffmpeg does not bundle."""
-    out = subprocess.run([ffmpeg(), "-hide_banner", "-i", path], capture_output=True, text=True).stderr
+    without ffprobe, which imageio-ffmpeg does not bundle. The banner repeats the file's name and title in UTF-8,
+    whatever Windows' own encoding is, so it is never decoded by that."""
+    out = subprocess.run([ffmpeg(), "-hide_banner", "-i", path], capture_output=True).stderr.decode("utf-8", "replace")
     info = {"fps": None, "width": None, "height": None, "has_audio": False, "sample_rate": None, "channels": None}
     m = re.search(r"Stream #\d+:\d+.*?: Video: .*?(\d{2,5})x(\d{2,5})", out, re.S)
     if m:

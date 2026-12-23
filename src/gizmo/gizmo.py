@@ -1012,7 +1012,7 @@ def probe_source(ffmpeg, path):
     """Facts about the file the user opened. ffmpeg with no output prints its stream banner to
     stderr and exits non-zero; that is the documented way to read this without ffprobe, which
     imageio-ffmpeg does not bundle."""
-    out = _run([ffmpeg, "-hide_banner", "-i", path], text=True).stderr
+    out = _run([ffmpeg, "-hide_banner", "-i", path], encoding="utf-8", errors="replace").stderr    # names come in UTF-8
     info = {"fps": None, "width": None, "height": None, "duration": None,
             "has_audio": False, "sample_rate": None, "channels": None, "vcodec": None,
             "sar": 1.0, "rotation": 0, "display_width": None, "display_height": None}
@@ -1243,7 +1243,7 @@ def export_clip(ffmpeg, job):
         cmd = build_export_command(ffmpeg, job["src"], job["dst"], job["start"],
                                    job["frames"], job["w"], job["h"], job["keep_every"],
                                    job["with_audio"], job.get("crop"), job.get("sar", 1.0))
-        p = _run(cmd, text=True)
+        p = _run(cmd, encoding="utf-8", errors="replace")
         if p.returncode != 0 or not os.path.exists(job["dst"]):
             return (p.stderr or "").strip()[-400:] or "ffmpeg failed"
         # Verified, not assumed: frame count is the one thing Fizgig refuses a clip over, and
@@ -1583,7 +1583,7 @@ def count_frames(ffmpeg, path):
     """Decoded frame count. The container banner cannot be trusted for this (duration x fps
     rounds), and it is the one value Fizgig refuses a clip over, so it is checked for real."""
     out = _run([ffmpeg, "-hide_banner", "-i", path, "-map", "0:v:0",
-                "-c", "copy", "-f", "null", "-"], text=True).stderr
+                "-c", "copy", "-f", "null", "-"], encoding="utf-8", errors="replace").stderr
     hits = re.findall(r"frame=\s*(\d+)", out)
     return int(hits[-1]) if hits else None
 

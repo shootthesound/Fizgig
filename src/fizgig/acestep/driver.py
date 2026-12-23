@@ -98,7 +98,8 @@ def audio_seconds(path):
     import re
     import subprocess
     from fizgig.families.clips import ffmpeg
-    out = subprocess.run([ffmpeg(), "-hide_banner", "-i", path], capture_output=True, text=True).stderr
+    # the banner repeats the song's name and tags in UTF-8, whatever Windows' own encoding is
+    out = subprocess.run([ffmpeg(), "-hide_banner", "-i", path], capture_output=True).stderr.decode("utf-8", "replace")
     m = re.search(r"Duration: (\d+):(\d+):(\d+(?:\.\d+)?)", out)
     if not m:
         raise ValueError(f"{os.path.basename(path)}: not a readable audio file")

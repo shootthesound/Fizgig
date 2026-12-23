@@ -794,12 +794,6 @@ def _render_previews(driver, dit, net, vae, encoded, out_dir, epoch, *, output_n
     <name>_e<epoch>_<idx>_<timestamp>_<seed>.png. `speed` is the speed LoRA's SamplingSettings or None; `refs` the edit previews' reference latents; `slider`
     renders each prompt at -1 / 0 / +1 on one seed and saves them as one strip. `strengths`: each prompt again at
     these LoRA strengths, same seed, saved beside it as <...>_s<strength x100>.png (_s050 = 0.5)."""
-    if speed is not None:
-        preview_recipe = getattr(driver, "preview_recipe", None)
-        if preview_recipe is not None:
-            steps, cfg = preview_recipe(steps, cfg, speed)
-        else:
-            cfg = cfg if cfg and cfg > 1.0 else speed.cfg
     os.makedirs(out_dir, exist_ok=True)
     ts = datetime.datetime.now().strftime("%Y%m%d%H%M%S")
     device = next(iter(dit.parameters())).device
@@ -850,8 +844,10 @@ def _render_previews(driver, dit, net, vae, encoded, out_dir, epoch, *, output_n
                 if m is not None or extra:
                     net.set_trainable_multiplier(1.0 if m is None else m)
                 if speed is not None:
-                    lats.append(driver.generate(dit, cond, width, height, steps=steps, seed=seed_at(seed, i), cfg=cfg,
-                                                neg_cond=neg if cfg > 1.0 else None,
+                    # the speed LoRA's own CFG, unless the Samples tab asks for more (then the negative applies too)
+                    _cfg = cfg if cfg and cfg > 1.0 else speed.cfg
+                    lats.append(driver.generate(dit, cond, width, height, steps=steps, seed=seed_at(seed, i), cfg=_cfg,
+                                                neg_cond=neg if _cfg > 1.0 else None,
                                                 sigmas=speed.sigmas, options=speed.options, **ref_kw))
                 else:
                     lats.append(driver.generate(dit, cond, width, height, steps=steps, seed=seed_at(seed, i), cfg=cfg,
@@ -2661,8 +2657,7 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
         local = _render_previews(driver, dit, net, vae, conds, sample_dir, epoch, output_name=output_name,
                          steps=steps_now, cfg=cfg_now, neg=neg, width=w, height=h,
                          seed=sd, ema=evw,
-                         speed=speed_now if getattr(driver, "speed_enabled", lambda s: True)(strength_now) else None,
-                         lowmem=lowmem,
+                         speed=speed_now, lowmem=lowmem,
                          swapped=bool(swapped), refs=ref_latents, slider=slider,
                          strengths=sample_strengths if epoch > 0 else (),   # before training the LoRA is all zero
                          look=(look_now := (_look_ready() if not ov or ov.get("look") is None   # as launched

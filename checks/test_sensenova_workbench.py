@@ -97,12 +97,14 @@ def test_the_family_is_not_in_the_tools_it_declines():
     assert "profile" not in d.workbench and "refmod" not in d.workbench
 
 
-def test_the_generic_engine_is_the_engine(desc):
-    """A stills family has no engine subclass to write: workbench_engine stays empty and the ABC
-    default builds the shared WorkbenchEngine. VideoWorkbenchEngine is for clips."""
-    assert desc.workbench_engine == ""
-    assert desc.workbench_engine_class() is WorkbenchEngine
-    assert isinstance(desc.make_workbench_engine(), WorkbenchEngine)
+def test_the_engine_is_the_shared_one_with_its_own_prompt_travel(desc):
+    """The shared WorkbenchEngine with one change: prompt travel hands both prompts on, for the sampler to
+    blend their predictions."""
+    from fizgig.sensenova.workbench import SenseNovaWorkbenchEngine
+    assert desc.workbench_engine_class() is SenseNovaWorkbenchEngine
+    assert issubclass(SenseNovaWorkbenchEngine, WorkbenchEngine)
+    own = {k for k in vars(SenseNovaWorkbenchEngine) if not k.startswith("__")}
+    assert own == {"interp_waypoints"}
 
 
 def test_the_workbench_follows_the_samples_tab(desc):

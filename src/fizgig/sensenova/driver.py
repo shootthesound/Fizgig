@@ -828,12 +828,6 @@ class SenseNovaU16Driver(FamilyDriver):
             if isinstance(adapters, nn.ModuleDict) and SPEED in adapters:
                 adapters[SPEED].to(device)
 
-    def preview_recipe(self, steps, cfg, speed):
-        return speed.steps, speed.cfg
-
-    def speed_enabled(self, strength):
-        return strength > 0
-
     @torch.no_grad()
     def generate(self, dit, cond: dict, width: int, height: int, *, steps: int, seed: int,
                  cfg: float = 1.0, neg_cond=None, sigmas=None, options=(), noise=None,

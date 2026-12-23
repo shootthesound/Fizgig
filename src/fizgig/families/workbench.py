@@ -1203,13 +1203,6 @@ class WorkbenchEngine:
         return out
 
     # ---- bake ---------------------------------------------------------------------------------------
-    def _repair_flat(self, state, blended):
-        flat = state.copy()
-        if not blended:
-            flat.primary_scale = flat.donor_scale = 1.0
-        use_at = 1.0 if blended else float(getattr(state, "primary_scale", 1.0))
-        return flat, use_at
-
     def save_repaired(self, out_path, state, include_donor=True):
         """Write the primary (and the donor's enabled blocks) as one LoRA in the family's format, block sliders
         folded in. Primary only: the load strength is left out (the file is used at it, as previewed). With a donor
@@ -1222,7 +1215,10 @@ class WorkbenchEngine:
         if use_donor:
             blended = {b for b, bs in state.blocks.items()
                        if b in self.donor_block_ids and bs.donor_enabled and bs.donor_strength != 0}
-        flat, use_at = self._repair_flat(state, blended)
+        flat = state.copy()
+        if not blended:
+            flat.primary_scale = flat.donor_scale = 1.0
+        use_at = 1.0 if blended else float(getattr(state, "primary_scale", 1.0))
         self._sync_epochs()
         self.apply_state(flat)
         try:

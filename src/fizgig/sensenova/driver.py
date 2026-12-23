@@ -860,6 +860,8 @@ class SenseNovaU16Driver(FamilyDriver):
         """
         if frames != 1 or audio:
             raise RuntimeError("SenseNova U1.6 is a still image model: it has no clip frames and no sound")
+        travel_waypoints = cond.get("_travel_waypoints")
+        prompt_travel_t = cond.get("_travel_t", 0.0)
         schedule = sampling.upstream_sigmas(steps, sampling.SHIFT)
         if sigmas is not None:
             # The loop walks the schedule one sigma at a time, so a schedule of another length is one this
@@ -881,11 +883,28 @@ class SenseNovaU16Driver(FamilyDriver):
         device = _compute_device(dit, x.device)
         self._home_speed_lora(dit, device)
         x = x.to(device)
+        travel = None
+        if travel_waypoints is not None:
+            if not travel_waypoints:
+                raise ValueError("travel_waypoints must not be empty")
+            if len(travel_waypoints) == 1:
+                cond = travel_waypoints[0]
+            else:
+                t = min(max(float(prompt_travel_t or 0.0), 0.0), 1.0)
+                pos = t * (len(travel_waypoints) - 1)
+                j = min(int(pos), len(travel_waypoints) - 2)
+                travel = (j, pos - j)
         for i in range(steps):
             if on_step is not None:
                 on_step(i, steps)
             sigma, nxt = float(schedule[i]), float(schedule[i + 1])
-            v = self._velocity(dit, x, sigma, cond).to(torch.bfloat16)
+            if travel is not None:
+                j, local = travel
+                v_a = self._velocity(dit, x, sigma, travel_waypoints[j]).to(torch.bfloat16)
+                v_b = self._velocity(dit, x, sigma, travel_waypoints[j + 1]).to(torch.bfloat16)
+                v = (1.0 - local) * v_a + local * v_b
+            else:
+                v = self._velocity(dit, x, sigma, cond).to(torch.bfloat16)
             if cfg != 1.0:
                 if neg_cond is None:
                     raise ValueError("SenseNova U1.6 samples with CFG against an encoded negative (the "

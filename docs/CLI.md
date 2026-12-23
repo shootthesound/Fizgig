@@ -909,9 +909,9 @@ To train on the SFT model, pass its DiT as `--dit` with `--family_option base=sf
 `--family sensenova_u16` trains a LoRA over the generation expert of the 8B MoT checkpoint. It is the one
 family here with no VAE and no separate text encoder: its "latents" are pixel images on a merged 32-patch
 token grid, and the understanding copy that conditions every step lives inside the same file. Both cache
-stages therefore take the checkpoint as `--model`, and the trainer takes it as `--dit`. The GUI's preset is
-rank 16 / alpha 16 on Muon with Adaptive LR over 1e-4 to 2e-4, starting at about 1.4e-4, for 30 epochs at
-0.25 MP, every one saved. Muon matches AdamW's step size, so the usual rates apply; per-image LR and the
+stages therefore take the checkpoint as `--model`, and the trainer takes it as `--dit`. The GUI's default
+preset, Fast, is rank 8 / alpha 8 on Muon with Adaptive LR over 2e-4 to 4e-4, starting at about 2.8e-4, for 30
+epochs at 0.5 MP, every one saved. Muon matches AdamW's step size, so the usual rates apply; per-image LR and the
 loss watch ride with it.
 
 ```bash
@@ -924,16 +924,16 @@ python src/fizgig/families/train.py \
   --dit /models/sensenova_u1.6_8b_mot_int8_convrot.safetensors \
   --output_dir ./output_loras/my_subject \
   --output_name my_subject \
-  --network_dim 16 --network_alpha 16 \
+  --network_dim 8 --network_alpha 8 \
   --optimizer_type muon --learning_rate 1e-4 \
-  --adaptive_lr --adaptive_lr_min 1e-4 --adaptive_lr_max 2e-4 \
+  --adaptive_lr --adaptive_lr_min 2e-4 --adaptive_lr_max 4e-4 \
   --max_train_epochs 30 --save_every_n_epochs 1 --seed 42 \
   --per_image_lr --log_per_image_loss \
   --ema_decay 0.98 --max_grad_norm 1.0 \
   --save_state --save_state_on_train_end --keep_last_n_states 2 \
   --precision int8 \
   --sample_prompts sample_prompts.txt --sample_every_n_epochs 1 \
-  --sample_width 1024 --sample_height 1024 --sample_seed 1234
+  --sample_width 2048 --sample_height 2048 --sample_seed 1234
 ```
 
 `--precision int8` is the build the released checkpoint ships, and the family offers `nf4` beside it

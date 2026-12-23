@@ -90,13 +90,45 @@ def test_the_edit_preset_selects_pair_dataset_mode():
     assert not any(p[1].get("FAMILY_FT") for p in d.presets)
 
 
-def test_the_standard_and_edit_presets_are_rank_16_over_1e4_to_2e4():
-    presets = [(n, p) for n, p in get(KEY).presets if not p.get("FAMILY_SLIDER")]
+def test_the_standard_and_edit_presets_are_rank_16_over_15e5_to_4e4():
+    presets = [(n, p) for n, p in get(KEY).presets if not p.get("FAMILY_SLIDER") and "Fast" not in n]
     assert len(presets) == 2
     for name, p in presets:
         assert "rank 16" in name
         assert (p["NETWORK_DIM"], p["NETWORK_ALPHA"]) == (16, 16)
-        assert (p["ADAPTIVE_LR"], p["ADAPTIVE_LR_MIN"], p["ADAPTIVE_LR_MAX"]) == (True, "1e-4", "2e-4")
+        assert (p["ADAPTIVE_LR"], p["ADAPTIVE_LR_MIN"], p["ADAPTIVE_LR_MAX"]) == (True, "1.5e-4", "4e-4")
+        assert p["ADAPTIVE_LR_MIN"] in form.ADAPTIVE_MIN and p["ADAPTIVE_LR_MAX"] in form.ADAPTIVE_MAX
+
+
+def test_the_default_preset_is_fast_at_rank_8_over_2e4_to_4e4():
+    """The first preset is what a first visit applies. It is the standard one but for its rank and Min LR."""
+    presets = dict(get(KEY).presets)
+    name = next(iter(presets))
+    fast, standard = presets[name], presets["✨ SenseNova U1.6 (rank 16, adaptive LR)"]
+    assert "Fast" in name and "rank 8" in name
+    assert {k: v for k, v in fast.items() if v != standard[k]} == {
+        "NETWORK_DIM": 8, "NETWORK_ALPHA": 8, "ADAPTIVE_LR_MIN": "2e-4"}
+    assert fast["ADAPTIVE_LR"] is True and fast["ADAPTIVE_LR_MAX"] == "4e-4"
+
+
+def test_every_preset_trains_at_half_a_megapixel():
+    assert {p["DATASET_MEGAPIXELS"] for _n, p in get(KEY).presets} == {"0.5"}
+
+
+def test_previews_default_to_2048_and_both_pickers_go_past_it():
+    """The Samples tab opens at 4 MP; it and Studio offer sides up to 4096, in order, all on the model's 32 grid."""
+    from fizgig.web import studio
+    d = get(KEY)
+    rows = {r["key"]: r for s in form.form(d)["sections"] for r in s["rows"] if r and r.get("key")}
+    samples = [rows["SAMPLE_WIDTH"], rows["SAMPLE_HEIGHT"]]
+    assert [r["default"] for r in samples] == ["2048", "2048"]
+    pickers = [[int(c) for c in r["choices"]] for r in samples]
+    pickers.append([int(c) for c in studio.layout(d, {}, lambda prefs, k: "")["sizes"]])
+    for sizes in pickers:
+        assert sizes == sorted(set(sizes)) and sizes[-1] == 4096
+        assert all(n % 32 == 0 for n in sizes)
+        for shape in ((2368, 1760), (2496, 1664), (2720, 1536), (2880, 1440), (3520, 1152)):
+            assert set(shape) <= set(sizes), shape
 
 
 def test_the_edit_form_exposes_five_reference_pictures(tmp_path):

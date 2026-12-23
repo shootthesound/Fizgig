@@ -92,20 +92,21 @@ _ADAPTER = "loras/sensenova_u1.6_8b_mot_8step_lora_bf16.safetensors"
 # second download for this family, since whether the driver's text loader accepts a PE build at all is
 # not known here. Prompt enhancement itself is unmeasured.
 
-def _preset(rank=16, lr=1e-4, adaptive=("1e-4", "2e-4"), epochs=30, mp="0.25", slider=False, edit=False):
+def _preset(rank=16, lr=1e-4, adaptive=("1.5e-4", "4e-4"), epochs=30, mp="0.5", slider=False, edit=False):
     """The Training-tab preset's values, in the standard layer's keys — the shape moss_image.py:39 uses.
 
-    Rank 16 with alpha matching, over the band 1e-4 to 2e-4: rank 32 over 5e-5 to 2e-4, the values this
-    family shipped with in 9.9.9, learned too slowly.
+    Rank 16 with alpha matching, over the band 1.5e-4 to 4e-4: rank 32 over 5e-5 to 2e-4, the values this
+    family shipped with in 9.9.9, learned too slowly. Fast, the default, is rank 8 over 2e-4 to 4e-4, as Krea 2's,
+    Qwen's and Z-Image's fast presets are.
 
     On Muon with Adaptive LR, as every other picture family's preset is: the card run that reached
     likeness was 30 epochs (780 steps) at 0.25 MP, at rank 32 over the lower band. With Adaptive LR on the
-    run starts at the band's geometric mean (about 1.4e-4) and the Learning Rate box is ignored; a slider
+    run starts at the band's geometric mean (about 2.4e-4) and the Learning Rate box is ignored; a slider
     run turns Adaptive LR off and trains at the box's 1e-4. Muon matches AdamW's step size, so the usual
     rates apply (`form.py:1426`). Thirty epochs saved every one is the house
-    pattern, and every epoch is saved to pick from. The size is the run's own, not a larger one: 0.25
-    MP is what reached likeness, it is the repo's house default for the size box, and the memory
-    figures below are measured at it (12.0 GB on INT8 against 12.7 at 1.0 MP).
+    pattern, and every epoch is saved to pick from. The size is 0.5 MP,
+    for more detail than that run's 0.25; the memory figures below were measured either side of it
+    (12.0 GB on INT8 at 0.25 MP, 12.7 at 1.0 MP).
     """
     lo, hi = adaptive
     return {
@@ -142,10 +143,10 @@ SENSENOVA_U16 = FamilyDescription(
     workbench_engine="fizgig.sensenova.workbench:SenseNovaWorkbenchEngine",
 
     # Start warns when a LoRA's rate sits outside this band (launch.py:616). The span is Vimoo's, to the
-    # digit; Fibo 2 carries the same top under a 3e-5 floor. The preset starts inside it — Muon at 1e-4
-    # over the band 1e-4 to 2e-4 — so the check never warns for the preset, and answers a hand-set rate
+    # digit; Fibo 2 carries the same top under a 3e-5 floor. The preset starts inside it — Muon from about
+    # 2.4e-4 over the band 1.5e-4 to 4e-4 — so the check never warns for the preset, and answers a hand-set rate
     # outside the span. "slider" carries the same span, because the rank-8 slider runs on the
-    # same optimizer from the same 1e-4. There is no band for fine-tune — it isn't offered — and none
+    # same optimizer at 1e-4. There is no band for fine-tune — it isn't offered — and none
     # for edit: an edit pair is a LoRA run (launch.py:615's kind is finetune, slider or lora, and an
     # edit pair is neither of the first two), so it takes the lora band.
     start_lr_bands=(("lora", 3.3e-5, 3e-4), ("slider", 3.3e-5, 3e-4)),
@@ -254,8 +255,8 @@ SENSENOVA_U16 = FamilyDescription(
     # (node 42) opens on "4:3 (Standard)" at 4 megapixels, and the template's own note calls that
     # 2368 × 1760 — but that is a resolution preset, not a training-native size, and nothing on this
     # CPU-only box can measure what the model actually wants. CHECKLIST.md: "Native megapixels come from
-    # the model itself, measured or from its author." Unverified, so unset; preview_width and
-    # preview_height stay at their 1024 × 1024 default to match it.
+    # the model itself, measured or from its author." Unverified, so unset. The previews do render at the
+    # released size, 4 megapixels: see preview_width below.
     #
     # train_memory: card peaks measured 2026-12-05 on an RTX PRO 6000 Blackwell (driver 620.73.04) —
     # 12233 MiB at 0.25 MP and 12923 MiB at 1.0 MP with previews on, rounded up to 12.0 and 12.7 GiB.
@@ -387,6 +388,13 @@ SENSENOVA_U16 = FamilyDescription(
     ),
     preview_steps=50,                     # the Quality arm's own numbers (node 47 -> 36): the Samples
     preview_cfg=4.0,                      # tab's Steps and CFG come from here, not from `sampling`
+    # 4 megapixels, the size SenseTime's quick start and ComfyUI's template render at. The larger sides make its
+    # published 4 MP shapes (2368 x 1760, 2496 x 1664, 2720 x 1536, 2880 x 1440, 3520 x 1152) and go on to 4096.
+    # Studio has every 64 up to 4096 as well; every side is a multiple of the model's 32
+    preview_width=2048,
+    preview_height=2048,
+    preview_more_sizes=(1152, 1440, 1664, 1760, 2368, 2496, 2720, 2880, 3072, 3520, 4096),
+    studio_more_sizes=(1440, 1760, 2720, *range(2112, 4097, 64)),
     #                                       (form.py:859, :877), so the arms alone would open the tab at
     #                                       the shared 20 steps / CFG 1 — a config no arm of the
     #                                       reference samples at
@@ -472,11 +480,12 @@ SENSENOVA_U16 = FamilyDescription(
     # thing (the run-length-scaled decay) and stays unmeasured.
     ema_default="0.98",
 
-    # The built-in Training-tab presets. The first is what a first visit to the family applies: a LoRA
-    # over the whole generation expert at every block. The second is the house's slider line: rank 8 on
-    # the family's own optimizer. Edit keeps the first one's rank-16 recipe and switches the dataset mode on;
+    # The built-in Training-tab presets. The first is what a first visit to the family applies: Fast,
+    # a rank-8 LoRA over the whole generation expert at every block. The second is the same at rank 16. The slider
+    # is the house's line: rank 8 on the family's own optimizer. Edit is the rank-16 recipe with the dataset mode on;
     # Fine-tune isn't offered at all, and no preset leaves blocks out.
     presets=(
+        ("✨ SenseNova U1.6 Fast (rank 8, adaptive LR)", _preset(8, adaptive=("2e-4", "4e-4"))),
         ("✨ SenseNova U1.6 (rank 16, adaptive LR)", _preset()),
         # The slider trains at the Learning Rate box's 1e-4: a slider run turns Adaptive LR off, so its band
         # is never used.

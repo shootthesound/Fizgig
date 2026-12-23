@@ -32,13 +32,14 @@ The tokenizer is five small files from [sensenova/SenseNova-U1.6-8B-MoT](https:/
 
 | Preset | Rank | Learning rate | Epochs | Size |
 |---|---|---|---|---|
-| **✨ SenseNova U1.6 (rank 16, adaptive LR)** | 16 / alpha 16 | Adaptive LR 1e-4 to 2e-4 | 30 | 0.25 MP |
-| **✨ SenseNova U1.6 Slider (rank 8, 1e-4)** | 8 / alpha 8 | 1e-4 | 30 | 0.25 MP |
-| **✨ SenseNova U1.6 Edit (rank 16, adaptive LR)** | 16 / alpha 16 | Adaptive LR 1e-4 to 2e-4 | 30 | 0.25 MP |
+| **✨ SenseNova U1.6 Fast (rank 8, adaptive LR)** | 8 / alpha 8 | Adaptive LR 2e-4 to 4e-4 | 30 | 0.5 MP |
+| **✨ SenseNova U1.6 (rank 16, adaptive LR)** | 16 / alpha 16 | Adaptive LR 1.5e-4 to 4e-4 | 30 | 0.5 MP |
+| **✨ SenseNova U1.6 Slider (rank 8, 1e-4)** | 8 / alpha 8 | 1e-4 | 30 | 0.5 MP |
+| **✨ SenseNova U1.6 Edit (rank 16, adaptive LR)** | 16 / alpha 16 | Adaptive LR 1.5e-4 to 4e-4 | 30 | 0.5 MP |
 
-All three train on Muon. With Adaptive LR the run starts at about 1.4e-4 and moves between 1e-4 and 2e-4. Every epoch is saved, so the count is a starting point and you pick the epoch you want.
+Fast is the default. All four train on Muon. With Adaptive LR a run starts between its two rates, at about 2.8e-4 on Fast and 2.4e-4 on the rank 16 presets, and moves within them. Every epoch is saved, so the count is a starting point and you pick the epoch you want.
 
-The slider preset makes a dial between two looks rather than a plain LoRA. It trains at a fixed 1e-4, because Adaptive LR is off for slider runs. The Edit preset uses the first preset's settings and selects the before/after pair-dataset mode.
+The slider preset makes a dial between two looks rather than a plain LoRA. It trains at a fixed 1e-4, because Adaptive LR is off for slider runs. The Edit preset uses the standard rank 16 settings and selects the before/after pair-dataset mode.
 
 - **LoKR is offered** (LoRA (standard) / LoKR (Kronecker), with the LoKR Factor row) — validated: the preset's own settings run with LoKR in place of the plain LoRA came out practically identical, and the saved file validated in ComfyUI (11 Dec 2026).
 - **What the LoRA trains:** the generation side — 42 layers, seven Linears each (attention q/k/v/o and the MLP's gate/up/down), under the `diffusion_model.` prefix ComfyUI's generic loader reads. The understanding side is used for conditioning and never trained.
@@ -62,7 +63,7 @@ Without the Turbo LoRA, previews render at 50 steps with CFG 4 against an empty 
 
 **Fast previews:** the vendor's 8-step Turbo adapter is a Speed-ups entry, fetched with the family. With its strength at 1, the default, the previews render in 8 steps at CFG 1; at 0 they use the 50-step settings above. It is used for previews only, never in your saved LoRA.
 
-Picture sizes should be multiples of 32.
+**Size:** previews render at 2048 × 2048 by default, the 4 megapixels the model is released at. The Samples tab and Studio both go up to 4096 a side, including the model's own 4 MP shapes, such as 2368 × 1760 and 2720 × 1536. Larger pictures take longer and need more memory, so pick a smaller size for quicker previews. On the command line, use multiples of 32.
 
 ## Masks, sliders and edit pairs
 

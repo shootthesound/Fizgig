@@ -92,18 +92,17 @@ _ADAPTER = "loras/sensenova_u1.6_8b_mot_8step_lora_bf16.safetensors"
 # second download for this family, since whether the driver's text loader accepts a PE build at all is
 # not known here. Prompt enhancement itself is unmeasured.
 
-def _preset(rank=32, lr=1e-4, adaptive=("5e-5", "2e-4"), epochs=30, mp="0.25", slider=False, edit=False):
+def _preset(rank=16, lr=1e-4, adaptive=("1e-4", "2e-4"), epochs=30, mp="0.25", slider=False, edit=False):
     """The Training-tab preset's values, in the standard layer's keys — the shape moss_image.py:39 uses.
 
-    Rank 32 with alpha matching, as the community trains this model: ai-toolkit's `sensenova_u16`
-    architecture ships LoRA rank 32 / alpha 32, batch 1 and a 3000-step budget (RunComfy's
-    *SenseNova U1.6 LoRA Training* guide, 30 Nov 2026), and the same rank turns up in the upstream
-    style-training experiments (github.com/OpenSenseNova/SenseNova-U1#325).
+    Rank 16 with alpha matching, over the band 1e-4 to 2e-4: rank 32 over 5e-5 to 2e-4, the values this
+    family shipped with in 9.9.9, learned too slowly.
 
     On Muon with Adaptive LR, as every other picture family's preset is: the card run that reached
-    likeness was 30 epochs (780 steps) at 0.25 MP from 1e-4 over the band 5e-5 to 2e-4. The Learning
-    Rate box holds the value it starts from — the band's geometric mean — and Muon matches AdamW's
-    step size, so the usual rates apply (`form.py:1426`). Thirty epochs saved every one is the house
+    likeness was 30 epochs (780 steps) at 0.25 MP, at rank 32 over the lower band. With Adaptive LR on the
+    run starts at the band's geometric mean (about 1.4e-4) and the Learning Rate box is ignored; a slider
+    run turns Adaptive LR off and trains at the box's 1e-4. Muon matches AdamW's step size, so the usual
+    rates apply (`form.py:1426`). Thirty epochs saved every one is the house
     pattern, and every epoch is saved to pick from. The size is the run's own, not a larger one: 0.25
     MP is what reached likeness, it is the repo's house default for the size box, and the memory
     figures below are measured at it (12.0 GB on INT8 against 12.7 at 1.0 MP).
@@ -144,9 +143,9 @@ SENSENOVA_U16 = FamilyDescription(
 
     # Start warns when a LoRA's rate sits outside this band (launch.py:616). The span is Vimoo's, to the
     # digit; Fibo 2 carries the same top under a 3e-5 floor. The preset starts inside it — Muon at 1e-4
-    # over the band 5e-5 to 2e-4 — so the check never warns for the preset, and answers a hand-set rate
-    # outside the span. "slider" carries the same span, because the rank-8 slider runs the rank-32
-    # preset's own optimizer and rate. There is no band for fine-tune — it isn't offered — and none
+    # over the band 1e-4 to 2e-4 — so the check never warns for the preset, and answers a hand-set rate
+    # outside the span. "slider" carries the same span, because the rank-8 slider runs on the
+    # same optimizer from the same 1e-4. There is no band for fine-tune — it isn't offered — and none
     # for edit: an edit pair is a LoRA run (launch.py:615's kind is finetune, slider or lora, and an
     # edit pair is neither of the first two), so it takes the lora band.
     start_lr_bands=(("lora", 3.3e-5, 3e-4), ("slider", 3.3e-5, 3e-4)),
@@ -474,15 +473,15 @@ SENSENOVA_U16 = FamilyDescription(
     ema_default="0.98",
 
     # The built-in Training-tab presets. The first is what a first visit to the family applies: a LoRA
-    # over the whole generation expert at every block. The second is the same preset at rank 8 — the
-    # house's slider line, on the family's own optimizer and rate. Edit keeps that rank-32 recipe and
-    # switches the dataset mode on; Fine-tune isn't offered at all, and no preset leaves blocks out.
+    # over the whole generation expert at every block. The second is the house's slider line: rank 8 on
+    # the family's own optimizer. Edit keeps the first one's rank-16 recipe and switches the dataset mode on;
+    # Fine-tune isn't offered at all, and no preset leaves blocks out.
     presets=(
-        ("✨ SenseNova U1.6 (rank 32, full model)", _preset()),
-        # The slider is the rank-32 preset at rank 8 with the slider switch on: same optimizer, same
-        # adaptive band, same rate — which is why start_lr_bands' "slider" span is the lora span.
-        ("✨ SenseNova U1.6 Slider (rank 8, 1e-4)", _preset(8, slider=True)),
-        ("✨ SenseNova U1.6 Edit (rank 32, full model)", _preset(edit=True)),
+        ("✨ SenseNova U1.6 (rank 16, adaptive LR)", _preset()),
+        # The slider trains at the Learning Rate box's 1e-4: a slider run turns Adaptive LR off, so its band
+        # is never used.
+        ("✨ SenseNova U1.6 Slider (rank 8, 1e-4)", _preset(8, adaptive=("5e-5", "2e-4"), slider=True)),
+        ("✨ SenseNova U1.6 Edit (rank 16, adaptive LR)", _preset(edit=True)),
     ),
 
     # The released editor accepts five reference pictures in total: the before-picture and up to four

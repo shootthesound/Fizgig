@@ -32,13 +32,13 @@ The tokenizer is five small files from [sensenova/SenseNova-U1.6-8B-MoT](https:/
 
 | Preset | Rank | Learning rate | Epochs | Size |
 |---|---|---|---|---|
-| **✨ SenseNova U1.6 (rank 32, full model)** | 32 / alpha 32 | Adaptive LR 5e-5 to 2e-4 | 30 | 0.25 MP |
-| **✨ SenseNova U1.6 Slider (rank 8, 1e-4)** | 8 / alpha 8 | Adaptive LR 5e-5 to 2e-4 | 30 | 0.25 MP |
-| **✨ SenseNova U1.6 Edit (rank 32, full model)** | 32 / alpha 32 | Adaptive LR 5e-5 to 2e-4 | 30 | 0.25 MP |
+| **✨ SenseNova U1.6 (rank 16, adaptive LR)** | 16 / alpha 16 | Adaptive LR 1e-4 to 2e-4 | 30 | 0.25 MP |
+| **✨ SenseNova U1.6 Slider (rank 8, 1e-4)** | 8 / alpha 8 | 1e-4 | 30 | 0.25 MP |
+| **✨ SenseNova U1.6 Edit (rank 16, adaptive LR)** | 16 / alpha 16 | Adaptive LR 1e-4 to 2e-4 | 30 | 0.25 MP |
 
-Muon with Adaptive LR, as every other picture family's preset is: the run that reached likeness was 30 epochs (780 steps) at 0.25 MP on a 26-picture set, over the band 5e-5 to 2e-4. Every epoch is saved, so the count is a starting point and you pick the epoch you want.
+All three train on Muon. With Adaptive LR the run starts at about 1.4e-4 and moves between 1e-4 and 2e-4. Every epoch is saved, so the count is a starting point and you pick the epoch you want.
 
-The slider preset is the same recipe at rank 8 with the slider switch on: a dial between two looks rather than a plain LoRA. The Edit preset keeps rank 32 and selects the before/after pair-dataset mode. Both use the same optimizer and rate.
+The slider preset makes a dial between two looks rather than a plain LoRA. It trains at a fixed 1e-4, because Adaptive LR is off for slider runs. The Edit preset uses the first preset's settings and selects the before/after pair-dataset mode.
 
 - **LoKR is offered** (LoRA (standard) / LoKR (Kronecker), with the LoKR Factor row) — validated: the preset's own settings run with LoKR in place of the plain LoRA came out practically identical, and the saved file validated in ComfyUI (11 Dec 2026).
 - **What the LoRA trains:** the generation side — 42 layers, seven Linears each (attention q/k/v/o and the MLP's gate/up/down), under the `diffusion_model.` prefix ComfyUI's generic loader reads. The understanding side is used for conditioning and never trained.

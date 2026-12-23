@@ -87,8 +87,16 @@ def test_the_edit_preset_selects_pair_dataset_mode():
     name, preset = edits[0]
     assert "Edit" in name
     assert preset["NETWORK_TYPE"] == "LoRA (standard)"
-    assert preset["NETWORK_DIM"] == 32
     assert not any(p[1].get("FAMILY_FT") for p in d.presets)
+
+
+def test_the_standard_and_edit_presets_are_rank_16_over_1e4_to_2e4():
+    presets = [(n, p) for n, p in get(KEY).presets if not p.get("FAMILY_SLIDER")]
+    assert len(presets) == 2
+    for name, p in presets:
+        assert "rank 16" in name
+        assert (p["NETWORK_DIM"], p["NETWORK_ALPHA"]) == (16, 16)
+        assert (p["ADAPTIVE_LR"], p["ADAPTIVE_LR_MIN"], p["ADAPTIVE_LR_MAX"]) == (True, "1e-4", "2e-4")
 
 
 def test_the_edit_form_exposes_five_reference_pictures(tmp_path):

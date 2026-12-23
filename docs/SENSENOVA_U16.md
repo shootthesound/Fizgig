@@ -67,7 +67,7 @@ Without the Turbo LoRA, previews render at 50 steps with CFG 4 against an empty 
 
 ## Masks, sliders and edit pairs
 
-**Masked training is on.** A mask is the picture's own `-masklabel.png` stretched onto the cached picture: U1.6 has no VAE, so there is no latent factor to reconcile and the mask is picture-resolution, and the driver weights the velocity MSE with it through the shared weighted loss. See [Masked training](MASKED_TRAINING.md).
+**Masked training is on.** A mask is the picture's own `-masklabel.png` stretched onto the cached picture: U1.6 has no VAE, so there is no latent factor to reconcile and the mask is picture-resolution, and the driver weights the velocity MSE with it through the shared weighted loss. **Reduce the background sent through the model** works here too, at Batch size 1: it saves most when the subject is small in the frame, and more at 1 MP than at the presets' 0.5 MP. See [Masked training](MASKED_TRAINING.md).
 
 **Slider LoRAs are on**, through the rank-8 preset above and the pair weighting the training loss needs.
 

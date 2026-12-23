@@ -323,6 +323,7 @@ SENSENOVA_U16 = FamilyDescription(
     # picker lands with it rather than after it: form.py:566 builds that row for every family
     # offering masked training, and a refusal there would be a box that dies mid-run.
     masked_training=True,
+    background_thinning=True,         # Background kept: sensenova/driver.py _kept_loss
     # network_types: LoKR is on offer alongside the plain LoRA, on the shared machinery alone — the
     # format is dotted with the `diffusion_model.` prefix, so a LoKR file takes the LyCORIS standard
     # stems (no kohya special case). The parity gap that kept it at the default closed on 11 Dec 2026:

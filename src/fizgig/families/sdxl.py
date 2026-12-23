@@ -141,6 +141,7 @@ SDXL = FamilyDescription(
                        "noise (Peter, 5 Oct 2026)",
         "activation_cache": "not built yet (6 Nov 2026 ability audit): the UNet's blocks need the step-1 replay hook",
         "int8_attention": "not built yet (6 Nov 2026 ability audit): SDXL's attention doesn't go through attend()",
+        "background_thinning": "a UNet: its convolutions need the whole picture, so no token can be left out",
     },
     # Slider LoRAs (prompt pairs, or before/after photo pairs): epsilon prediction works as Concept Sliders' SDXL
     # recipe does - the target is built from the UNet's own predictions (families/train.py)

@@ -4537,6 +4537,7 @@ function imageLossToCaptions(im) {
         return;
       }
       $("capSearch").value = name.replace(/\.[^.]+$/, "");
+      $("capBlankFilter").value = $("capLossFilter").value = "";       // a filter left on would hide the picture
       S.cap.page = 0;
       showTab("captions");
     }});
@@ -10900,8 +10901,19 @@ async function loadCaptions() {
   S.cap.items = r.items;                      // the pictures, then the largest detail crops (it.crop: their folder)
   // the loss watch's verdicts for these pictures, from the run training on this folder or its last run with a log
   S.cap.loss = await api(`/api/captions/loss?folder=${encodeURIComponent(capFolder())}`).catch(() => ({items: {}}));
+  capBlankFilterFill();
   capLossFilterFill();
   renderCaptions();
+}
+
+// the Captions filter (above Loss watch): the files still to caption, with their count; greyed out, and back on All
+// files, when every file has one (#475). Counted when the captions load, so a file you just captioned stays on show
+const capBlank = (i) => !(i.caption || "").trim();
+function capBlankFilterFill() {
+  const sel = $("capBlankFilter"), n = S.cap.items.filter(capBlank).length;
+  sel.options[1].textContent = `Without a caption (${n})`;
+  sel.disabled = !n;
+  if (!n) sel.value = "";
 }
 
 // the Loss watch filter (between Sort and View): All pictures, then each verdict the pictures here have, worst
@@ -10973,6 +10985,8 @@ function renderCaptions() {
   const q = capQuery();
   const all = S.cap.items;
   let items = q ? all.filter((i) => i.name.toLowerCase().includes(q) || (i.caption || "").toLowerCase().includes(q)) : all;
+  const bf = $("capBlankFilter").value;          // the Captions filter: the files still to caption
+  if (bf) items = items.filter(capBlank);
   const lf = $("capLossFilter").value;           // the Loss watch filter: one verdict's pictures
   if (lf) items = items.filter((i) => ((((S.cap.loss || {}).items || {})[capLossKey(i)] || {}).verdict || "mid") === lf &&
     ((S.cap.loss || {}).items || {})[capLossKey(i)]);
@@ -10988,14 +11002,14 @@ function renderCaptions() {
   }
   const pages = Math.max(1, Math.ceil(items.length / CAP_PAGE));
   S.cap.page = Math.min(S.cap.page, pages - 1);
-  const missing = all.filter((i) => i.caption === null).length;
+  const missing = all.filter(capBlank).length;
   // Add text's Every line choice: only where some caption has several lines
   const multi = all.filter((i) => capLines(i.caption) > 1).length;
   $("frEachLineRow").hidden = !multi;
   if (!multi) $("frEachLine").checked = false;
   capLinesWarn();
   $("captionsSummary").textContent = `${all.length} files${missing ? `, ${missing} without a caption` : ""}` +
-    (q || lf ? ` · ${items.length} match` : "") + (pages > 1 ? ` · page ${S.cap.page + 1} of ${pages}` : "");
+    (q || bf || lf ? ` · ${items.length} match` : "") + (pages > 1 ? ` · page ${S.cap.page + 1} of ${pages}` : "");
   $("capPrev").disabled = S.cap.page === 0; $("capNext").disabled = S.cap.page >= pages - 1;
   host.classList.toggle("captions-as-table", $("capView").value === "table");
   if ($("capView").value === "table") {
@@ -11373,6 +11387,7 @@ function wireCaptions() {
   $("frApply").addEventListener("click", held($("frApply"), () => findReplace(true)));
   $("capSearch").addEventListener("input", debounce(() => { S.cap.page = 0; renderCaptions(); }, 250));
   $("capSort").addEventListener("change", () => { S.cap.page = 0; renderCaptions(); });
+  $("capBlankFilter").addEventListener("change", () => { S.cap.page = 0; renderCaptions(); });
   $("capLossFilter").addEventListener("change", () => { S.cap.page = 0; renderCaptions(); });
   $("captionsGrid").addEventListener("mouseover", capLossTip);       // a loss-watch pill's words, on hover
   $("captionsGrid").addEventListener("mouseleave", capLossTip);

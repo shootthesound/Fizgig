@@ -6600,7 +6600,8 @@ function prepTest() {
 // A different training folder picked on Start: its subjects (one subject, an ordinary LoRA) and regularisation
 // sets start over for every model, instead of the last run's carrying into a new training (Peter, 4 Dec 2026). The
 // same list as families/form.py's FOLDER_KEYS; the server clears every model's saved copy too.
-const FOLDER_KEYS = ["FAMILY_SUBJECTS", "FAMILY_MULTICONCEPT", "FAMILY_CONCEPT_COUNT", "FAMILY_CONCEPT_DIR",
+const FOLDER_KEYS = ["FAMILY_SUBJECT_FIX", "FAMILY_DOP_TRIGGER", "FAMILY_DOP_CLASS", "FAMILY_SUBJECT_KIND",
+  "FAMILY_SUBJECTS", "FAMILY_MULTICONCEPT", "FAMILY_CONCEPT_COUNT", "FAMILY_CONCEPT_DIR",
   "FAMILY_CONCEPT_DIR3", "FAMILY_CONCEPT_DIR4", "FAMILY_CONCEPT_BALANCE", "FAMILY_SUBJECT_KIND2",
   "FAMILY_SUBJECT_KIND3", "FAMILY_SUBJECT_KIND4", "FAMILY_DOP_TRIGGER2", "FAMILY_DOP_CLASS2",
   "FAMILY_DOP_TRIGGER3", "FAMILY_DOP_CLASS3", "FAMILY_DOP_TRIGGER4", "FAMILY_DOP_CLASS4",

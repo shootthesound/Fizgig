@@ -254,9 +254,10 @@ CONCEPT_COUNTS = ("2 subjects", "3 subjects", "4 subjects")
 # What belongs to one training's dataset, back to its defaults for every model when a different training folder is
 # picked on Start: the Subjects card (one subject, an ordinary LoRA) and the regularisation sets. A new training
 # doesn't start with the last run's other subjects, Isolation and regularisation folder (Peter, 4 Dec 2026: a run
-# trained two old subject folders and a regularisation set nobody could see on the closed cards). Subject 1's
-# trigger word and class stay: they describe the training folder. web/static/app.js holds the same list.
-FOLDER_KEYS = ("FAMILY_SUBJECTS", "FAMILY_MULTICONCEPT", "FAMILY_CONCEPT_COUNT", "FAMILY_CONCEPT_DIR",
+# trained two old subject folders and a regularisation set nobody could see on the closed cards). Subject 1's typed
+# corrections go too: they described the old folder, and overrule the word read from the new one's captions even
+# with their boxes hidden. web/static/app.js holds the same list.
+FOLDER_KEYS = ("FAMILY_SUBJECT_FIX", "FAMILY_DOP_TRIGGER", "FAMILY_DOP_CLASS", "FAMILY_SUBJECT_KIND", "FAMILY_SUBJECTS", "FAMILY_MULTICONCEPT", "FAMILY_CONCEPT_COUNT", "FAMILY_CONCEPT_DIR",
                 "FAMILY_CONCEPT_DIR3", "FAMILY_CONCEPT_DIR4", "FAMILY_CONCEPT_BALANCE", "FAMILY_SUBJECT_KIND2",
                 "FAMILY_SUBJECT_KIND3", "FAMILY_SUBJECT_KIND4", "FAMILY_DOP_TRIGGER2", "FAMILY_DOP_CLASS2",
                 "FAMILY_DOP_TRIGGER3", "FAMILY_DOP_CLASS3", "FAMILY_DOP_TRIGGER4", "FAMILY_DOP_CLASS4",

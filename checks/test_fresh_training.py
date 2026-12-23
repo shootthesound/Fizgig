@@ -21,8 +21,7 @@ def _js_keys():
 def test_the_page_and_the_server_reset_the_same_settings():
     assert _js_keys() == form.FOLDER_KEYS
     assert all(k in form.DEFAULTS for k in form.FOLDER_KEYS)
-    for keep in ("FAMILY_DOP_TRIGGER", "FAMILY_DOP_CLASS", "FAMILY_SUBJECT_KIND", "LEARNING_RATE"):
-        assert keep not in form.FOLDER_KEYS                     # subject 1 and everything else stay
+    assert "LEARNING_RATE" not in form.FOLDER_KEYS              # what isn't the folder's stays
 
 
 def test_the_saved_settings_come_back_as_one_subject_and_off():
@@ -36,7 +35,7 @@ def test_the_saved_settings_come_back_as_one_subject_and_off():
     assert saved["krea2"]["FAMILY_CONCEPT_DIR"] == "S:/a"              # a new dict, the saved one untouched
     assert fresh["note"] == "kept" and fresh["klein"] == {"NETWORK_DIM": 16}
     k = fresh["krea2"]
-    assert k["FAMILY_DOP_TRIGGER"] == "zwxem" and k["LEARNING_RATE"] == "3e-4"
+    assert k["LEARNING_RATE"] == "3e-4"
     desc = get("krea2")
     values = {**form.DEFAULTS, **k, "MASKED_TRAINING": False}
     st = {**values, "image_folder": "", "multiconcept": bool(values.get("FAMILY_MULTICONCEPT")),
@@ -44,6 +43,17 @@ def test_the_saved_settings_come_back_as_one_subject_and_off():
     assert not launch.multi_person_on(desc, st) and not values["FAMILY_MULTICONCEPT"]
     assert not values["FAMILY_REG_ON"] and values["FAMILY_REG_DIR"] == "" and values["FAMILY_FT_REG_DIR"] == ""
     assert values["FAMILY_SUBJECTS"] == form.SUBJECT_COUNTS[0] and values["FAMILY_PEOPLE_MODE"] == form.PEOPLE_MODES[0]
+
+
+def test_the_last_folders_correction_does_not_train_the_new_folder():
+    """Subject 1's typed trigger word overrules the captions' own, with its box hidden too (Correct a trigger word
+    unticked): kept from the last folder, the new person trained as "oldwordman"."""
+    typed = {"FAMILY_SUBJECT_FIX": True, "FAMILY_DOP_TRIGGER": "oldword", "FAMILY_DOP_CLASS": "man",
+             "FAMILY_SUBJECT_KIND": "An animal or thing"}
+    k = form.fresh_training({"moss_image": {**form.DEFAULTS, **typed}})["moss_image"]
+    st = {**form.DEFAULTS, **k, "FAMILY_DOP": True, "DOP_FOLDER_TRIGGER": "newbie"}
+    assert launch.dop_rules(st)[0] == ["newbie"]
+    assert all(st[key] == form.DEFAULTS[key] for key in typed)
 
 
 def test_the_server_and_the_folder_box_call_it():

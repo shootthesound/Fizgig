@@ -809,7 +809,9 @@ def _render_previews(driver, dit, net, vae, encoded, out_dir, epoch, *, output_n
     these LoRA strengths, same seed, saved beside it as <...>_s<strength x100>.png (_s050 = 0.5)."""
     os.makedirs(out_dir, exist_ok=True)
     ts = datetime.datetime.now().strftime("%Y%m%d%H%M%S")
-    device = next(iter(dit.parameters())).device
+    # the first parameter on the card, not simply the first: a speed LoRA waits on the CPU between previews, and on a
+    # base whose int8 codes aren't parameters it is the first one - a parked model was then "put back" on the CPU
+    device = next((p.device for p in dit.parameters() if p.device.type != "cpu"), torch.device("cpu"))
     if torch.cuda.is_available():
         # the step's activations are freed but still cached (a batch with checkpointing off leaves ~18 GB reserved on
         # SDXL x 8): handed back first, the preview peaks at the larger of training and itself, not their sum

@@ -282,18 +282,52 @@ With a run training, captioning only starts if the card has room for it beside t
 
 ## Stream Deck
 
-Fizgig can run an Elgato Stream Deck plugged into the computer it runs on (the 15-key Stream Deck and MK.2, and the 32-key XL), with no Elgato software. Tick **Use my Stream Deck** in Preferences. Fizgig takes over the whole deck while it's on. While the Elgato Stream Deck app is running, Fizgig leaves the deck to it and Preferences says so; quit Elgato's app (its tray icon > Quit) and Fizgig takes the deck within a few seconds. Untick to give the deck back.
+Fizgig can run an Elgato Stream Deck plugged into the computer it runs on, with no Elgato software. In **Preferences > Stream Deck**, switch your deck on. Fizgig takes over the whole deck while it's on; switch it off to give the deck back. Several decks can be on at once, each with its own setup.
 
-- **It follows the page:** switch tabs with the mouse and the deck goes to that tab's page (Training, Samples or Studio), or Home for a tab without one.
-- **Home:** a key for every tab (pressing one also switches this page to that tab), the run's status as a progress ring, the newest preview and the GPU's temperature and memory.
-- **Training:** the epoch, loss with a sparkline, time left and speed; Start (or Resume), Pause, Stop, Sample now and Save now; the newest preview, the GPU, the queue (press to start the next run), and keys to Samples and Runs. **Stop is hold-to-stop**: a ring fills while you hold it, and a tap does nothing.
-- **Samples:** the newest preview of each prompt (tap one to put it on the bottom-left key), Sample now, and the newest preview overall.
-- **Studio:** works the Studio tab on screen (the deck's Studio key opens it there; load your LoRA with the page's Start or the deck's Start key). The top row has Baseline (tap it, or the bottom-left key, to switch that key between Baseline and Tweaked), Undo, Redo and Lucky. The bottom-left key is the picture: a ring turns on it while Tweaked renders, and it flashes when a new one lands. The middle row is one slider group at a time: − and + move it by 0.05 (hold to keep going), the key between shows its value, tap it to turn the group off or on, and hold it to put the group back to 1. The arrows step to the previous and next group, and each one names the group it goes to. On Klein the groups are Style+Comp, Style/ID, Identity, ID/Detail and Details; on other models they're the block groups, with long ones split into runs of about ten blocks. − and + move every block in the group by the same step, so the group keeps its shape. The bottom row has the picture, Freeze (or Unfreeze), and Groups / Blocks, which switches to one block at a time and, with a donor loaded, to the donor's sliders. **Hold to reset** puts every slider back to 1; **hold to save** saves the repaired LoRA under the name on screen. A green wave means it's saved; if that name is taken, the page asks.
-- **Hold the bottom-left key** (on every page it's the picture) to see it across the whole deck; let go to come back. While you hold it, the bottom row's other four keys move the picture left, right, up and down (to see what a gap between keys hides), the top-right key zooms in and the key under it zooms out. In Studio, the top-left key swaps between Baseline and Tweaked at the same zoom and place, so you can flick between them on a detail.
+While the Elgato Stream Deck app is running, Fizgig leaves the deck to it and Preferences says so. Quit Elgato's app (its tray icon > Quit) and Fizgig takes the deck within a few seconds.
+
+It has been tried on the 15-key Stream Deck. The MK.2, XL, +, Neo and Mini are written from their documented protocol and not yet tried on real ones; Preferences says so beside one of these.
+
+### Choosing what your keys do
+
+**Shows** picks a setup. **Fizgig's own** has pages for Training, Samples and Studio and a key for every tab, and fits itself to any size of deck. **Just training** is a single page that never changes.
+
+**Customise** opens the editor. Your deck shows each change as you make it, and pressing a key on the deck picks that key in the editor.
+
+- **Click a key**, then choose what it does from the list, or search it. Give it your own label, icon and colour, or make it need a hold.
+- **Drag** one key onto another to swap them; hold Ctrl to copy. Delete clears a key. Ctrl+Z undoes.
+- **Pages** are on the left: add, copy, rename, reorder or delete them, and choose a Fizgig tab for a page to open with. If no key leads to a page, the editor offers to add one.
+- A deck with dials shows them under the keys, set the same way.
+- **Try it** runs the setup on screen with a made-up run, so nothing real happens.
+- Changes save as you go. Changing one of Fizgig's own makes your own copy and leaves the original alone. **Export** and **Import** share a setup as a file. A setup made for another size of deck is offered refitted to yours.
+
+### Fizgig's own setup
+
+- **It follows the page:** switch tabs with the mouse and the deck goes to that tab's page (Training, Samples or Studio), or Home for a tab without one. A setup of your own can turn this off.
+- **Home:** a key for every tab, the run's status as a progress ring, the newest preview and the GPU's temperature and memory.
+- **Training:** the epoch, loss with a small chart, time left and speed; Start (or Resume), Pause, Stop, Sample now and Save now; the newest preview, the GPU, the queue (press to start the next run), and keys to Samples and Runs. **Stop is hold-to-stop**: a ring fills while you hold it, and a tap does nothing. That holds in every setup.
+- **Samples:** the newest preview of each prompt (tap one to put it on the bottom-left key), Sample now, and keys to step the preview back and forward through the epochs.
+- **Studio:** works the Studio tab on screen. The bottom-left key is the picture: tap it to switch between Baseline and Tweaked; it flashes when a new render lands. The middle row is one slider group at a time: − and + move it by 0.05 (hold to keep going), the key between shows its value, tap it to turn the group off or on, and hold it to put it back to 1. The arrows step between groups. The rest are Undo, Redo, Lucky, Freeze, Groups / Blocks (single blocks, and a donor's sliders when one is loaded), and Reset and Save, which both need a hold. The 32-key layout shows seven sliders at once.
+- **Hold a picture key** to see it across the whole deck; let go to come back. While you hold it, other keys move the picture and zoom in and out. In Studio, the top-left key swaps between Baseline and Tweaked at the same zoom and place.
 - When a run finishes, a green wave crosses the deck and its last preview fills it for a few seconds. A failed run turns the status key red.
-- After ten quiet minutes the deck dims; your first press only wakes it. Brightness is set in Preferences.
+- After ten quiet minutes the deck dims and your first press only wakes it. The brightness and the time are in Preferences.
 
 On Linux, the deck needs a udev rule allowing your user to open it (the Stream Deck's USB vendor is `0fd9`).
+
+### A phone or tablet as a deck
+
+**Use a phone or tablet** in Preferences > Stream Deck shows a code to scan. The phone needs to reach this Fizgig over your network, the same as opening Fizgig itself on it. Pick the setup and the number of keys at the bottom of its screen; **Full screen** hides the browser. It keeps its own choice, runs alongside a real deck, and works with no deck at all.
+
+## Status screen
+
+On Windows, a spare monitor can show the run by itself: progress, loss, previews and the GPU, with buttons to tap on a touchscreen or click. In **Preferences > Status screen**, switch a monitor on. Fizgig covers the whole of it until you switch it off.
+
+- **Shows** picks a layout: Status (wide or tall), Previews, or Studio, with Baseline and Tweaked side by side and sliders you drag.
+- **Customise** opens the editor. Drag a card to move it and its corner to size it; add cards, or any of the keys a deck can have, from the list. Give them a title and a colour, and use a finer grid for more precise places. The monitor changes as you do, if it's switched on.
+- **Hold a picture** to fill the screen with it. Stop needs a hold here too.
+- Saving, sharing and Fizgig's own layouts work as they do for a deck.
+
+To add hardware Fizgig doesn't know, or write a setup by hand, see [Fizgig's hardware layer](HARDWARE_LAYER.md).
 
 ## Edit LoRA previews
 

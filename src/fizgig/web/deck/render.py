@@ -220,6 +220,31 @@ def icon(d, name, cx, cy, r, col):
             y = cy - r * .5 + i * r * .45
             d.polygon([(cx, y - r * .3), (cx + r * .8, y), (cx, y + r * .3), (cx - r * .8, y)],
                       outline=col, fill=mix(col, BG, .55) if i == 0 else None, width=max(1, w // 2))
+    elif name == "clock":
+        d.ellipse([cx - r * .8, cy - r * .8, cx + r * .8, cy + r * .8], outline=col, width=w)
+        d.line([(cx, cy - r * .48), (cx, cy), (cx + r * .36, cy + r * .2)], fill=col, width=w, joint="curve")
+    elif name in ("gear", "sun"):                 # a ring with teeth, or rays
+        n, a0, a1 = (8, .55, .92) if name == "gear" else (8, .72, 1.0)
+        for i in range(n):
+            t = math.tau * i / n
+            d.line([(cx + math.cos(t) * r * a0, cy + math.sin(t) * r * a0), (cx + math.cos(t) * r * a1, cy + math.sin(t) * r * a1)],
+                   fill=col, width=int(w * (2.0 if name == "gear" else 1.0)))
+        if name == "gear":
+            d.ellipse([cx - r * .62, cy - r * .62, cx + r * .62, cy + r * .62], outline=col, width=int(w * 1.7))
+        else:
+            d.ellipse([cx - r * .46, cy - r * .46, cx + r * .46, cy + r * .46], fill=col)
+    elif name == "moon":                          # a crescent, as one shape
+        out = [(cx + r * .8 * math.cos(t), cy + r * .8 * math.sin(t)) for t in (math.radians(a) for a in range(40, 311, 6))]
+        inner = [(cx + r * .42 + r * .66 * math.cos(t), cy + r * .66 * math.sin(t)) for t in (math.radians(a) for a in range(262, 97, -6))]
+        d.polygon(out + inner, fill=col)
+    elif name == "tag":
+        d.polygon([(cx - r * .8, cy - r * .5), (cx + r * .2, cy - r * .5), (cx + r * .85, cy), (cx + r * .2, cy + r * .5),
+                   (cx - r * .8, cy + r * .5)], fill=col)
+        d.ellipse([cx + r * .16, cy - r * .13, cx + r * .42, cy + r * .13], fill=BG)
+    elif name == "wrench":
+        d.line([(cx - r * .55, cy + r * .6), (cx + r * .25, cy - r * .2)], fill=col, width=w * 2)
+        d.ellipse([cx - r * .75, cy + r * .4, cx - r * .35, cy + r * .8], fill=col)
+        d.arc([cx - r * .1, cy - r * .85, cx + r * .85, cy + r * .1], 0, 270, fill=col, width=int(w * 1.7))
     elif name == "spark4":
         d.polygon([(cx, cy - r), (cx + r * .22, cy - r * .22), (cx + r, cy), (cx + r * .22, cy + r * .22),
                    (cx, cy + r), (cx - r * .22, cy + r * .22), (cx - r, cy), (cx - r * .22, cy - r * .22)], fill=col)
@@ -441,3 +466,52 @@ def hold_ring(px, frac, text="Hold to stop", col=DANGER, icon_name="stop"):
     icon(d, icon_name, W // 2, int(W * .35), int(W * .13), TEXT)
     label(d, px, text, TEXT, size=9)
     return finish(im, px)
+
+
+def pressed(im):
+    """A key's picture while its press flashes."""
+    return Image.blend(im, Image.new("RGB", im.size, (255, 255, 255)), 0.28)
+
+
+def message(px, text, col):
+    """A few words over a key, on up to three short lines."""
+    im, dr = canvas(px, top=mix(BG, col, .45))
+    lines = [""]
+    for w in text.split():
+        if len(lines[-1]) + len(w) > 10 and lines[-1]:
+            lines.append(w)
+        else:
+            lines[-1] = (lines[-1] + " " + w).strip()
+    W, lines = px * S, lines[:3]
+    for i, ln in enumerate(lines):
+        label(dr, px, ln, TEXT, y=int(W * (.5 + (i - (len(lines) - 1) / 2) * .22)), size=11, kind="bold")
+    return finish(im, px)
+
+
+def dial_strip(w, h, dials):
+    """The strip above a deck's dials: for each, its name, its value and a bar (a dial with nothing on it is left
+    dark)."""
+    W, H, n = w * 2, h * 2, max(1, len(dials))
+    im = Image.new("RGB", (W, H), BG)
+    d = ImageDraw.Draw(im)
+    for i, one in enumerate(dials):
+        x0, x1 = W * i // n, W * (i + 1) // n
+        if i:
+            d.line([(x0, H * .18), (x0, H * .82)], fill=mix(BG, TEXT, .14), width=2)
+        if one is None:
+            continue
+        cx, room = (x0 + x1) // 2, (x1 - x0) * .86
+        for text, y, size, col, kind in ((one.name, .22, .2, mix(one.colour, TEXT, .4), "semi"), (one.value, .54, .34, TEXT, "bold")):
+            size = int(H * size)
+            f = font(kind, size)
+            while d.textlength(text, font=f) > room and size > 12:
+                size -= 2
+                f = font(kind, size)
+            while d.textlength(text, font=f) > room and len(text) > 2:
+                text = text[:-2] + "\u2026"
+            d.text((cx, H * y), text, font=f, fill=col, anchor="mm")
+        if one.frac is not None:
+            a, b, y, t = x0 + (x1 - x0) * .12, x1 - (x1 - x0) * .12, H * .85, max(3, H // 34)
+            d.rounded_rectangle([a, y - t, b, y + t], t, fill=mix(BG, TEXT, .14))
+            d.rounded_rectangle([a, y - t, max(a + 2 * t, a + (b - a) * max(0.0, min(1.0, one.frac))), y + t], t, fill=one.colour)
+    return im.resize((w, h), Image.LANCZOS)

@@ -9,8 +9,8 @@
     {"control": "gpu",        "at": [3, 6, 3, 1]},
     {"control": "time_left",  "at": [3, 7, 3, 1]},
     {"control": "loss",       "at": [0, 8, 6, 2]},
-    {"control": "start",      "at": [0, 10, 2, 2]},
-    {"control": "pause",      "at": [2, 10, 2, 2]},
-    {"control": "stop",       "at": [4, 10, 2, 2]}
+    {"do": "start",           "at": [0, 10, 2, 2]},
+    {"do": "pause",           "at": [2, 10, 2, 2]},
+    {"do": "stop",            "at": [4, 10, 2, 2]}
   ]
 }

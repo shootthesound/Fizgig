@@ -1,14 +1,15 @@
-"""What Fizgig can show and do on a screen: the controls a layout places (hal/layouts.py, hal/panel.py). A control
-draws itself at whatever size its rectangle is, says when it needs drawing again (sig), and says what a tap does.
-Fizgig owns this list; a layout only picks from it and places them, so no layout can make Stop a one-tap accident
-(hold_s is the control's, not the layout's).
+"""The cards a status screen can show: what a layout places beside a deck's keys (hal/layouts.py, hal/panel.py). A card
+draws itself at whatever size its rectangle is and says when it needs drawing again (sig); one can take a tap or a
+finger dragged over it. The buttons (Start, Stop, ...) are keys (hal/keys.py), the same on a screen as on a deck.
 
-ctx (the panel's context for one tick): ctx.run (the feed's run dict), ctx.feed (hal/feed.py), ctx.now."""
+ctx (the panel's context for one tick): ctx.run (the feed's run dict), ctx.feed (hal/feed.py), ctx.now, and
+ctx.title(default) / ctx.colour(default): the layout's own title and colour for this card."""
 import os
 import time
 
 from PIL import Image, ImageDraw
 
+from fizgig.hal.keys import epoch_name, prompt_name, slider_value, speed_words, targets
 from fizgig.web.deck import render as R
 
 CONTROLS = {}
@@ -21,8 +22,12 @@ def control(cls):
 
 class Control:
     key = ""
-    label = ""               # its name in a layout editor
-    hold_s = 0.0             # above 0: it fires only after being held this long (its ring fills meanwhile)
+    label = ""               # its name in the editor
+    hint = ""                # what it shows, in a sentence
+    size = (4, 2)            # the cells it takes on a 16 x 9 grid when it is first put down
+    plain = False            # it is all picture: no colour of its own to choose
+    can_tap = False          # tap() does something
+    drags = False            # drag() follows a finger
 
     def sig(self, ctx):
         """Anything hashable that changes when the control's picture should."""
@@ -31,13 +36,17 @@ class Control:
     def draw(self, w, h, ctx):
         return panel(w, h)[0]
 
-    def enabled(self, ctx):
-        """False: drawn dimmed, and a tap does nothing."""
-        return True
-
     def tap(self, ctx):
-        """What a tap (or a completed hold) does: None, or (ok, a few words to show on the control)."""
+        """What a tap does: None, or (ok, a few words to show on the card)."""
         return None
+
+    def full(self, ctx):
+        """The picture that fills the screen while the card is held ("" = none)."""
+        return ""
+
+    def drag(self, ctx, x, y, w, h, phase):
+        """A finger at x, y of the card's w x h: "down", "move" or "up". True on "down" takes it over."""
+        return False
 
 
 # ---- drawing helpers: a rounded card on the deep background, text sized to the card -----------------------------------
@@ -72,10 +81,6 @@ def text(d, xy, s, size, col=R.TEXT, kind="semi", anchor="mm", max_w=None):
     d.text(xy, s, font=f, fill=col, anchor=anchor)
 
 
-def dimmed(im):
-    return Image.blend(im, Image.new("RGB", im.size, R.BG), 0.55)
-
-
 def square(w, h, tile):
     """A square key picture (web/deck/render.py's tiles) centred in the rectangle with rounded corners: tile(px) ->
     image. The tile brings its own background, so there is no card behind it."""
@@ -95,18 +100,19 @@ def _running(ctx):
 @control
 class Title(Control):
     key, label = "title", "Fizgig and the run's name"
+    hint, size = "What is training, and its name", (12, 1)
 
     def sig(self, ctx):
         return (ctx.run.get("state"), ctx.run.get("lora"), ctx.run.get("stage"), ctx.run.get("family"))
 
     def draw(self, w, h, ctx):
-        im, d, u = panel(w, h, R.ACCENT, .22)
+        im, d, u = panel(w, h, ctx.colour(R.ACCENT), .22)
         r = ctx.run
         state = {"running": r.get("stage") or "Training", "pausing": "Pausing at the end of this epoch",
                  "paused": "Paused", "completed": "Finished", "failed": "Failed", "stopped": "Stopped",
                  "starting": "Starting"}.get(r.get("state") or "", "Nothing training")
         x = h // 2
-        text(d, (x, int(h * .38)), "Fizgig", h * .34, R.TEXT, "bold", "lm")
+        text(d, (x, int(h * .38)), ctx.title("Fizgig"), h * .34, R.TEXT, "bold", "lm")
         text(d, (x, int(h * .72)), state + (f"  ·  {r['lora']}" if r.get("lora") else ""), h * .2, R.ACCENT_TEXT,
              "semi", "lm", max_w=w - 2 * x)
         return im
@@ -115,6 +121,7 @@ class Title(Control):
 @control
 class Progress(Control):
     key, label = "progress", "Progress ring: epoch and percent"
+    hint, size = "A ring with the epoch and percent, then Finished, Paused or Failed", (4, 3)
 
     def sig(self, ctx):
         p = ctx.run.get("progress") or {}
@@ -126,7 +133,7 @@ class Progress(Control):
         if _running(ctx) and st in ("running", "pausing", "starting"):
             frac = (p.get("percent") or 0) / 100.0
             ep = f"{p.get('epoch') or 0}/{p.get('total_epochs') or '?'}"
-            return square(w, h, lambda px: R.ring(px, frac, ep, f"{frac * 100:.0f}%", R.ACCENT, title="Epoch"))
+            return square(w, h, lambda px: R.ring(px, frac, ep, f"{frac * 100:.0f}%", ctx.colour(R.ACCENT), title=ctx.title("Epoch")))
         look = {"completed": ("check", "Finished", R.SUCCESS), "failed": ("cross", "Failed", R.DANGER),
                 "stopped": ("stop", "Stopped", R.MUTED), "paused": ("pause", "Paused", R.WARNING)}.get(
             st, ("logo", "Fizgig", R.ACCENT))
@@ -136,15 +143,17 @@ class Progress(Control):
 @control
 class Loss(Control):
     key, label = "loss", "Loss, with its recent chart"
+    hint, size = "The loss, with a chart of its last steps", (8, 3)
 
     def sig(self, ctx):
         return ((ctx.run.get("progress") or {}).get("loss"), len(ctx.feed.losses))
 
     def draw(self, w, h, ctx):
-        im, d, u = panel(w, h, R.ACCENT)
+        col = ctx.colour(R.ACCENT)
+        im, d, u = panel(w, h, col)
         loss = (ctx.run.get("progress") or {}).get("loss") or "–"
         pad = max(10, min(w, h) // 9)
-        text(d, (pad, pad + u * .5), "Loss", u * .8, R.SECOND, "semi", "lm")
+        text(d, (pad, pad + u * .5), ctx.title("Loss"), u * .8, R.SECOND, "semi", "lm")
         text(d, (w - pad, pad + u * .6), str(loss), u * 1.5, R.TEXT, "bold", "rm")
         pts = [v for v in ctx.feed.losses if v is not None]
         x0, x1, y0, y1 = pad, w - pad, h - pad, pad + u * 2
@@ -152,7 +161,7 @@ class Loss(Control):
             lo, hi = min(pts), max(pts)
             span = (hi - lo) or 1e-9
             xy = [(x0 + (x1 - x0) * i / (len(pts) - 1), y0 - (y0 - y1) * (v - lo) / span) for i, v in enumerate(pts)]
-            d.line(xy, fill=R.ACCENT, width=max(2, min(w, h) // 60), joint="curve")
+            d.line(xy, fill=col, width=max(2, min(w, h) // 60), joint="curve")
         else:
             text(d, ((x0 + x1) // 2, (y0 + y1) // 2), "The chart starts with the run", u * .7, R.MUTED)
         return im
@@ -168,18 +177,20 @@ class _Stat(Control):
         return self.value(ctx)
 
     def draw(self, w, h, ctx):
-        im, d, u = panel(w, h, self.col)
+        col = ctx.colour(self.col)
+        im, d, u = panel(w, h, col)
         v, sub = self.value(ctx)
-        text(d, (w // 2, int(h * .22)), self.title, u * .8, R.SECOND)
+        text(d, (w // 2, int(h * .22)), ctx.title(self.title), u * .8, R.SECOND, max_w=w * .86)
         text(d, (w // 2, int(h * .53)), v, u * 2.2, R.TEXT, "bold", max_w=w * .86)
         if sub:
-            text(d, (w // 2, int(h * .82)), sub, u * .8, R.mix(self.col, (255, 255, 255), .3), max_w=w * .86)
+            text(d, (w // 2, int(h * .82)), sub, u * .8, R.mix(col, (255, 255, 255), .3), max_w=w * .86)
         return im
 
 
 @control
 class TimeLeft(_Stat):
     key, label, title = "time_left", "Time left", "Time left"
+    hint, size = "How long the run has to go", (3, 2)
 
     def value(self, ctx):
         return (ctx.run.get("progress") or {}).get("eta") or "–", ""
@@ -188,16 +199,16 @@ class TimeLeft(_Stat):
 @control
 class Speed(_Stat):
     key, label, title, col = "speed", "Speed (seconds a step)", "Speed", R.TEAL
+    hint, size = "Seconds a step", (3, 2)
 
     def value(self, ctx):
-        sp = ((ctx.run.get("progress") or {}).get("speed") or "–").replace(" ", "")
-        return (sp.replace("s/it", "").replace("s/step", "").replace("it/s", "") or "–",
-                "s/step" if "s/" in sp else ("it/s" if "it/s" in sp else ""))
+        return speed_words(ctx.run)
 
 
 @control
 class Gpu(_Stat):
     key, label, title, col = "gpu", "GPU: temperature and memory", "GPU", R.TEAL
+    hint, size = "Its temperature, memory and how busy it is. Red from 83°", (4, 2)
 
     def value(self, ctx):
         g = ctx.feed.gpu()
@@ -207,115 +218,206 @@ class Gpu(_Stat):
         return temp, "  ·  ".join(x for x in (used, util) if x)
 
     def draw(self, w, h, ctx):
-        g = ctx.feed.gpu()
-        self.col = R.DANGER if isinstance(g.get("temp"), (int, float)) and g["temp"] >= 83 else R.TEAL
+        t = ctx.feed.gpu().get("temp")
+        if isinstance(t, (int, float)) and t >= 83:              # hot: red, whatever colour it was given
+            ctx.opts = {**ctx.opts, "colour": "red"}
         return super().draw(w, h, ctx)
+
+
+def _picture(path, w, h, flash=False):
+    """The file's picture fitted into w x h, or None."""
+    try:
+        with Image.open(path) as src:
+            pic = src.convert("RGB")
+    except Exception:
+        return None
+    k = min(w / pic.width, h / pic.height)
+    pic = pic.resize((max(1, int(pic.width * k)), max(1, int(pic.height * k))), Image.LANCZOS)
+    return Image.blend(pic, Image.new("RGB", pic.size, (255, 255, 255)), .35) if flash else pic
+
+
+def _mtime(path):
+    try:
+        return os.path.getmtime(path) if path else 0
+    except OSError:
+        return 0
 
 
 @control
 class Preview(Control):
-    key, label = "preview", "The latest preview"
+    key, label, size = "preview", "The newest preview", (8, 6)
+    plain = True
+    hint = "The newest preview (or the one an Older or Newer key stepped to). Hold it to fill the screen"
+
+    def _file(self, ctx):
+        from fizgig.hal.keys import current_picture
+        return current_picture(ctx, ctx.run)[0]
 
     def sig(self, ctx):
-        pv = ctx.feed.newest_preview(ctx.run)
-        return (pv, ctx.feed.preview[1], ctx.now < ctx.feed.preview_new_until)
+        pv = self._file(ctx)
+        return (pv, _mtime(pv), not ctx.at and ctx.now < ctx.feed.preview_new_until, ctx.opts.get("title"))
+
+    def full(self, ctx):
+        return self._file(ctx)
 
     def draw(self, w, h, ctx):
         im, d, u = panel(w, h)
-        pv = ctx.feed.newest_preview(ctx.run)
+        pv = self._file(ctx)
         pad = max(8, min(w, h) // 28)
-        try:
-            with Image.open(pv) as src:
-                pic = src.convert("RGB")
-        except Exception:
-            text(d, (w // 2, h // 2), "No previews yet", u, R.MUTED)
-            return im
         cap = max(14, int(u * .7))
-        pic.thumbnail((w - 2 * pad, h - 2 * pad - cap - pad), Image.LANCZOS)
-        if ctx.now < ctx.feed.preview_new_until:                 # a new one flashes
-            pic = Image.blend(pic, Image.new("RGB", pic.size, (255, 255, 255)), .35)
-        im.paste(pic, ((w - pic.width) // 2, pad + (h - 2 * pad - cap - pad - pic.height) // 2))
-        text(d, (w // 2, h - pad - cap // 2), os.path.basename(pv), cap * .8, R.SECOND, max_w=w - 2 * pad)
+        room = h - 2 * pad - cap - pad
+        pic = _picture(pv, w - 2 * pad, room, not ctx.at and ctx.now < ctx.feed.preview_new_until) if room > 20 else None
+        if pic is None:
+            text(d, (w // 2, h // 2), "No previews yet", u, R.MUTED, max_w=w * .86)
+            return im
+        im.paste(pic, ((w - pic.width) // 2, pad + (room - pic.height) // 2))
+        from fizgig.hal.feed import preview_parts
+        words = ctx.opts.get("title") or " · ".join(x for x in (epoch_name(pv), prompt_name(preview_parts(pv)[1])) if x)
+        text(d, (w // 2, h - pad - cap // 2), words, cap * .8, R.SECOND, max_w=w - 2 * pad)
         return im
 
 
-# ---- what a screen can do ----------------------------------------------------------------------------------------
-class _Button(Control):
-    icon, col, words = "play", R.ACCENT, ""
-
-    def name(self, ctx):
-        return self.words
+@control
+class Previews(Control):
+    key, label, size = "previews", "Every prompt's newest preview", (8, 5)
+    plain = True
+    hint = "The newest preview of each of your prompts, side by side"
 
     def sig(self, ctx):
-        return (self.name(ctx), self.enabled(ctx))
+        return tuple((k, f, _mtime(f)) for k, f in sorted(ctx.feed.prompts(ctx.run).items()))
 
     def draw(self, w, h, ctx):
-        on = self.enabled(ctx)
-        return square(w, h, lambda px: R.tile(px, self.icon, self.name(ctx), self.col, dim=not on))
+        im, d, u = panel(w, h)
+        files = [f for _k, f in sorted(ctx.feed.prompts(ctx.run).items())]
+        if not files:
+            text(d, (w // 2, h // 2), "No previews yet", u, R.MUTED, max_w=w * .86)
+            return im
+        pad, gap = max(8, min(w, h) // 28), max(4, min(w, h) // 60)
+        W, H, n = w - 2 * pad, h - 2 * pad, len(files)
+        cols = max(range(1, n + 1), key=lambda c: min((W - gap * (c - 1)) / c, (H - gap * (-(-n // c) - 1)) / -(-n // c)))
+        rows = -(-n // cols)
+        cw, ch = (W - gap * (cols - 1)) // cols, (H - gap * (rows - 1)) // rows
+        for i, f in enumerate(files):
+            pic = _picture(f, cw, ch) if min(cw, ch) > 8 else None
+            if pic:
+                im.paste(pic, (pad + (i % cols) * (cw + gap) + (cw - pic.width) // 2,
+                               pad + (i // cols) * (ch + gap) + (ch - pic.height) // 2))
+        return im
 
 
 @control
-class Start(_Button):
-    key, label, icon, col = "start", "Start, or Resume a paused run", "play", R.SUCCESS
+class StudioPair(Control):
+    key, label, size = "studio_pair", "Studio: Baseline and Tweaked", (10, 5)
+    plain = True
+    hint = "Studio's two renders, side by side. Hold it to see the tweaked one fill the screen"
 
-    def name(self, ctx):
-        return "Resume" if ctx.run.get("state") == "paused" else "Start"
+    def _files(self, ctx):
+        return ctx.feed.studio_image("baseline"), ctx.feed.studio_image("tweaked")
 
-    def enabled(self, ctx):
-        return not _running(ctx)
+    def sig(self, ctx):
+        s = ctx.feed.studio_status()
+        return (*self._files(ctx), s.get("shown"), bool(s.get("rendering") or s.get("pending")))
 
-    def tap(self, ctx):
-        return ctx.feed.start()
+    def full(self, ctx):
+        return self._files(ctx)[1]
 
-
-@control
-class Pause(_Button):
-    key, label, icon, col, words = "pause", "Pause at the end of this epoch", "pause", R.WARNING, "Pause"
-
-    def enabled(self, ctx):
-        return _running(ctx)
-
-    def tap(self, ctx):
-        return ctx.feed.pause()
-
-
-@control
-class Stop(_Button):
-    key, label, icon, col, words = "stop", "Stop (hold)", "stop", R.DANGER, "Hold to stop"
-    hold_s = 1.2
-
-    def enabled(self, ctx):
-        return _running(ctx)
-
-    def tap(self, ctx):
-        return ctx.feed.stop()
+    def draw(self, w, h, ctx):
+        im, d, u = panel(w, h, R.SPECIAL)
+        pad = max(8, min(w, h) // 28)
+        cap = max(14, int(u * .8))
+        s = ctx.feed.studio_status()
+        busy = bool(s.get("rendering") or s.get("pending"))
+        half = (w - 3 * pad) // 2
+        for i, (f, word) in enumerate(zip(self._files(ctx), ("Baseline", "Rendering" if busy else "Tweaked"))):
+            x, room = pad + i * (half + pad), h - 3 * pad - cap
+            pic = _picture(f, half, room) if f and room > 20 else None
+            if pic:
+                im.paste(pic, (x + (half - pic.width) // 2, pad + (room - pic.height) // 2))
+            else:
+                text(d, (x + half // 2, pad + room // 2), "Open Studio", u * .8, R.MUTED, max_w=half * .9)
+            text(d, (x + half // 2, h - pad - cap // 2), word, cap * .85, R.SECOND, max_w=half)
+        return im
 
 
 @control
-class SampleNow(_Button):
-    key, label, icon, col, words = "sample_now", "Previews now", "camera", R.SPECIAL, "Sample now"
+class StudioSliders(Control):
+    key, label, size, drags = "studio_sliders", "Studio's sliders", (6, 5), True
+    plain = True
+    hint = "Studio's slider groups. Drag one with a finger or the mouse"
+    LOW, HIGH = -1.0, 3.0
 
-    def enabled(self, ctx):
-        return _running(ctx)
+    def _rows(self, ctx):
+        ctx.st["mode"] = ctx.st.get("mode") or "groups"
+        return targets(ctx)[:16] if ctx.feed.studio_state().get("ready") else []
 
-    def tap(self, ctx):
-        return ctx.feed.now("sample")
+    def sig(self, ctx):
+        return tuple((t[0], t[1], *(round(v, 2) if i == 0 else v for i, v in enumerate(slider_value(ctx, t[3]))))
+                     for t in self._rows(ctx)) + (ctx.st["side"],)
+
+    @staticmethod
+    def _track(w):
+        return w * .36, w * .82                                  # the bar between the name and the value
+
+    def draw(self, w, h, ctx):
+        im, d, u = panel(w, h, R.SPECIAL)
+        rows = self._rows(ctx)
+        if not rows:
+            text(d, (w // 2, h // 2), "Start Studio to use its sliders", u * .8, R.MUTED, max_w=w * .86)
+            return im
+        rh, (a, b), pad = h / len(rows), self._track(w), max(10, w // 16)
+        size = min(rh * .4, w * .05)
+        for i, t in enumerate(rows):
+            y, (val, on) = rh * (i + .5), slider_value(ctx, t[3])
+            col = (t[2] or R.SPECIAL) if on else R.MUTED
+            text(d, (pad, y), t[1], size, R.TEXT if on else R.MUTED, "semi", "lm", max_w=a - pad * 1.6)
+            text(d, (w - pad, y), f"{val:.2f}" if on else "Off", size, R.TEXT if on else R.MUTED, "bold", "rm")
+            f = lambda v: a + (b - a) * (max(self.LOW, min(self.HIGH, v)) - self.LOW) / (self.HIGH - self.LOW)
+            th = max(2, int(min(rh * .06, 6)))
+            d.rounded_rectangle([a, y - th, b, y + th], th, fill=R.mix(R.SURFACE, R.TEXT, .16))
+            d.line([(f(1), y - th * 2.6), (f(1), y + th * 2.6)], fill=R.mix(R.SURFACE, R.TEXT, .45), width=max(1, th // 2))
+            d.rounded_rectangle([min(f(0), f(val)), y - th, max(f(0), f(val)), y + th], th, fill=col)
+            k = max(5, min(rh * .2, w * .022))
+            d.ellipse([f(val) - k, y - k, f(val) + k, y + k], fill=R.mix(col, (255, 255, 255), .35))
+        return im
+
+    def drag(self, ctx, x, y, w, h, phase):
+        rows, (a, b) = self._rows(ctx), self._track(w)
+        if phase == "down":
+            if not rows or x < a - w * .04 or x > b + w * .04:
+                return False
+            ctx.st["held"] = max(0, min(len(rows) - 1, int(y / (h / len(rows)))))
+            ctx.st["sent"] = None
+        i = ctx.st.get("held", 0)
+        if i >= len(rows):
+            return False
+        t = rows[i]
+        val = self.LOW + (self.HIGH - self.LOW) * max(0.0, min(1.0, (x - a) / (b - a)))
+        val = 1.0 if abs(val - 1) < .04 else round(val * 20) / 20       # steps of 0.05, and 1 is easy to hit
+        if val != ctx.st.get("sent"):
+            ctx.st["sent"] = val
+            ctx.feed.studio_send(op="set", side=ctx.st["side"], value=val,
+                                 **({"zone": t[0]} if t[0][:2] != "b:" else {"block": t[0][2:]}))
+        return True
 
 
 @control
-class SaveNow(_Button):
-    key, label, icon, col, words = "save_now", "Save a checkpoint now", "save", R.ACCENT, "Save now"
+class Words(Control):
+    key, label, size = "words", "Your own words", (6, 1)
+    hint = "A heading or a note: type it in its Title box"
 
-    def enabled(self, ctx):
-        return _running(ctx)
+    def sig(self, ctx):
+        return (ctx.opts.get("title"), ctx.opts.get("colour"))
 
-    def tap(self, ctx):
-        return ctx.feed.now("save")
+    def draw(self, w, h, ctx):
+        im, d, u = panel(w, h, ctx.colour(R.ACCENT), .22)
+        text(d, (w // 2, h // 2), ctx.title("Your words"), h * .42, R.TEXT, "bold", max_w=w * .9)
+        return im
 
 
 @control
 class Clock(_Stat):
     key, label, title = "clock", "The time", "Now"
+    hint, size = "The time and date", (4, 2)
 
     def value(self, ctx):
         return time.strftime("%H:%M"), time.strftime("%a %d %b")

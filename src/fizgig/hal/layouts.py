@@ -1,32 +1,53 @@
-"""Where a screen's controls sit. A layout is a JSON file: a grid (columns, rows) laid over the whole screen and, for
-each control, its name (hal/controls.py) and the cells it covers [column, row, width, height] - so one layout fits
-any resolution of its shape. Fizgig's own are in hal/layouts/; a user's go in user_data/hal_layouts/ (same file name
-= theirs is used). No code in a layout: it places controls, it never defines what one does.
+"""Where things sit on a status screen. A layout is a JSON file: a grid (columns, rows) laid over the whole screen and,
+for each item, the cells it covers [column, row, width, height] - so one layout fits any resolution of its shape. An
+item is a card ("control", hal/controls.py) or any of a deck's keys ("do", hal/keys.py), with its own title and colour
+if you like. Fizgig's own are in hal/layouts/; a user's are saved by the editor (Preferences > Status screen) in
+user_data/hal_layouts/. No code in a layout: it places things, it never defines what one does.
 
     {"name": "Status (wide screen)", "grid": [16, 9],
-     "controls": [{"control": "preview", "at": [0, 1, 8, 6]}, ...]}"""
-import json
+     "controls": [{"control": "preview", "at": [0, 1, 8, 6]}, {"do": "stop", "at": [4, 7, 2, 2]}, ...]}"""
 import os
 
+from fizgig.hal import setups
+from fizgig.hal.keys import ACTIONS
+
 BUILT_IN = os.path.join(os.path.dirname(__file__), "layouts")
+MAX_ITEMS = 80
+FIZGIG = ""                       # nothing chosen: Fizgig picks for the screen's shape
 
 
-def _folders(user_dir=None):
-    return [d for d in (user_dir, BUILT_IN) if d and os.path.isdir(d)]
+def built_in():
+    return setups.read_folder(BUILT_IN)[0]
 
 
-def problems(lay, controls):
-    """What is wrong with a layout dict, in plain words ([] = usable): a bad grid, a control Fizgig doesn't have, a
-    rectangle off the grid, two controls on the same cells."""
+def _name(c):
+    return str(c.get("control") or c.get("do") or "?")[:40]
+
+
+def problems(lay, controls=None):
+    """What is wrong with a layout dict, in plain words ([] = usable): a bad grid, something Fizgig doesn't have, a
+    rectangle off the grid, two items on the same cells."""
+    if controls is None:
+        from fizgig.hal.controls import CONTROLS as controls
     out = []
-    g = lay.get("grid")
+    g = lay.get("grid") if isinstance(lay, dict) else None
     if not (isinstance(g, list) and len(g) == 2 and all(isinstance(n, int) and 1 <= n <= 64 for n in g)):
         return ["grid must be [columns, rows], each 1 to 64"]
+    items = lay.get("controls") or []
+    if not isinstance(items, list) or not all(isinstance(c, dict) for c in items):
+        return ["controls must be a list of {\"control\": ..., \"at\": [...]}"]
+    if len(items) > MAX_ITEMS:
+        return [f"it has more than {MAX_ITEMS} things on it"]
     taken = {}
-    for i, c in enumerate(lay.get("controls") or []):
-        name, at = c.get("control"), c.get("at")
-        if name not in controls:
-            out.append(f"control {i + 1}: there is no control called {name!r}")
+    for i, c in enumerate(items):
+        name, at = _name(c), c.get("at")
+        if c.get("do"):
+            bad = setups.entry_problem(c, name, {k: a for k, a in ACTIONS.items() if a.screen})
+            if bad:
+                out.append(bad)
+                continue
+        elif c.get("control") not in controls:
+            out.append(f"item {i + 1}: there is no control called {name!r}")
             continue
         if not (isinstance(at, list) and len(at) == 4 and all(isinstance(n, int) for n in at)):
             out.append(f"{name}: at must be [column, row, width, height]")
@@ -35,47 +56,55 @@ def problems(lay, controls):
         if w < 1 or h < 1 or x < 0 or y < 0 or x + w > g[0] or y + h > g[1]:
             out.append(f"{name}: [{x}, {y}, {w}, {h}] doesn't fit the {g[0]} x {g[1]} grid")
             continue
-        for cx in range(x, x + w):
-            for cy in range(y, y + h):
-                if (cx, cy) in taken:
-                    out.append(f"{name} overlaps {taken[(cx, cy)]}")
-                    break
-                taken[(cx, cy)] = name
-            else:
-                continue
-            break
+        cells = [(cx, cy) for cx in range(x, x + w) for cy in range(y, y + h)]
+        hit = next((taken[p] for p in cells if p in taken), None)
+        if hit:
+            out.append(f"{name} overlaps {hit}")
+        taken.update({p: name for p in cells})
     return out
 
 
-def available(user_dir=None):
-    """{file stem: layout dict} of every layout file that reads as JSON (a user's file wins over Fizgig's)."""
-    out = {}
-    for d in reversed(_folders(user_dir)):
-        for n in sorted(os.listdir(d)):
-            if n.endswith(".json"):
-                try:
-                    with open(os.path.join(d, n), encoding="utf-8") as f:
-                        out[n[:-5]] = json.load(f)
-                except (OSError, ValueError):
-                    pass
-    return out
+def clean(lay):
+    """The layout with only what a layout holds, text kept short."""
+    items = []
+    for c in lay.get("controls") or []:
+        one = setups.clean_entry(c) if c.get("do") else {"control": c["control"]}
+        for k in ("title", "colour") if not c.get("do") else ():
+            if c.get(k):
+                one[k] = str(c[k])[:40]
+        items.append({**one, "at": list(c["at"])})
+    return {"name": str(lay.get("name") or "My layout")[:60], "for": str(lay.get("for") or "")[:200],
+            "grid": list(lay["grid"]), "controls": items}
 
 
-def pick(width, height, wanted="", user_dir=None):
-    """(stem, layout) for a screen: the one asked for when it exists, else Fizgig's for the screen's shape."""
-    lays = available(user_dir)
-    if wanted in lays:
-        return wanted, lays[wanted]
-    stem = "status_wide" if width >= height else "status_tall"
-    return stem, lays[stem]
+def shape_default(width, height):
+    return "status_wide" if width >= height else "status_tall"
+
+
+def get(key, width, height, folder=None):
+    """(layout for this screen, "" or why the one asked for isn't used)."""
+    own = built_in()
+    fallback = own[shape_default(width, height)]
+    if not key:
+        return fallback, ""
+    if key in own:
+        return own[key], ""
+    good, bad = setups.read_folder(folder)
+    if key not in good:
+        why = bad.get(f"{key}.json")
+        return fallback, f"The layout {key} " + (f"can't be read ({why})" if why else "isn't there any more")
+    p = problems(good[key])
+    if p:
+        return fallback, f"{good[key].get('name') or key} can't be used: {p[0]}"
+    return clean(good[key]), ""
 
 
 def rects(lay, width, height):
-    """[(control name, x, y, w, h)] in the screen's pixels."""
+    """[(item, x, y, w, h)] in the screen's pixels."""
     cols, rows = lay["grid"]
     out = []
     for c in lay.get("controls") or []:
         x, y, w, h = c["at"]
         x0, y0 = width * x // cols, height * y // rows
-        out.append((c["control"], x0, y0, width * (x + w) // cols - x0, height * (y + h) // rows - y0))
+        out.append((c, x0, y0, width * (x + w) // cols - x0, height * (y + h) // rows - y0))
     return out

@@ -523,12 +523,13 @@ def _stop(proc):
             proc.kill()
         except Exception:
             pass
-    if str(_prefs().get("stream_deck") or "") == "1":    # the server can't reset its Stream Deck when stopped like this
-        try:
+    try:                                    # the server can't reset its Stream Deck when stopped like this
+        from fizgig.web.deck.manager import Settings
+        if Settings().any_on("decks"):
             from fizgig.hal.drivers.streamdeck import clear
             clear()
-        except Exception:
-            pass
+    except Exception:
+        pass
 
 
 def _unhook_requests():

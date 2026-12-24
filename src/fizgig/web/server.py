@@ -60,7 +60,7 @@ MEDIA = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".avif", ".gif", ".wav", ".mp
 LOCAL_HOSTS = {"localhost", "127.0.0.1", "[::1]", "::1"}
 
 TOKEN = secrets.token_urlsafe(24)       # this server's session token, placed in the page it serves
-# the Stream Deck's own calls (web/deck/controller.py, in this process): never sent to a page; accepted from this
+# the hardware layer's own calls (hal/feed.py, in this process): never sent to a page; accepted from this
 # computer only, in place of a login when a password is set
 _DECK_KEY = secrets.token_urlsafe(24)
 _deck_tab = {"tab": "", "at": 0.0}      # a tab the deck asked the open page to show (read with /api/run)
@@ -3749,9 +3749,15 @@ class Handler(BaseHTTPRequestHandler):
             if phone and self.password and _phone_pass_take(phone):
                 extra = [self._cookie(remember=True)]
             return self._send(200, page.encode("utf-8"), "text/html; charset=utf-8", extra=extra)
+        if path == "/deck":                         # a phone or tablet as a deck (Preferences > Stream Deck)
+            with open(os.path.join(STATIC_DIR, "deck.html"), encoding="utf-8") as f:
+                page = f.read().replace("__FIZGIG_TOKEN__", TOKEN)
+            phone = (qs.get("phone") or [""])[0]
+            extra = [self._cookie(remember=True)] if phone and self.password and _phone_pass_take(phone) else []
+            return self._send(200, page.encode("utf-8"), "text/html; charset=utf-8", extra=extra)
         if path == "/welcome.mp4":                  # the welcome popup's tour (it ships with Fizgig: no network)
             return self._stream(os.path.join(STATIC_DIR, "welcome_v8.mp4"), attachment=False)  # ranged: it seeks
-        if path in ("/app.js", "/style.css", "/qrcode.js"):
+        if path in ("/app.js", "/style.css", "/qrcode.js", "/deck_editor.js", "/deck.js"):
             return self._file(os.path.join(STATIC_DIR, path[1:]),
                               "application/javascript; charset=utf-8" if path.endswith(".js") else "text/css")
         if path == "/icon.png":
@@ -3826,25 +3832,9 @@ class Handler(BaseHTTPRequestHandler):
             if shared:                               # the desktop's choice, if it made one since
                 st["image_folder"] = shared
             return self.json(st)
-        if path == "/api/deck":                      # Preferences > Stream Deck: whether it's on, and how it is
-            from fizgig.web.deck import controller as deck
-            from fizgig.hal.drivers import streamdeck as deck_dev
-            p = load_prefs()
-            return self.json({"enabled": str(p.get("stream_deck") or "") == "1",
-                              "brightness": deck.CONTROLLER.brightness(), "status": deck.CONTROLLER.status,
-                              "installed": deck_dev.hid_module() is not None})
-        if path == "/api/hal/screen":                # Preferences > Status screen: the monitors, the layouts, how it is
-            from fizgig.hal import device as hal, layouts as hal_layouts
-            from fizgig.hal.panel import PANEL
-            p = load_prefs()
-            drv = hal.drivers().get("screen")
-            why = drv.available() if drv else "Screens aren't supported here"
-            lays = hal_layouts.available(user_file("hal_layouts"))
-            return self.json({"screen": str(p.get("hal_screen") or ""), "layout": str(p.get("hal_screen_layout") or ""),
-                              "status": PANEL.status, "unavailable": why,
-                              "screens": [] if why else [{"id": m["id"], "name": m["name"]} for m in drv.find()],
-                              "layouts": [{"key": k, "name": v.get("name") or k, "for": v.get("for") or ""}
-                                          for k, v in sorted(lays.items())]})
+        if path.startswith("/api/hardware"):         # Preferences > Stream Deck, Status screen, and their editors
+            from fizgig.web import hardware
+            return self.json(*hardware.get(path, qs))
         if path == "/api/deck/studio/wait":          # the open Studio page waits here for the deck's presses
             return self.json({"cmds": deck_studio_wait()})
         if path == "/api/trigger":                   # the training folder's trigger word
@@ -4319,8 +4309,8 @@ class Handler(BaseHTTPRequestHandler):
                 r = {k: v for k, v in _run.items() if k != "proc"}
                 r["running"] = _run["proc"] is not None and _run["proc"].poll() is None
             r["deck_tab"] = dict(_deck_tab)
-            from fizgig.web.deck import controller as _deck
-            r["deck_on"] = _deck.CONTROLLER.deck is not None
+            from fizgig.web.deck.manager import MANAGER
+            r["deck_on"] = MANAGER.studio_on()       # a deck or status screen that may work Studio's sliders
             r["resume"] = r.get("resume") if r["state"] == "paused" else ""
             from fizgig.web import helpers
             r["move"] = helpers.move_status()
@@ -5243,28 +5233,9 @@ class Handler(BaseHTTPRequestHandler):
                     return self.json({"error": "A fine-tune saves and previews at whole rotations only."}, 400)
                 open(os.path.join(out, f".{what}_now"), "w").close()
                 return self.json({"ok": True})
-            if path == "/api/deck":                  # Preferences > Stream Deck: on / off, brightness
-                from fizgig.web.deck import controller as deck
-                ch = {}
-                if "enabled" in b:
-                    ch["stream_deck"] = "1" if b.get("enabled") else "0"
-                if "brightness" in b:
-                    ch["stream_deck_brightness"] = str(max(10, min(100, int(b.get("brightness") or 70))))
-                update_prefs(ch)
-                if deck.CONTROLLER.deck is not None and "brightness" in b:
-                    deck.CONTROLLER.deck.brightness(deck.CONTROLLER.brightness())
-                deck.CONTROLLER.start()
-                return self.json({"ok": True})
-            if path == "/api/hal/screen":            # Preferences > Status screen: which monitor (none = off), which layout
-                from fizgig.hal.panel import PANEL
-                ch = {}
-                if "screen" in b:
-                    ch["hal_screen"] = str(b.get("screen") or "")
-                if "layout" in b:
-                    ch["hal_screen_layout"] = str(b.get("layout") or "")
-                update_prefs(ch)
-                PANEL.start()
-                return self.json({"ok": True})
+            if path.startswith("/api/hardware"):     # Preferences > Stream Deck, Status screen, and their editors
+                from fizgig.web import hardware
+                return self.json(*hardware.post(path, b))
             if path == "/api/deck/studio/state":     # what the open Studio page shows, for the deck to draw
                 _deck_studio.update(state=b if isinstance(b, dict) else {}, at=time.time())
                 return self.json({"ok": True})
@@ -5437,7 +5408,7 @@ class Handler(BaseHTTPRequestHandler):
                     base = f"http://{ip}:{self.server.server_address[1]}/" if ip else ""
                 if not base:
                     return self.json({"error": "This computer has no address on a network for a phone to open."}, 400)
-                return self.json({"url": base + "?phone=" + _phone_pass_new(), "seconds": 30})
+                return self.json({"url": base + ("deck" if b.get("to") == "deck" else "") + "?phone=" + _phone_pass_new(), "seconds": 30})
             if path == "/api/pod/match":            # a pod: run this computer's Fizgig (pod_version.py)
                 from fizgig.web import pod_version
                 return self.json(pod_version.match(b.get("commit"), str(b.get("by") or "")[:80], bool(b.get("auto"))))
@@ -6097,7 +6068,7 @@ def _follow_parent(pid):
             except Exception:
                 pass
             try:                                  # os._exit skips the Stream Deck's reset at exit
-                __import__("fizgig.web.deck.controller", fromlist=["x"]).CONTROLLER._close("Off")
+                __import__("fizgig.web.deck.manager", fromlist=["x"]).MANAGER.close()
             except Exception:
                 pass
             os._exit(0)
@@ -6167,9 +6138,8 @@ def run_server(host, port=None, password=None, password_arg=False, open_browser=
     if str(load_prefs().get("update_check", "1")) != "0":     # Preferences > Network: Check for new releases
         __import__("fizgig.web.update_check", fromlist=["x"]).start()   # a newer release? (the About button says)
     threading.Thread(target=_poll_stats_loop, daemon=True).start()
-    if not on_pod():                                   # Preferences > Stream Deck (idle unless it's switched on)
-        __import__("fizgig.web.deck.controller", fromlist=["x"]).CONTROLLER.start()
-        __import__("fizgig.hal.panel", fromlist=["x"]).PANEL.start()      # Preferences > Status screen (idle unless on)
+    if not on_pod():                                   # Preferences > Stream Deck, Status screen (idle unless one is on)
+        __import__("fizgig.web.deck.manager", fromlist=["x"]).MANAGER.start()
     # the page's first ask is the schema, and its first build imports torch (block maps, the optimizer list): seconds,
     # more on a slow disk. Built now, while the window or browser opens, the page has it sooner (#249)
     def _warm():

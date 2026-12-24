@@ -1,225 +1,282 @@
-"""Fizgig on a Stream Deck: a background thread that owns the deck (Preferences > Stream Deck), draws the pages and
-acts on the keys. Every action goes through Fizgig's own API on this computer (the same checks the page makes);
-the run's state is read from the server directly. Pages: Home (a key per tab, live status, the latest preview, the
-GPU), Training, Samples and Studio; the other tabs' keys switch the open page to that tab. Studio's sliders live in
-the open page, so its keys go to the page (server.deck_studio_send) and the deck draws what the page reports.
+"""Fizgig on a key deck: a background thread for each deck switched on in Preferences, which draws the pages of its
+setup (hal/setups.py) and acts on its keys (hal/keys.py). Every action goes through Fizgig's own API on this computer
+(the same checks the page makes). Studio's sliders live in the open page, so its keys go to the page
+(server.deck_studio_send) and the deck draws what the page reports.
 
-The touches: a colour wave says hello when the deck connects; the latest preview fills the whole deck while its key
-is held; Stop is hold-to-stop (a ring fills, nothing fires on a tap); a run's end gets a green wave and its last
-preview across the deck (a failed run turns the status key red); the deck dims after ten quiet minutes and the
-first press only wakes it."""
-import glob
-import os
+The touches: a colour wave says hello when the deck connects; a picture key held fills the whole deck; Stop is
+hold-to-stop (a ring fills, nothing fires on a tap); a run's end gets a green wave and its last preview across the deck;
+the deck dims after some quiet minutes and the first press only wakes it. While the editor is open on a deck's setup,
+the deck shows the page being edited and a press picks that key in the editor instead of acting."""
 import threading
 import time
 
-from fizgig.web.deck import render as R
-from fizgig.hal import device as hal
+from fizgig.hal import keys as K, setups
+from fizgig.hal.device import DIAL, KEY, STRIP, TOUCH
 from fizgig.hal.feed import FEED
-from fizgig.hal.device import KEY
+from fizgig.hal.keys import HOLD_S, HOLD_STOP_S, STEP, Key, KeyHost           # noqa: F401 (their home is hal/keys.py)
+from fizgig.web.deck import render as R
 
-HOLD_STOP_S = 1.2            # Stop fires after this long held
-WALL_HOLD_S = 0.35           # a preview key held this long shows the picture across the deck
-DIM_AFTER_S = 600            # quiet (no run, no press) this long: the deck dims
+WALL_HOLD_S = 0.35           # a picture key held this long shows the picture across the deck
 DIM_LEVEL = 12
-
-# the page's tabs (index.html data-tab) with the deck's icon and colour for each
-TABS = [("start", "Start", "folder", R.ACCENT), ("prep", "Image Prep", "crop", R.TEAL),
-        ("captions", "Captions", "lines", R.TEAL), ("samples", "Samples", "spark", R.SPECIAL),
-        ("training", "Training", "bolt", R.ACCENT), ("outputs", "Runs", "list", R.ACCENT),
-        ("profiler", "Profiler", "bars", R.WARNING), ("studio", "Studio", "sliders", R.SPECIAL),
-        ("royale", "Royale", "crown", R.WARNING), ("extract", "Extract", "funnel", R.TEAL),
-        ("pods", "Pods", "cloud", R.ACCENT), ("helpers", "Helpers", "helpers", R.ACCENT)]
-DECK_PAGES = {"training", "samples", "studio"}     # tabs with their own deck page
 REPEAT_AFTER_S, REPEAT_EVERY_S = 0.4, 0.09  # a held - / + repeats
-STEP = 0.05                                  # one - / + press on a Studio group or block
-HOLD_S = 0.7                                 # a key that taps one thing and holds another (Studio's group key)
+EDIT_FOR_S = 4.0             # the editor says it is still open every second or so; without a word this long, it isn't
 
 
-def _srv():
-    from fizgig.web import server
-    return server
+class DeckController(KeyHost):
+    """One deck. source(cols, rows) -> (setup, a warning or ""): read again every second, so an edit shows at once."""
 
-
-class Key:
-    """One key on a page: draw() -> PIL image (drawn again only when sig changes), what a press / a hold does."""
-
-    def __init__(self, sig, draw, press=None, hold=None, hold_s=0.0, wall=None, alt=None, repeat=False, tap=None,
-                 ring="Hold to stop", ring_col=None, ring_icon="stop"):
-        self.sig, self.draw, self.press, self.hold, self.hold_s, self.wall = sig, draw, press, hold, hold_s, wall
-        self.alt = alt                 # wall: the other picture, the viewer's A/B key swaps to it
-        self.repeat = repeat           # press fires on the way down and repeats while held
-        self.tap = tap                 # a hold key let go early does this (else it says Hold it)
-        self.ring, self.ring_col, self.ring_icon = ring, ring_col, ring_icon   # a hold key's ring
-
-
-class DeckController:
-    def __init__(self):
-        self.status = "Off"                    # what Preferences shows
-        self.deck = None
-        self.page = "home"
+    def __init__(self, device, source, feed=FEED, level=70, dim_after=600, tab="", follow=True, hello=True, on_level=None):
+        super().__init__(feed, device.grid.px)
+        self.deck, self.source = device, source
+        self.grid = device.grid
+        self._level, self.dim_after, self.on_level = level, dim_after, on_level
+        self.status, self.warning = "", ""
+        self.follow, self._hello_first = follow, hello
+        self.setup, self._setup_at = None, 0.0
+        self.page, self._was = "", []
         self._stop = threading.Event()
-        self._thread = None
         self._sent = {}                        # key -> sig last drawn
         self._down = {}                        # key -> press time (held keys)
         self._fired = set()                    # held keys whose hold already fired
-        self._flash = {}                       # key -> until (a press's highlight / a message)
+        self._flash = {}                       # key -> until (a press's highlight)
         self._msg = {}                         # key -> (text, colour, until): a short message on a key
         self._last_press = time.time()
         self._dim = False
-        self._overlay = None                   # (until, {key: image}): an animation or the preview wall over a page
-        self._view = None                      # the preview viewer while a preview key is held: picture, zoom, centre
+        self._overlay = None                   # (until, {key: image}): the preview wall over a page
+        self._view = None                      # the preview viewer while a picture key is held: picture, zoom, centre
         self._rep = {}                         # key -> next repeat time (a held - / +)
-        self._st = {"mode": "groups", "side": "p", "zone": 0, "shown": 0, "new_until": 0.0, "save_msg": "",
-                    "saving": 0.0, "show": "tweaked"}
-        self._pick = ""                        # Samples: the prompt picture tapped, shown on the bottom-left key
+        self._ends = feed.ends
         self._page_seen = 0.0                  # the page's last tab switch the deck has followed
+        self._start_tab = tab
+        self._edit = None                      # {"until", "page", "sel", "seq", "pressed"} while the editor is open
+        self._strips = [s for s in device.surfaces if s.kind == STRIP]
+        self.dial_count = sum(1 for i in device.inputs if i.kind == DIAL)
+        self._load(force=True)
+        self.page = self._page_for(tab) or self.pages[0][0]
+
+    # ---- the setup ----------------------------------------------------------------------------------------------
+    def _load(self, force=False):
+        now = time.time()
+        if not force and now - self._setup_at < 1.0:
+            return
+        self._setup_at = now
+        s, self.warning = self.source(self.grid.cols, self.grid.rows)
+        if s == self.setup:
+            return
+        self.setup = s
+        self._pages = {p["id"]: p for p in s["pages"]}
+        self.pages = [(p["id"], p["name"], (K.TAB[p["tab"]][2] if p.get("tab") in K.TAB else
+                                            "home" if i == 0 else "grid")) for i, p in enumerate(s["pages"])]
+        self._keymap = {pid: {int(c) + int(r) * self.grid.cols: e for pos, e in p["keys"].items()
+                              for c, r in [pos.split(",")] if int(c) < self.grid.cols and int(r) < self.grid.rows}
+                        for pid, p in self._pages.items()}
+        if self.page not in self._pages:
+            self.page = self.pages[0][0]
+
+    def _page_for(self, tab):
+        return next((p["id"] for p in self.setup["pages"] if tab and p.get("tab") == tab), "")
+
+    # ---- what a key may do to the deck (KeyHost) ------------------------------------------------------------------
+    def message(self, k, text, col=R.ACCENT, secs=1.6):
+        self._msg[k] = (text, col, time.time() + secs)
+
+    def celebrate(self, col):
+        self._hello(col, 0.9)
+
+    def go(self, tab):
+        self.feed.show_tab(tab)
+        page = self._page_for(tab)
+        if page:
+            self.go_page(page)
+
+    def go_page(self, page):
+        if page in self._pages and page != self.page:
+            self._was = (self._was + [self.page])[-20:]
+            self.page = page
+
+    def back(self):
+        while self._was:
+            p = self._was.pop()
+            if p in self._pages and p != self.page:
+                self.page = p
+                return
+        self.page = self.pages[0][0]
+
+    def step_page(self, n):
+        ids = [p[0] for p in self.pages]
+        self.go_page(ids[(ids.index(self.page) + n) % len(ids)])
+
+    def level(self):
+        return self._level
+
+    def set_level(self, v, say=False):
+        self._level = max(10, min(100, int(v)))
+        if not self._dim:
+            self.deck.brightness(self._level)
+        if say and self.on_level:
+            self.on_level(self._level)
+
+    def step_brightness(self, n):
+        self.set_level(self._level + n, say=True)
+
+    def sleep(self):
+        self._last_press = 0.0
+        self._dim = True
+        self.deck.brightness(DIM_LEVEL)
+
+    # ---- the editor's side ----------------------------------------------------------------------------------------
+    def editing(self, page, sel):
+        """The editor is open on this deck's setup: show `page` with key `sel` outlined. Returns the last key pressed
+        on the deck as [count, key], for the editor to pick."""
+        now = time.time()
+        if self._edit is None or self._edit["until"] < now:
+            self._edit = {"seq": 0, "pressed": -1}
+            self._view = self._overlay = None
+        self._edit.update(until=now + EDIT_FOR_S, page=page, sel=sel)
+        self._last_press = now                          # awake while it is being worked on
+        return [self._edit["seq"], self._edit["pressed"]]
+
+    def _editing(self):
+        e = self._edit
+        if e and e["until"] < time.time():
+            self._edit = e = None
+            self._sent.clear()
+        return e
 
     # ---- life ---------------------------------------------------------------------------------------------------
-    def start(self):
-        if not getattr(self, "_atexit", False):    # Fizgig closing: the deck back to its own logo, not a frozen page
-            import atexit
-            atexit.register(lambda: self._close("Off"))
-            self._atexit = True
-        if self._thread is None or not self._thread.is_alive():
-            self._stop.clear()
-            self._thread = threading.Thread(target=self._loop, name="stream-deck", daemon=True)
-            self._thread.start()
+    def run(self):
+        """Until stop() or the deck goes away. Returns why it ended ("" = it was asked to)."""
+        why, d = "", self.deck
+        try:
+            d.brightness(self._level)
+            self._page_seen = self._tab_now().get("at", 0)
+            if self._hello_first:
+                self._hello()
+            while not self._stop.is_set():
+                self.tick()
+        except Exception as e:                          # unplugged, or another program took it
+            why = f"Disconnected ({type(e).__name__}): plug it in again"
+        return why
 
     def stop(self):
         self._stop.set()
 
-    def enabled(self):
-        return str(_srv().load_prefs().get("stream_deck") or "") == "1"
+    def _tab_now(self):
+        if not self.follow:
+            return {}
+        from fizgig.web import server
+        return server._page_tab
 
-    def brightness(self):
-        try:
-            return max(10, min(100, int(_srv().load_prefs().get("stream_deck_brightness") or 70)))
-        except ValueError:
-            return 70
-
-    def _loop(self):
-        next_look = 0.0
-        while not self._stop.is_set():
-            if not self.enabled():
-                self._close("Off")
-                time.sleep(1.0)
-                continue
-            busy = self._busy()                  # the maker's own app has the deck: leave it be (let go if we had it)
-            if busy:
-                self._close(busy, reset=False)
-                time.sleep(1.0)
-                continue
-            if self.deck is None:
-                if time.time() < next_look:
-                    time.sleep(0.25)
-                    continue
-                next_look = time.time() + 3.0
-                drv, info, why = self._find()
-                if drv is None:
-                    self.status = why
-                    continue
-                try:
-                    self.deck = drv.open(info)
-                except RuntimeError as e:
-                    self.status = str(e)[0].upper() + str(e)[1:]
-                    continue
-                self._driver = drv
-                self.status = f"Connected: {self.deck.name} ({self.deck.grid.count} keys)"
-                self._sent.clear()
-                tab = str(_srv().load_state().get("tab") or "")       # the page's tab as it is now
-                self.page = tab if tab in DECK_PAGES else "home"
-                self._page_seen = _srv()._page_tab.get("at", 0)
-                self.deck.brightness(self.brightness())
-                self._hello()
-            try:
-                self._tick()
-            except Exception as e:                # unplugged, or another program took it
-                self._close(f"Disconnected ({type(e).__name__}): plug it in again")
-                time.sleep(1.0)
-        self._close("Off")
-
-    def _find(self):
-        """(driver, info, "") for the first connected device with a grid of picture keys, else (None, None, why)."""
-        why = "No Stream Deck found: plug it in by USB"
-        for drv in hal.drivers().values():
-            na = drv.available()
-            if na:
-                why = na
-                continue
-            for info in drv.find():
-                if info.get("cols"):                  # a key deck (a screen has no grid: hal/panel.py shows those)
-                    return drv, info, ""
-        return None, None, why
-
-    def _busy(self):
-        """Why to keep off the deck now (its maker's app is running), or ""."""
-        for drv in ([self._driver] if getattr(self, "_driver", None) else
-                    [d for d in hal.drivers().values() if not d.available()]):
-            b = drv.busy()
-            if b:
-                return b
-        return ""
-
-    def _close(self, status, reset=True):
-        if self.deck is not None:
-            try:
-                if reset and not self._busy():       # the maker's app's keys stay as they are
-                    self.deck.reset()
-            except Exception:
-                pass
-            self.deck.close()
-            self.deck = None
-        self.status = status
-
-    # ---- the loop's work ----------------------------------------------------------------------------------------
     def _follow_page(self):
-        """The page switched tab (a mouse click, the keyboard, or a deck key's own switch): the deck shows that tab's
-        page, or Home (where that tab's key is) for a tab without one. Not while a key is held or the viewer is up."""
-        pt = _srv()._page_tab
+        """Fizgig's page switched tab (a mouse click, the keyboard, or a deck key's own switch): the deck shows its page
+        for that tab, or Home for a tab without one. Not while a key is held or the viewer is up."""
+        pt = self._tab_now()
         if pt.get("at", 0) <= self._page_seen or self._down or self._view is not None:
             return
         self._page_seen = pt["at"]
-        want = pt.get("tab") if pt.get("tab") in DECK_PAGES else "home"
-        if want != self.page:
-            self.page = want
-            self._sent.clear()
+        if self.setup.get("follow", True):
+            self.go_page(self._page_for(pt.get("tab")) or self.pages[0][0])
 
-    def _tick(self):
-        self._follow_page()
-        for ev in self.deck.poll(40):
-            if ev.kind == KEY:
-                (self._on_down if ev.down else self._on_up)(ev.id)
-        now = time.time()
+    def tick(self, timeout_ms=40):
+        self._load()
+        ed = self._editing()
+        if ed:
+            self._page_seen = self._tab_now().get("at", 0)
+            if ed["page"] in self._pages:
+                self.page = ed["page"]
+        else:
+            self._follow_page()
+        r = self.feed.run()
+        self._watch_run(r)
+        K.watch_save(self)
+        for ev in self.deck.poll(timeout_ms):
+            self._on_event(ev)
+        now, keys = time.time(), None
         for k, at in list(self._rep.items()):       # a held - / +: again, every so often
             if k in self._down and now >= at:
-                spec = self._keys().get(k)
+                spec = (keys := keys or self.keys(r)).get(k)
                 if spec and spec.repeat and spec.press:
                     spec.press()
                 self._rep[k] = now + REPEAT_EVERY_S
         for k, t0 in list(self._down.items()):     # holds in progress: their rings, and firing when long enough
-            spec = self._keys().get(k)
-            if spec and spec.hold and k not in self._fired and now - t0 >= spec.hold_s:
+            if k in self._fired:
+                continue
+            spec = (keys := keys or self.keys(r)).get(k)
+            if spec and spec.hold and now - t0 >= spec.hold_s:
                 self._fired.add(k)
-                spec.hold()
-            elif spec and spec.wall and k == self._hold_key() and k not in self._fired and now - t0 >= WALL_HOLD_S:
+                self._do(k, spec.hold)
+            elif spec and spec.wall and not spec.hold and now - t0 >= WALL_HOLD_S:
                 self._fired.add(k)
-                self._open_view(spec.wall, k, spec.alt)
-        quiet = now - self._last_press > DIM_AFTER_S and not self._running()
-        if quiet != self._dim:
-            self._dim = quiet
-            self.deck.brightness(DIM_LEVEL if quiet else self.brightness())
-        self._draw()
+                self._open_view(spec.wall, k, spec.alt, spec.labels)
+        quiet = self.dim_after and now - self._last_press > self.dim_after and not r.get("running")
+        if self._last_press and bool(quiet) != self._dim:
+            self._dim = bool(quiet)
+            self.deck.brightness(DIM_LEVEL if quiet else self._level)
+        self._draw(r)
+
+    def keys(self, r=None):
+        """{key: Key} of the page on show."""
+        r = r or self.feed.run()
+        out = {}
+        for k, e in self._keymap.get(self.page, {}).items():
+            spec = K.build(self, k, r, e)
+            if spec is not None:
+                out[k] = spec
+        return out
+
+    def dials(self, r):
+        page = self._pages.get(self.page) or {}
+        ds = page.get("dials") or []
+        if not any(ds):                                 # a page without its own: Home's
+            ds = self.setup["pages"][0].get("dials") or []
+        return [K.build_dial(self, r, ds[i]) if i < len(ds) else None for i in range(self.dial_count)]
+
+    def _do(self, k, what):
+        try:
+            what()
+        except Exception as e:
+            self.message(k, str(e)[:22] or "Didn't work", R.DANGER)
+
+    # ---- presses ------------------------------------------------------------------------------------------------
+    def _on_event(self, ev):
+        if ev.kind == KEY and 0 <= ev.id < self.grid.count:
+            (self._on_down if ev.down else self._on_up)(ev.id)
+        elif ev.kind == DIAL or (ev.kind == TOUCH and ev.phase == "down" and self.dial_count):
+            i = ev.id
+            if ev.kind == TOUCH:                        # the strip above a dial: the same as pressing it
+                s = self.deck.surface(ev.surface)
+                i = ev.x * self.dial_count // s.width if s else 0
+            if self._wake() or self._edit:
+                return
+            ds = self.dials(self.feed.run())
+            d = ds[i] if 0 <= i < len(ds) else None
+            if d and ev.steps and d.turn:
+                self._do(-1, lambda: d.turn(ev.steps))
+            elif d and (ev.down or ev.kind == TOUCH) and d.press:
+                self._do(-1, d.press)
+
+    def _wake(self):
+        """The first press or turn on a dimmed deck only wakes it."""
+        self._last_press = time.time()
+        if self._dim:
+            self._dim = False
+            self.deck.brightness(self._level)
+            return True
+        return False
 
     def _on_down(self, k):
-        self._last_press = time.time()
-        if self._dim:                            # the first press only wakes it
-            self._dim = False
-            self.deck.brightness(self.brightness())
-            self._fired.add(k)
-            self._down[k] = time.time()
-            return
+        woke = self._wake()
         self._down[k] = time.time()
+        ed = self._editing()
+        if ed:                                   # the editor is open: the press picks the key there
+            self._fired.add(k)
+            self._flash[k] = time.time() + 0.12
+            ed["seq"] += 1
+            ed["pressed"] = k
+            return
+        if woke:
+            self._fired.add(k)
+            return
         if self._view is not None and k != self._view["held"]:     # the viewer open: its controls, nothing else
             self._fired.add(k)
             act = self._view["controls"].get(k)
@@ -228,14 +285,11 @@ class DeckController:
             return
         self._fired.discard(k)
         self._flash[k] = time.time() + 0.12
-        spec = self._keys().get(k)
+        spec = self.keys().get(k)
         if spec and spec.repeat and spec.press:  # - / +: at once, then again while held
             self._fired.add(k)
             self._rep[k] = time.time() + REPEAT_AFTER_S
-            try:
-                spec.press()
-            except Exception as e:
-                self._message(k, str(e)[:22] or "Didn't work", R.DANGER)
+            self._do(k, spec.press)
 
     def _on_up(self, k):
         t0 = self._down.pop(k, None)
@@ -243,511 +297,175 @@ class DeckController:
         if self._view is not None and k == self._view["held"]:     # the held preview let go: back to the page
             self._view = None
             self._overlay = None
-            self._sent.clear()
         if k in self._fired:
             self._fired.discard(k)
             return
-        spec = self._keys().get(k)
-        if spec is None or t0 is None:
+        if t0 is None or self._editing():
+            return
+        spec = self.keys().get(k)
+        if spec is None:
             return
         if spec.hold:                            # a hold-to key let go early: its tap, or nothing fires
             if spec.tap:
-                spec.tap()
+                self._do(k, spec.tap)
             else:
-                self._message(k, "Hold it", R.WARNING)
-            return
-        if spec.press:
-            try:
-                spec.press()
-            except Exception as e:
-                self._message(k, str(e)[:22] or "Didn't work", R.DANGER)
+                self.message(k, "Hold it", R.WARNING)
+        elif spec.press:
+            self._do(k, spec.press)
 
     # ---- drawing ------------------------------------------------------------------------------------------------
-    def _draw(self):
-        d = self.deck
-        if self._overlay:
-            until, frames = self._overlay[0], self._overlay[1]
-            if until != "held" and time.time() > until:
-                self._overlay = None
-                self._sent.clear()
-            else:
-                imgs = frames() if callable(frames) else frames
-                for k, im in imgs.items():
-                    sig = ("ov", id(frames), getattr(im, "_fz_sig", None) or id(im))
-                    if self._sent.get(k) != sig:
-                        d.draw(k, im)
-                        self._sent[k] = sig
-                return
-        keys = self._keys()
+    def _draw(self, r):
+        d, px = self.deck, self.grid.px
         now = time.time()
-        for k in range(d.grid.count):
-            spec = keys.get(k)
-            if spec is None:
-                sig, draw = ("blank",), (lambda: R.canvas(d.grid.px)[0].resize((d.grid.px, d.grid.px)))
+        if self._strips:
+            self._draw_strip(r)
+        if self._overlay:
+            until, imgs = self._overlay
+            if until != "held" and now > until:
+                self._overlay = None
             else:
-                held = self._down.get(k)
-                # a hold key's ring fills while it's held (from a moment in, so a tap doesn't flash it)
-                ring = (now - held) / spec.hold_s if (spec.hold and held and k not in self._fired and
-                                                      now - held > 0.15) else None
-                msg = self._msg.get(k) if self._msg.get(k) and self._msg[k][2] > now else None
-                pressed = self._flash.get(k, 0) > now
-                if ring is not None:
-                    sig, draw = ("ring", spec.ring, round(min(1, ring), 2)), (
-                        lambda r=min(1.0, ring), sp=spec: R.hold_ring(d.grid.px, r, sp.ring, sp.ring_col or R.DANGER, sp.ring_icon))
-                elif msg:
-                    sig, draw = ("msg", msg[0]), (lambda m=msg: self._msg_tile(m[0], m[1]))
-                else:
-                    sig, draw = (spec.sig, pressed), (lambda s=spec, p=pressed: self._pressed(s.draw(), p))
-            if self._sent.get(k) != sig:
-                d.draw(k, draw())
-                self._sent[k] = sig
+                for k, im in imgs.items():
+                    if self._sent.get(k) != ("ov", id(im)):
+                        d.draw(k, im)
+                        self._sent[k] = ("ov", id(im))
+                return
+        keys = self.keys(r)
+        sel = self._edit["sel"] if self._edit else None
+        for k in range(self.grid.count):
+            sig, draw = self.key_look(k, keys.get(k), now)
+            if self._sent.get(k) != (sig, sel == k):
+                im = draw()
+                d.draw(k, outlined(im) if sel == k else im)
+                self._sent[k] = (sig, sel == k)
 
-    def _pressed(self, im, on):
-        if not on:
-            return im
-        from PIL import Image
-        return Image.blend(im, Image.new("RGB", im.size, (255, 255, 255)), 0.28)
+    def key_look(self, k, spec, now):
+        """(sig, draw) of a key as it is this moment: its picture, a hold's ring, a message, a press's highlight."""
+        px = self.grid.px
+        if spec is None:
+            return ("blank",), lambda: R.finish(R.canvas(px, top=R.BG)[0], px)
+        held = self._down.get(k)
+        # a hold key's ring fills while it's held (from a moment in, so a tap doesn't flash it)
+        ring = (now - held) / spec.hold_s if (spec.hold and held and k not in self._fired and now - held > 0.15) else None
+        msg = self._msg.get(k)
+        if ring is not None:
+            ring = min(1.0, ring)
+            return ("ring", spec.ring, round(ring, 2)), lambda: R.hold_ring(px, ring, spec.ring, spec.ring_col or R.DANGER, spec.ring_icon)
+        if msg and msg[2] > now:
+            return ("msg", msg[0]), lambda: R.message(px, msg[0], msg[1])
+        pressed = self._flash.get(k, 0) > now
+        return (spec.sig, pressed), lambda: R.pressed(spec.draw()) if pressed else spec.draw()
 
-    def _msg_tile(self, text, col):
-        im, dr = R.canvas(self.deck.grid.px, top=R.mix(R.BG, col, .45))
-        words, lines = text.split(), [""]
-        for w in words:                          # two short lines at most
-            if len(lines[-1]) + len(w) > 10 and lines[-1]:
-                lines.append(w)
-            else:
-                lines[-1] = (lines[-1] + " " + w).strip()
-        W = self.deck.grid.px * R.S
-        for i, ln in enumerate(lines[:3]):
-            R.label(dr, self.deck.grid.px, ln, R.TEXT, y=int(W * (.5 + (i - (len(lines[:3]) - 1) / 2) * .22)), size=11,
-                    kind="bold")
-        return R.finish(im, self.deck.grid.px)
-
-    def _message(self, k, text, col=R.ACCENT, secs=1.6):
-        self._msg[k] = (text, col, time.time() + secs)
+    def _draw_strip(self, r):
+        for s in self._strips:
+            if self.dial_count:
+                ds = self.dials(r)
+                sig = tuple((d.name, d.value, d.colour, None if d.frac is None else round(d.frac, 2)) if d else None for d in ds)
+                if self._sent.get(("strip", s.id)) != sig:
+                    self.deck.draw(s.id, R.dial_strip(s.width, s.height, ds))
+                    self._sent[("strip", s.id)] = sig
+            else:                                       # a small screen with no dials under it: the run, in a line
+                d = K.DIALS["progress"].make(self, r, {})
+                name = str(r.get("lora") or "Fizgig") if r.get("running") else "Fizgig"
+                sig = (name, d.value, None if d.frac is None else round(d.frac, 2))
+                if self._sent.get(("strip", s.id)) != sig:
+                    d.name = name
+                    self.deck.draw(s.id, R.dial_strip(s.width, s.height, [d]))
+                    self._sent[("strip", s.id)] = sig
 
     # ---- animations ---------------------------------------------------------------------------------------------
     def _hello(self, col=R.ACCENT, secs=1.1):
-        d = self.deck
-        t0 = time.time()
-        while time.time() - t0 < secs:
-            for k, im in R.colour_wave(d.grid.cols, d.grid.rows, d.grid.px, (time.time() - t0) / secs, col).items():
-                d.draw(k, im)
+        g, t0 = self.grid, time.time()
+        while time.time() - t0 < secs and not self._stop.is_set():
+            for k, im in R.colour_wave(g.cols, g.rows, g.px, (time.time() - t0) / secs, col).items():
+                self.deck.draw(k, im)
         self._sent.clear()
 
     def _show_wall(self, path, secs=4.0):
         """The picture across the deck for a few seconds (a run's end)."""
-        imgs, _c = R.wall(path, self.deck.grid.cols, self.deck.grid.rows, self.deck.grid.px, gap=self.deck.grid.px // 4)   # the bezels
+        g = self.grid
+        imgs, _c = R.wall(path, g.cols, g.rows, g.px, gap=g.px // 4)   # the bezels
         if imgs:
             self._overlay = (time.time() + secs, imgs)
 
-    # the preview viewer: while a preview key is held, the picture fills the deck; the bottom row's other keys move it
-    # (left, right, up, down - to see what a bezel hides), top right zooms in and the key under it zooms out
-    def _hold_key(self):
-        """The one key that holds a picture across the deck, on every page: bottom left."""
-        return (self.deck.grid.rows - 1) * self.deck.grid.cols
+    def _watch_run(self, r):
+        """A run's end: the celebration (a failed run turns the status key red by itself)."""
+        if self.feed.ends == self._ends:
+            return
+        self._ends = self.feed.ends
+        if self.feed.ended == "completed" and not self._edit:
+            self._hello(R.SUCCESS, 1.3)
+            pv = self.feed.newest_preview(r, force=True)
+            if pv:
+                self._show_wall(pv, secs=5.0)
 
-    def _open_view(self, path, held, alt=None):
-        d = self.deck
-        # the bottom row's right-hand four (bottom-left is where a preview is held on Training): the held key itself
-        # is never one, so holding one in that row, the other four take its place
-        bottom = [k for k in range((d.grid.rows - 1) * d.grid.cols, d.grid.rows * d.grid.cols) if k != held][-4:]
-        controls = dict(zip(bottom, ("left", "right", "up", "down")))
-        for k, act in ((d.grid.cols - 1, "in"), (2 * d.grid.cols - 1, "out")):
-            if k != held and k not in controls:
-                controls[k] = act
-        if alt and held != 0:                   # top left: swap to the other picture at the same zoom (A/B)
-            controls[0] = "swap"
-        self._view = {"path": path, "held": held, "zoom": 1.0, "cx": 0.5, "cy": 0.5, "controls": controls,
-                      "alt": alt, "labels": dict(self._st.get("labels") or {})}
+    # the picture viewer: while a picture key is held, the picture fills the deck; four other keys move it (to see what a
+    # bezel hides), two zoom, and one swaps to the other picture of a pair (A/B)
+    def view_controls(self, held, alt):
+        g = self.grid
+        free = [k for k in range((g.rows - 1) * g.cols, g.count) if k != held][-4:]      # the bottom row's right-hand four
+        zoom = [k for k in (g.cols - 1, 2 * g.cols - 1) if k < g.count and k != held and k not in free]
+        rest = [k for k in range(g.count) if k != held and k not in free and k not in zoom and k != 0]
+        acts = {}
+        for act in ("left", "right", "up", "down"):
+            pool = free or rest
+            if pool:
+                acts[pool.pop(0)] = act
+        for act in ("in", "out"):
+            pool = zoom or rest
+            if pool:
+                acts[pool.pop(0)] = act
+        if alt and held != 0:
+            acts[0] = "swap"
+        return acts
+
+    def _open_view(self, path, held, alt=None, labels=None):
+        self._view = {"path": path, "held": held, "zoom": 1.0, "cx": 0.5, "cy": 0.5, "alt": alt, "labels": labels or {},
+                      "controls": self.view_controls(held, alt)}
         self._render_view()
 
     def _view_move(self, act):
         v = self._view
         step = 0.12 / v["zoom"]
-        if act == "left":
-            v["cx"] -= step
-        elif act == "right":
-            v["cx"] += step
-        elif act == "up":
-            v["cy"] -= step
-        elif act == "down":
-            v["cy"] += step
+        if act in ("left", "right"):
+            v["cx"] += step if act == "right" else -step
+        elif act in ("up", "down"):
+            v["cy"] += step if act == "down" else -step
         elif act == "in":
             v["zoom"] = min(6.0, v["zoom"] * 1.4)
         elif act == "out":
             v["zoom"] = max(1.0, v["zoom"] / 1.4)
-        elif act == "swap" and v.get("alt"):
+        elif act == "swap" and v["alt"]:
             v["path"], v["alt"] = v["alt"], v["path"]
         self._render_view()
 
     def _render_view(self):
-        v, d = self._view, self.deck
-        imgs, (v["cx"], v["cy"]) = R.wall(v["path"], d.grid.cols, d.grid.rows, d.grid.px, gap=d.grid.px // 4, zoom=v["zoom"],
-                                          cx=v["cx"], cy=v["cy"])
+        v, g = self._view, self.grid
+        imgs, (v["cx"], v["cy"]) = R.wall(v["path"], g.cols, g.rows, g.px, gap=g.px // 4, zoom=v["zoom"], cx=v["cx"], cy=v["cy"])
         if not imgs:
             self._view = None
             return
         for k, act in v["controls"].items():
-            imgs[k] = R.control_mark(imgs[k], act, v.get("labels", {}).get(v["path"], "") if act == "swap" else "")
+            imgs[k] = R.control_mark(imgs[k], act, v["labels"].get(v["path"], "") if act == "swap" else "")
         self._overlay = ("held", imgs)
 
-    # ---- the run, read from the server --------------------------------------------------------------------------
-    def _run(self):
-        return FEED.run()
 
-    def _running(self):
-        return self._run().get("running")
-
-    def _watch_run(self, r):
-        """A run's end: the celebration (a failed run turns the status key red by itself)."""
-        if FEED.take_ended() == "completed":
-            self._hello(R.SUCCESS, 1.3)
-            pv = self._newest_preview(r, force=True)
-            if pv:
-                self._show_wall(pv, secs=5.0)
-
-    def _newest_preview(self, r, force=False):
-        return FEED.newest_preview(r, force)
-
-    def _gpu_info(self):
-        return FEED.gpu()
-
-    # ---- actions: Fizgig's API on this computer -----------------------------------------------------------------
-    def _api(self, path, body=None):
-        return FEED.api(path, body)
-
-    def _show_tab(self, tab):
-        FEED.show_tab(tab)
-
-    def _go(self, tab):
-        self._show_tab(tab)
-        if tab in DECK_PAGES:
-            self.page = tab
-            self._sent.clear()
-
-    def _home(self):
-        self.page = "home"
-        self._sent.clear()
-
-    def _start(self, k):
-        ok, say = FEED.start()
-        self._message(k, say, R.SUCCESS if ok else (R.ACCENT if say == "Already training" else R.WARNING),
-                      1.6 if ok else 2.5)
-
-    def _pause(self, k):
-        ok, say = FEED.pause()
-        self._message(k, say, R.WARNING if ok else R.DANGER, 2.2)
-
-    def _stop_run(self, k):
-        ok, say = FEED.stop()
-        self._message(k, say, R.DANGER if ok else R.MUTED)
-
-    def _now(self, k, what):
-        ok, say = FEED.now(what)
-        self._message(k, say, R.SUCCESS if ok else R.DANGER, 2.0)
-
-    def _queue_next(self, k):
-        res = self._api("/api/queue/start", {})
-        self._message(k, res.get("error", "")[:30] if res.get("error") else "Next run soon",
-                      R.WARNING if res.get("error") else R.SUCCESS, 2.2)
-
-    # ---- pages --------------------------------------------------------------------------------------------------
-    def _keys(self):
-        r = self._run()
-        self._watch_run(r)
-        return {"home": self._page_home, "training": self._page_training, "samples": self._page_samples,
-                "studio": self._page_studio}.get(self.page, self._page_home)(r)
-
-    def _status_key(self, r):
-        px, st, p = self.deck.grid.px, r.get("state") or "idle", r.get("progress") or {}
-        if r.get("running") and st in ("running", "pausing", "starting"):
-            frac = (p.get("percent") or 0) / 100.0
-            ep = f"{p.get('epoch') or 0}/{p.get('total_epochs') or '?'}"
-            title = "Pausing" if st == "pausing" or r.get("pause") else (r.get("stage") or "Training")
-            sig = ("status", round(frac, 3), ep, title)
-            return Key(sig, lambda: R.ring(px, frac, ep, f"{frac * 100:.0f}%", R.ACCENT, title="Epoch"),
-                       press=lambda: self._go("training"))
-        look = {"completed": ("check", "Finished", R.SUCCESS), "failed": ("cross", "Failed", R.DANGER),
-                "stopped": ("stop", "Stopped", R.MUTED), "paused": ("pause", "Paused", R.WARNING)}.get(
-            st, ("logo", "Fizgig", R.ACCENT))
-        return Key(("status", st), lambda: R.tile(px, look[0], look[1], look[2]), press=lambda: self._go("training"))
-
-    def _preview_key(self, r, text=""):
-        px, pv = self.deck.grid.px, self._newest_preview(r)
-        new = time.time() < FEED.preview_new_until
-        if not pv:
-            return Key(("pv", None), lambda: R.tile(px, "spark", "No previews", R.SPECIAL, dim=True))
-        return Key(("pv", pv, FEED.preview[1], new), lambda: R.thumb(px, pv, text or "Hold: big", 0.35 if new else 0),
-                   press=lambda: self._go("samples"), wall=pv)
-
-    def _gpu_key(self):
-        px, g = self.deck.grid.px, self._gpu_info()
-        temp = f"{g['temp']:.0f}°" if isinstance(g.get("temp"), (int, float)) else "–"
-        used = f"{g['used'] / 2 ** 30:.0f}/{g['total'] / 2 ** 30:.0f} GB" if g.get("total") else ""
-        hot = isinstance(g.get("temp"), (int, float)) and g["temp"] >= 83
-        return Key(("gpu", temp, used), lambda: R.stat(px, "GPU", temp, used, R.DANGER if hot else R.TEAL))
-
-    def _page_home(self, r):
-        px = self.deck.grid.px
-        keys = {0: self._status_key(r)}
-        slots = [1, 2, 3, 4, 5, 6, 7, 8, 9, 11, 12, 13]       # bottom left is the preview
-        for slot, (tab, name, ic, col) in zip(slots, TABS):
-            badge = None
-            if tab == "training" and r.get("running"):
-                badge = "live"
-            elif tab == "training" and r.get("state") == "failed":
-                badge = "bad"
-            keys[slot] = Key(("tab", tab, badge), lambda n=name, i=ic, c=col, b=badge: R.tile(px, i, n, c, badge=b),
-                             press=lambda t=tab: self._go(t))
-        keys[10] = self._preview_key(r)
-        keys[14] = self._gpu_key()
-        return keys
-
-    def _page_training(self, r):
-        px, p = self.deck.grid.px, r.get("progress") or {}
-        st, running = r.get("state"), r.get("running")
-        paused = st == "paused"
-        keys = {0: Key(("home",), lambda: R.tile(px, "home", "Home", R.MUTED), press=self._home),
-                1: self._status_key(r)}
-        loss = p.get("loss") or "–"
-        keys[2] = Key(("loss", loss, len(FEED.losses)), lambda: R.sparkline(px, "Loss", loss, FEED.losses))
-        keys[3] = Key(("eta", p.get("eta")), lambda: R.stat(px, "Time left", p.get("eta") or "–", "", R.ACCENT))
-        sp = (p.get("speed") or "–").replace(" ", "")
-        keys[4] = Key(("speed", sp), lambda: R.stat(px, "Speed", sp.replace("s/it", "").replace("s/step", "") or "–",
-                                                    "s/step" if "s/" in sp else ("it/s" if "it/s" in sp else ""),
-                                                    R.TEAL))
-        keys[5] = Key(("start", paused, running),
-                      lambda: R.tile(px, "play", "Resume" if paused else "Start", R.SUCCESS, dim=bool(running)),
-                      press=lambda: self._start(5))
-        keys[6] = Key(("pause", running), lambda: R.tile(px, "pause", "Pause", R.WARNING, dim=not running),
-                      press=lambda: self._pause(6))
-        keys[7] = Key(("stop", running), lambda: R.tile(px, "stop", "Hold to stop", R.DANGER, dim=not running),
-                      hold=lambda: self._stop_run(7), hold_s=HOLD_STOP_S)
-        keys[8] = Key(("sample", running), lambda: R.tile(px, "camera", "Sample now", R.SPECIAL, dim=not running),
-                      press=lambda: self._now(8, "sample"))
-        keys[9] = Key(("savenow", running), lambda: R.tile(px, "save", "Save now", R.ACCENT, dim=not running),
-                      press=lambda: self._now(9, "save"))
-        keys[10] = self._preview_key(r)
-        keys[11] = self._gpu_key()
-        q = _srv().webqueue.status()
-        n = len(q.get("items") or [])
-        keys[12] = Key(("queue", n), lambda: R.tile(px, "queue", f"Queue: {n}" if n else "Queue empty", R.ACCENT,
-                                                    dim=not n), press=lambda: self._queue_next(12) if n else None)
-        keys[13] = Key(("gallery",), lambda: R.tile(px, "grid", "Samples", R.SPECIAL), press=lambda: self._go("samples"))
-        keys[14] = Key(("runs",), lambda: R.tile(px, "list", "Runs", R.ACCENT), press=lambda: self._go("outputs"))
-        return keys
-
-    def _page_samples(self, r):
-        px = self.deck.grid.px
-        keys = {0: Key(("home",), lambda: R.tile(px, "home", "Home", R.MUTED), press=self._home),
-                1: self._status_key(r)}
-        out = r.get("output_dir") or ""
-        files = sorted((f for f in glob.glob(os.path.join(glob.escape(out), "sample", "*.png"))
-                        if not os.path.basename(f).startswith(".")), key=os.path.getmtime, reverse=True) if out else []
-        latest = {}                               # the newest preview of each prompt: <name>_e<epoch>_<NN>_...png
-        for f in files:
-            parts = os.path.basename(f).split("_")
-            idx = next((parts[i + 1] for i, x in enumerate(parts[:-1]) if x.startswith("e") and x[1:].isdigit()), "00")
-            latest.setdefault(idx, f)
-        name = lambda i: f"Prompt {int(i) + 1}" if i.isdigit() else ""
-        if self._pick not in latest.values():
-            self._pick = ""
-        for slot, (idx, f) in zip([2, 3, 4, 7, 8, 9, 12, 13], sorted(latest.items())):
-            on = f == self._pick
-            keys[slot] = Key(("sp", f, os.path.getmtime(f), on),
-                             lambda f=f, i=idx, on=on: R.thumb(px, f, ("● " if on else "") + name(i), 0.25 if on else 0),
-                             press=lambda f=f: setattr(self, "_pick", "" if self._pick == f else f))
-        running = r.get("running")
-        keys[5] = Key(("sample", running), lambda: R.tile(px, "camera", "Sample now", R.SPECIAL, dim=not running),
-                      press=lambda: self._now(5, "sample"))
-        keys[6] = Key(("train",), lambda: R.tile(px, "bolt", "Training", R.ACCENT), press=lambda: self._go("training"))
-        if self._pick:                            # the tapped prompt's picture: hold it here
-            f = self._pick
-            i = next(i for i, x in latest.items() if x == f)
-            keys[10] = Key(("sp-pick", f, os.path.getmtime(f)), lambda: R.thumb(px, f, f"{name(i)}: hold"), wall=f,
-                           press=lambda: setattr(self, "_pick", ""))
-        else:
-            keys[10] = self._preview_key(r, "Newest: hold")
-        keys[11] = self._gpu_key()
-        if not latest:
-            keys[2] = Key(("nosp",), lambda: R.tile(px, "spark", "No previews yet", R.SPECIAL, dim=True))
-        return keys
+def outlined(im):
+    """The key picked in the editor: a bright border."""
+    from PIL import ImageDraw
+    im = im.copy()
+    w = max(2, im.width // 18)
+    ImageDraw.Draw(im).rectangle([0, 0, im.width - 1, im.height - 1], outline=(255, 255, 255), width=w)
+    return im
 
 
-    # ---- Studio: the open page holds the sliders; these keys send it presses and draw what it reports ----------
-    # 0 Home   1 Baseline (tap: bottom left shows it)   2 Undo   3 Redo   4 Lucky
-    # 5 -      6 the group  7 +         8 < group  9 group >
-    # 10 the picture (Tweaked, or Baseline; hold it across the deck)   11 Freeze   12 Groups / Blocks
-    # 13 Hold: reset   14 Hold: save the LoRA
-    def _studio_send(self, **cmd):
-        _srv().deck_studio_send(cmd)
-
-    def _studio_targets(self, st):
-        """What - / + move in the mode: [(key, label, colour, ids)] - the groups, or each block the LoRA has."""
-        side_has = set(st.get("primary" if self._st["side"] == "p" else "donorBlocks") or [])
-        if self._st["mode"] == "groups":
-            out = [(z["key"], z["label"], _rgb(z.get("color")), z["ids"]) for z in st.get("zones") or []]
-            return [t for t in out if not side_has or side_has.intersection(t[3])]
-        return [("b:" + b["id"], b["label"], _rgb(b.get("color")), [b["id"]]) for b in st.get("blocks") or []
-                if not side_has or b["id"] in side_has]
-
-    def _studio_value(self, st, ids):
-        """A group's value (its blocks' mean, on that side) and whether any of its blocks is on."""
-        vals, i = st.get("vals") or {}, (0, 1) if self._st["side"] == "p" else (2, 3)
-        vs = [vals[x] for x in ids if x in vals]
-        if not vs:
-            return 1.0, True
-        return sum(v[i[1]] for v in vs) / len(vs), any(v[i[0]] for v in vs)
-
-    def _studio_mode(self, st):
-        modes = [("groups", "p"), ("blocks", "p")] + ([("groups", "d"), ("blocks", "d")] if st.get("donor") else [])
-        cur = (self._st["mode"], self._st["side"])
-        nxt = modes[(modes.index(cur) + 1) % len(modes)] if cur in modes else modes[0]
-        self._st.update(mode=nxt[0], side=nxt[1], zone=0)
-
-    def _page_studio(self, r):
-        px, s = self.deck.grid.px, _srv()
-        st = s._deck_studio.get("state") or {}
-        sst = s.studio.status()
-        keys = {0: Key(("home",), lambda: R.tile(px, "home", "Home", R.MUTED), press=self._home)}
-        if not st.get("zones") and not st.get("blocks"):
-            keys[6] = Key(("st-open",), lambda: R.tile(px, "sliders", "Open Studio", R.SPECIAL),
-                          press=lambda: self._show_tab("studio"))
-            return keys
-        if not st.get("donor") and self._st["side"] == "d":     # the donor went: back to the primary
-            self._st.update(side="p", zone=0)
-        # the pair: Baseline and Tweaked (hold either: across the deck, top left swaps to the other)
-        base, tw = s.studio.image("baseline", ""), s.studio.image("tweaked", "")
-        self._st["labels"] = {base: "Baseline", tw: "Tweaked"}
-        shown, now = sst.get("shown") or 0, time.time()
-        if shown != self._st["shown"]:
-            if self._st["shown"]:
-                self._st["new_until"] = now + 1.2       # a new render: it flashes
-            self._st["shown"] = shown
-        busy = sst.get("state") == "loading" or bool(sst.get("rendering")) or bool(sst.get("pending"))
-        prog = sst.get("progress")
-        frac = prog[0] / prog[1] if prog and prog[1] else None
-        new = now < self._st["new_until"]
-        spin = (round(now * 6) if frac is None else round(frac, 2)) if busy else None
-        show_b = self._st["show"] == "baseline" and bool(base)
-        flip = lambda: self._st.update(show="tweaked" if self._st["show"] == "baseline" else "baseline")
-        if base:
-            keys[1] = Key(("st-b", base, shown, show_b),
-                          lambda: R.thumb(px, base, "● Baseline" if show_b else "Baseline", 0.25 if show_b else 0),
-                          press=flip)
-        else:
-            keys[1] = Key(("st-b0",), lambda: R.tile(px, "spark", "Baseline", R.SPECIAL, dim=True))
-        pic, other, word = (base, tw, "Baseline") if show_b else (tw, base, "Tweaked")
-
-        def picture():                                 # bottom left: the picture held across the deck (A/B inside)
-            im = R.thumb(px, pic, f"{word}: hold", 0.35 if new and not show_b else 0) if pic else \
-                R.tile(px, "spark", word, R.SPECIAL, dim=True)
-            return R.spinner(im, now, frac) if busy else im
-        keys[10] = Key(("st-pic", pic, shown, spin, new, word), picture, wall=pic or None, alt=other or None,
-                       press=flip if base else None)
-        if not st.get("ready"):                       # nothing loaded: Start (the page's Start button)
-            loading = sst.get("state") == "loading"
-            keys[6] = Key(("st-start", loading, spin),
-                          lambda: (R.spinner(R.tile(px, "sliders", "Loading", R.SPECIAL), now, frac) if loading else
-                                   R.tile(px, "play", "Start", R.SUCCESS)),
-                          press=None if loading else self._studio_start)
-            return keys
-        nu, nr = st.get("undo") or 0, st.get("redo") or 0
-        keys[2] = Key(("st-u", nu), lambda: R.tile(px, "undo", f"Undo {nu}" if nu else "Undo", R.ACCENT, dim=not nu),
-                      press=lambda: self._studio_send(op="undo") if nu else self._message(2, "Nothing to undo", R.MUTED))
-        keys[3] = Key(("st-r", nr), lambda: R.tile(px, "redo", f"Redo {nr}" if nr else "Redo", R.ACCENT, dim=not nr),
-                      press=lambda: self._studio_send(op="redo") if nr else self._message(3, "Nothing to redo", R.MUTED))
-        # the group (or block) - / + move, with the ones either side of it
-        tg = self._studio_targets(st)
-        side, donor = self._st["side"], self._st["side"] == "d"
-        if tg:
-            zi = self._st["zone"] = self._st["zone"] % len(tg)
-            key, name, col, ids = tg[zi]
-            col = col or (R.SPECIAL if donor else R.ACCENT)
-            val, on = self._studio_value(st, ids)
-            cmd = {"zone": key} if key[:2] != "b:" else {"block": key[2:]}
-            keys[5] = Key(("st-m", key, side), lambda: R.tile(px, "minus", f"-{STEP:g}", col), repeat=True,
-                          press=lambda: self._studio_send(op="nudge", side=side, delta=-STEP, **cmd))
-            keys[7] = Key(("st-p", key, side), lambda: R.tile(px, "plus", f"+{STEP:g}", col), repeat=True,
-                          press=lambda: self._studio_send(op="nudge", side=side, delta=STEP, **cmd))
-            sub = ("Donor: " if donor else "") + "tap on/off, hold 1"
-            keys[6] = Key(("st-z", key, side, round(val, 3), on), lambda: R.zone(px, name, val, on, col, sub),
-                          tap=lambda: self._studio_send(op="toggle", side=side, **cmd),
-                          hold=lambda: (self._studio_send(op="one", side=side, **cmd),
-                                        self._message(6, "Back to 1", col)),
-                          hold_s=HOLD_S, ring="Back to 1", ring_col=col, ring_icon="check")
-            many = len(tg) > 1
-            prev_n = tg[(zi - 1) % len(tg)][1] if many else ""
-            next_n = tg[(zi + 1) % len(tg)][1] if many else ""
-            keys[8] = Key(("st-prev", prev_n), lambda: R.nav(px, "prev", prev_n, col, dim=not many),
-                          press=lambda: self._studio_zone(-1), repeat=True)
-            keys[9] = Key(("st-next", next_n), lambda: R.nav(px, "next", next_n, col, dim=not many),
-                          press=lambda: self._studio_zone(1), repeat=True)
-        else:
-            keys[6] = Key(("st-none",), lambda: R.tile(px, "sliders", "No blocks", R.MUTED, dim=True))
-        keys[4] = Key(("st-lucky",), lambda: R.tile(px, "dice", "Lucky", R.SPECIAL),
-                      press=lambda: (self._studio_send(op="lucky"), self._message(4, "Rolled", R.SPECIAL, 0.8)))
-        fresh, frozen = st.get("fresh") or 0, st.get("frozen") or 0
-        if fresh:
-            keys[11] = Key(("st-fr", fresh), lambda: R.tile(px, "lock", f"Freeze {fresh}", R.TEAL),
-                           press=lambda: self._studio_send(op="freeze", on=True))
-        elif frozen:
-            keys[11] = Key(("st-uf", frozen), lambda: R.tile(px, "unlock", f"Unfreeze {frozen}", R.TEAL),
-                           press=lambda: self._studio_send(op="freeze", on=False))
-        else:
-            keys[11] = Key(("st-fr0",), lambda: R.tile(px, "lock", "Freeze", R.TEAL, dim=True))
-        mode = ("Groups" if self._st["mode"] == "groups" else "Blocks") + (": donor" if donor else "")
-        keys[12] = Key(("st-mode", mode), lambda: R.tile(px, "layers", mode, R.SPECIAL if donor else R.ACCENT),
-                       press=lambda: self._studio_mode(st))
-        keys[13] = Key(("st-reset",), lambda: R.tile(px, "reset", "Hold: reset", R.WARNING),
-                       hold=lambda: (self._studio_send(op="reset"), self._message(13, "All back to 1", R.WARNING)),
-                       hold_s=HOLD_STOP_S, ring="Reset all", ring_col=R.WARNING, ring_icon="reset")
-        keys[14] = Key(("st-save",), lambda: R.tile(px, "save", "Hold: save", R.SUCCESS),
-                       hold=self._studio_save, hold_s=HOLD_STOP_S, ring="Save LoRA", ring_col=R.SUCCESS, ring_icon="save")
-        self._studio_saved(st)
-        return keys
-
-    def _studio_start(self):
-        self._studio_send(op="start")
-        self._message(6, "Starting", R.SUCCESS)
-
-    def _studio_zone(self, step):
-        self._st["zone"] += step
-
-    def _studio_save(self):
-        self._st["saving"] = time.time()
-        self._st["save_msg"] = (_srv()._deck_studio.get("state") or {}).get("saveMsg") or ""
-        self._studio_send(op="save")
-        self._message(14, "Saving", R.SUCCESS, 3.0)
-
-    def _studio_saved(self, st):
-        """After Hold: save - the page's answer: saved (a green wave), or a file of that name is there already."""
-        msg = st.get("saveMsg") or ""
-        if not self._st["saving"] or msg == self._st["save_msg"]:
-            if self._st["saving"] and time.time() - self._st["saving"] > 120:
-                self._st["saving"] = 0.0
-            return
-        self._st["save_msg"] = msg
-        if msg.startswith("Saved"):
-            self._st["saving"] = 0.0
-            self._hello(R.SUCCESS, 0.9)
-            self._message(14, "Saved", R.SUCCESS, 2.5)
-        elif "already" in msg:
-            self._st["saving"] = 0.0
-            self._show_tab("studio")
-            self._message(14, "Name taken: see screen", R.WARNING, 3.0)
-
-
-def _rgb(c):
-    """The page's colour ("rgb(1, 2, 3)" / "rgba(...)" / "#rrggbb") as a tuple, or None."""
-    import re
-    c = (c or "").strip()
-    m = re.match(r"rgba?\(\s*([\d.]+)[,\s]+([\d.]+)[,\s]+([\d.]+)", c)
-    if m:
-        return tuple(int(float(x)) for x in m.groups())
-    if re.match(r"^#[0-9a-fA-F]{6}$", c):
-        return tuple(int(c[i:i + 2], 16) for i in (1, 3, 5))
-    return None
-
-
-CONTROLLER = DeckController()
+def draw_page(setup, page, cols, rows, px, feed):
+    """{key: PIL image} of one of a setup's pages, as the editor shows it."""
+    from fizgig.hal.device import Device, KeyGrid
+    dev = Device()
+    dev.grid = KeyGrid(cols, rows, px)
+    c = DeckController(dev, lambda *_a: (setup, ""), feed=feed, follow=False)
+    if page in c._pages:
+        c.page = page
+    r, now = feed.run(), time.time()
+    keys = c.keys(r)
+    return {k: c.key_look(k, keys.get(k), now)[1]() for k in range(cols * rows) if k in keys}

@@ -1933,75 +1933,6 @@ function networkCard() {
         "box says when one is out). Off: no check unless you press Check for updates in the About box."})));
 }
 
-// Preferences > Stream Deck: Fizgig drives a Stream Deck plugged into this computer by itself (web/deck/)
-function deckCard() {
-  const on = el("input", {type: "checkbox"});
-  const level = el("input", {type: "range", min: "10", max: "100", step: "5", class: "deck-level"});
-  const status = el("div", {class: "field-hint deck-status"});
-  const show = (d) => {
-    on.checked = !!d.enabled; level.value = d.brightness || 70;
-    status.textContent = !d.installed ? "The Stream Deck support isn't installed yet: run the updater." :
-      d.enabled ? d.status : "Off.";
-    status.classList.toggle("deck-on", !!d.enabled && /^Connected/.test(d.status || ""));
-  };
-  const load = () => api("/api/deck").then(show).catch(() => {});
-  on.addEventListener("change", async () => {
-    await api("/api/deck", {enabled: on.checked}).catch(() => {});
-    status.textContent = on.checked ? "Looking for your Stream Deck…" : "Off.";
-    setTimeout(load, 1500); setTimeout(load, 4500);
-  });
-  level.addEventListener("change", () => api("/api/deck", {brightness: Number(level.value)}).catch(() => {}));
-  load();
-  return el("div", {class: "section-card"}, el("div", {class: "card-title"}, el("span", {text: "Stream Deck"})),
-    el("div", {class: "card-desc", text: "Run Fizgig from an Elgato Stream Deck plugged into this computer: a key for " +
-      "every tab, the run's progress, loss and time left, the newest preview, and Start, Pause, Stop, Sample now and " +
-      "Save now, and Studio's sliders, undo, Lucky and save. Keys you press also switch this page to that tab."}),
-    el("div", {class: "card-content"},
-      el("label", {class: "checkbox-label"}, on, " Use my Stream Deck"),
-      el("div", {class: "field-hint", text: "Fizgig takes over the whole deck while this is on. If the Elgato Stream " +
-        "Deck app is running, Fizgig leaves the deck to it until you quit it. Untick to give the deck back."}),
-      status,
-      el("div", {class: "field-row"}, el("span", {class: "field-label", text: "Brightness:"}), level),
-      el("div", {class: "field-hint", text: "Tips: hold the bottom-left key (the picture) to see it across the whole deck (while held, the " +
-        "bottom row moves it and the top-right two keys zoom); Stop is hold-to-stop, so a tap never ends a run; the deck dims after ten quiet minutes and your first " +
-        "press only wakes it."})));
-}
-
-// Preferences > Status screen: a monitor shows the run by itself (hal/panel.py), no page or browser on it
-function statusScreenCard() {
-  const screen = el("select"), layout = el("select");
-  const status = el("div", {class: "field-hint deck-status"});
-  const show = (d) => {
-    screen.replaceChildren(el("option", {value: "", text: "None (off)"}),
-      ...d.screens.map((s) => el("option", {value: s.id, text: s.name})));
-    screen.value = d.screens.some((s) => s.id === d.screen) ? d.screen : "";
-    layout.replaceChildren(el("option", {value: "", text: "Fizgig picks for the screen's shape"}),
-      ...d.layouts.map((l) => el("option", {value: l.key, text: l.name, title: l.for})));
-    layout.value = d.layouts.some((l) => l.key === d.layout) ? d.layout : "";
-    status.textContent = d.unavailable || (d.screen ? d.status : "Off.");
-    status.classList.toggle("deck-on", !!d.screen && /^Showing/.test(d.status || ""));
-  };
-  const load = () => api("/api/hal/screen").then(show).catch(() => {});
-  const save = async () => {
-    await api("/api/hal/screen", {screen: screen.value, layout: layout.value}).catch(() => {});
-    status.textContent = screen.value ? "Opening the screen…" : "Off.";
-    setTimeout(load, 1500); setTimeout(load, 4500);
-  };
-  screen.addEventListener("change", save); layout.addEventListener("change", save);
-  load();
-  return el("div", {class: "section-card"}, el("div", {class: "card-title"}, el("span", {text: "Status screen"})),
-    el("div", {class: "card-desc", text: "A spare monitor shows the run by itself: its progress, loss, time left, the " +
-      "GPU and the newest preview, with Start, Pause, Stop, Sample now and Save now to tap on a touchscreen (or click). " +
-      "Fizgig draws it straight onto the monitor: no browser window to keep open there."}),
-    el("div", {class: "card-content"},
-      el("div", {class: "field-row"}, el("span", {class: "field-label", text: "Screen:"}), screen),
-      el("div", {class: "field-row"}, el("span", {class: "field-label", text: "Layout:"}), layout),
-      el("div", {class: "field-hint", text: "Fizgig covers the whole of that monitor while one is chosen; pick None to " +
-        "have it back. Stop is hold-to-stop, so a tap never ends a run. Your own layouts go in user_data/hal_layouts " +
-        "(docs/HARDWARE_LAYER.md says how)."}),
-      status));
-}
-
 // the web UI's port: saved by the first launch (8081, or the next free port if 8081 was taken)
 function webPortCard() {
   const input = el("input", {type: "number", min: "1024", max: "65535", class: "w-port", value: S.webPort || 8081});
@@ -9887,6 +9818,14 @@ function deckStudioApply(c) {
     for (const id of ids) {
       const b = S.st.blocks[id];
       b[sv] = Math.max(-3, Math.min(3, Math.round((b[sv] + c.delta) * 100) / 100));
+      b[en] = true;
+    }
+    studioSync(); studioSchedule(true); settle();
+  } else if (c.op === "set" && ids.length) {           // a status screen's slider dragged: the group's mean goes there
+    const mean = ids.reduce((a, id) => a + S.st.blocks[id][sv], 0) / ids.length;
+    for (const id of ids) {
+      const b = S.st.blocks[id];
+      b[sv] = Math.max(-3, Math.min(3, Math.round((b[sv] + c.value - mean) * 100) / 100));
       b[en] = true;
     }
     studioSync(); studioSchedule(true); settle();

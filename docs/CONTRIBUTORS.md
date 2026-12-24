@@ -256,7 +256,7 @@ Since November:
 - [tsk5cb-cmyk](https://github.com/tsk5cb-cmyk): Studio in two tabs ([#395](https://github.com/shootthesound/Fizgig/issues/395))
 - [bkrew](https://github.com/bkrew): auto-recaption that corrects your caption ([#244](https://github.com/shootthesound/Fizgig/issues/244))
 - [CognitiveDiffusion](https://github.com/CognitiveDiffusion): clip captions from several frames ([#351](https://github.com/shootthesound/Fizgig/issues/351)) and Studio's oversized mix saves ([#411](https://github.com/shootthesound/Fizgig/issues/411)) and the Learning Rate box's hint for bigger datasets ([#461](https://github.com/shootthesound/Fizgig/issues/461))
-- [mart-hill](https://github.com/mart-hill): edited captions after Continue ([#409](https://github.com/shootthesound/Fizgig/issues/409))
+- [mart-hill](https://github.com/mart-hill): edited captions after Continue ([#409](https://github.com/shootthesound/Fizgig/issues/409)), a filter for files without a caption ([#475](https://github.com/shootthesound/Fizgig/issues/475)) and trigger word corrections kept from the last folder ([#476](https://github.com/shootthesound/Fizgig/issues/476))
 - [sam00778](https://github.com/sam00778): bringing back CAME, which became the Style presets' optimizer ([#416](https://github.com/shootthesound/Fizgig/issues/416))
 - [Aymenbayoss](https://github.com/Aymenbayoss): a Studio save that never finished ([#413](https://github.com/shootthesound/Fizgig/issues/413))
 - [rsccooperinc](https://github.com/rsccooperinc) and [CoreyCorza](https://github.com/CoreyCorza): compiled Krea 2 runs that failed on pods with masked training, and the log that found it ([#414](https://github.com/shootthesound/Fizgig/issues/414))

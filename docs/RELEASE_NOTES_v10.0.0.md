@@ -45,7 +45,13 @@ We've used the 15-key Stream Deck, and a monitor with a mouse. The Stream Deck M
 - **Training no longer stops after the first preview** on cards under 20 GB.
 - **Quicker presets.** A new default, **Fast** (rank 8), and higher learning rates on the rank 16 and Edit presets, which learned too slowly in 9.9.9. All of them train at 0.5 MP. Load a preset again to get it.
 - **Bigger previews.** 2048 x 2048 by default, and up to 4096 a side on the Samples tab and in Studio.
-- **Reduce the background sent through the model** works with masked training.
+- **Reduce the background sent through the model** works with masked training. It helps at large sizes only: at 4.2 MP on an RTX 4090 a step went from 2.2 to 1.0 seconds, and at 1 MP or below there was no difference.
+
+**Find the pictures with no caption.** On the Captions tab, set the **Captions** filter to **Without a caption** to see only the files that still need one. (#475, thanks @mart-hill)
+
+**Trigger word corrections stay with their folder.** A word typed under **Correct a trigger word** was kept when you picked a different training folder, so a new person could train under the last one's word. (#476, thanks @mart-hill)
+
+**Downloads on pods.** Hugging Face downloads work on a pod image that turns on fast transfers without the package they need.
 
 **Adaptive LR:** 1.5e-4 is now a choice for Min LR, on every model that has Adaptive LR.
 

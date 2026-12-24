@@ -7,6 +7,19 @@ _ARTICLE = "https://github.com/shootthesound/Fizgig/blob/master/docs/NEWS.md"
 
 NEWS = [
     {
+        "date": "24 Dec 2026",
+        "title": "Fizgig 10",
+        "body": (
+            "Your Stream Deck, a spare screen or your phone as Fizgig's controls: watch a run, steer it and work Studio's "
+            "sliders from any of them. Choose what every key and card does in Fizgig's own editors. Switch them on in "
+            "Preferences, under Stream Deck and Status screen.\n\n"
+            "Also: SenseNova U1.6 trains past its first preview on cards under 20 GB, with quicker presets and previews up "
+            "to 4096 a side."
+        ),
+        "links": [{"text": "Read more", "href": _ARTICLE + "#24-dec-2026-fizgig-10"},
+                  {"text": "Release notes", "href": "https://github.com/shootthesound/Fizgig/releases/tag/v10.0.0"}],
+    },
+    {
         "date": "23 Dec 2026",
         "title": "SenseNova U1.6",
         "body": (

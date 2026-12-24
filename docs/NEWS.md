@@ -1,5 +1,19 @@
 # Fizgig news
 
+## 24 Dec 2026: Fizgig 10
+
+**Your Stream Deck, a spare screen or your phone as Fizgig's controls.** Watch a run, steer it and work Studio's sliders from any of them. Switch them on in Preferences.
+
+![Fizgig's own setup on a 15-key deck: Home, Training, Samples and Studio](assets/hardware/deck_pages.png)
+
+**Put anything on any key.** An editor shows your deck: click a key and choose what it does, give it your own label, icon and colour, and add pages. A status screen has its own editor, where you drag the cards into place. Setups can be shared as files.
+
+**Other hardware takes one Python file.** [The hardware guide](HARDWARE_LAYER.md) shows how to add a device Fizgig doesn't know.
+
+**Also:** SenseNova U1.6 trains past its first preview on cards under 20 GB, with quicker presets and previews up to 4096 a side, and 1.5e-4 is a choice for Min LR.
+
+[Fizgig 10 release notes](https://github.com/shootthesound/Fizgig/releases/tag/v10.0.0)
+
 ## 23 Dec 2026: SenseNova U1.6
 
 **SenseNova's 8B image model trains in Fizgig.** LoRA, LoKR, sliders, edit LoRAs and masked training, from a 12 GB card with about 11 GB free. It works straight in pixels, so there's no VAE, and its text encoder is inside the one model file. Added by @spaghettified26.

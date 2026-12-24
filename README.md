@@ -34,6 +34,7 @@
 </p>
 
 > ### 📰 Latest news
+> - **Fizgig 10 — your Stream Deck, a spare screen or your phone as Fizgig's controls.** Watch a run, steer it and work Studio's sliders from any of them, and choose what every key and card does in Fizgig's own editors. Other hardware takes one Python file. Also SenseNova U1.6 fixes and quicker presets. [Release notes](https://github.com/shootthesound/Fizgig/releases/tag/v10.0.0)
 > - **Fizgig 9.9.9 — SenseNova U1.6.** SenseNova's 8B image model trains in Fizgig: LoRA, LoKR, sliders, edit LoRAs and masked training, with Studio, LoRA Royale, the Profiler and Extract, from a 12 GB card with about 11 GB free (@spaghettified26). [Release notes](https://github.com/shootthesound/Fizgig/releases/tag/v9.9.9)
 > - **Fizgig 9.9.8 — Saved caption instructions, and Revise for captions you already have.** Keep a caption task's instructions under names of your own, and tick Revise to have the captioner correct each file's existing caption against the picture. [Release notes](https://github.com/shootthesound/Fizgig/releases/tag/v9.9.8)
 > - **Fizgig 9.9.7 — An Ideogram training crash fixed, and one set of sample prompts for a whole queue.** Ideogram 4.6 trains again from ComfyUI's int8 file on cards that need block swap. Write `{trigger}` in a sample prompt and each run in a queue puts its own trigger word there. [Release notes](https://github.com/shootthesound/Fizgig/releases/tag/v9.9.7)
@@ -173,6 +174,7 @@ Full list: [docs/TRAINING.md](docs/TRAINING.md). Everything also runs headless: 
 - **In its own window** (`Launch Fizgig.bat`), or **in your browser** (`Launch Fizgig in browser.bat`) — the same app either way.
 - **The queue in sight**: what's training and what's queued sit in the sidebar on every tab; a held queue says why, with Start queue right there. **Continue** on any run in Runs & outputs picks it up again from its last save, so you can pause one project, train another and come back.
 - **On your phone or another computer**: set a password in Preferences and open it over your network, or scan the Start tab's **Open on your phone** QR code and you're straight in; add it to your phone's home screen and it opens like an app.
+- **On a Stream Deck, a spare monitor or your phone as a deck**: the run's progress, previews and buttons, and Studio's sliders, with an editor to choose what every key and card does ([how](docs/WEB_UI.md#stream-deck)). Hardware Fizgig doesn't know takes [one Python file](docs/HARDWARE_LAYER.md).
 - **On your other computer's GPU**: train on your desktop's card from your laptop. Fizgig finds your other computers running it, and the **Pods** tab opens one as it does a pod ([how](docs/WEB_UI.md#your-other-computers-use-ones-gpu-from-another)).
 - **On a rented GPU**: the **Pods** tab finds the card that's cheapest per run among those RunPod has free right now (one card or two), deploys it, opens the pod in the same window (logged in for you), and sends a training folder from your computer straight to it. Prefer Vast.ai? Fizgig has a template there too, with https addresses and a stop when the run finishes ([Vast.ai](docs/VAST.md)).
 - **Your other GPUs helping**: a second computer, a second GPU in this one, or a pod renders your previews so training never stops for them, trains a share of each epoch alongside yours, or takes over a run while you game or someone else needs the computer, then hands it back. A pod's checkpoints can come home as they're saved, and the pod can be deleted once they're all here ([Helpers](docs/HELPERS.md)).
@@ -182,6 +184,8 @@ Full list: [docs/TRAINING.md](docs/TRAINING.md). Everything also runs headless: 
   <img src="docs/assets/screenshots/pods.png" alt="The Pods tab: a laptop found on the network, and a RunPod pod" width="640">
   <img src="docs/assets/screenshots/phone.png" alt="A run on a phone: progress, loss, time left and what's up next" width="150">
 </p>
+
+<p align="center"><img src="docs/assets/hardware/deck_pages.png" alt="Fizgig on a 15-key Stream Deck: Home, Training, Samples and Studio" width="800"></p>
 
 More: [docs/WEB_UI.md](docs/WEB_UI.md).
 

@@ -288,11 +288,15 @@ While the Elgato Stream Deck app is running, Fizgig leaves the deck to it and Pr
 
 It has been tried on the 15-key Stream Deck. The MK.2, XL, +, Neo and Mini are written from their documented protocol and not yet tried on real ones; Preferences says so beside one of these.
 
+<p align="center"><img src="assets/hardware/prefs.png" alt="Preferences: the Stream Deck and Status screen cards" width="760"></p>
+
 ### Choosing what your keys do
 
 **Shows** picks a setup. **Fizgig's own** has pages for Training, Samples and Studio and keys for Fizgig's tabs, and fits itself to any size of deck. **Just training** keeps to the run: its numbers, buttons and previews on a single page (more on a small deck), whichever tab you're on.
 
 **Customise** opens the editor. Your deck shows each change as you make it, and pressing a key on the deck picks that key in the editor.
+
+<p align="center"><img src="assets/hardware/deck_editor.png" alt="Customise your deck: the pages, the keys, and what the picked key does" width="800"></p>
 
 - **Click a key**, then choose what it does from the list, or search it. Give it your own label, icon and colour, or make it need a hold.
 - **Drag** one key onto another to swap them; hold Ctrl to copy. Delete clears a key. Ctrl+Z undoes.
@@ -302,6 +306,8 @@ It has been tried on the 15-key Stream Deck. The MK.2, XL, +, Neo and Mini are w
 - Changes save as you go, and Done tells you if the last one couldn't be saved. Changing one of Fizgig's own makes your own copy and leaves the original alone. **Export** and **Import** share a setup as a file. A setup made for another size of deck is offered refitted to yours.
 
 ### Fizgig's own setup
+
+<p align="center"><img src="assets/hardware/deck_pages.png" alt="Fizgig's own setup on a 15-key deck: Home, Training, Samples and Studio" width="800"></p>
 
 - **It follows the page:** switch tabs with the mouse and the deck goes to that tab's page (Training, Samples or Studio), or Home for a tab without one. A setup of your own can turn this off.
 - **Home:** keys for Fizgig's tabs (all of them on a 32-key deck), the run's status as a progress ring, the newest preview and the GPU's temperature and memory.
@@ -318,14 +324,20 @@ On Linux, the deck needs a udev rule allowing your user to open it (the Stream D
 
 **Use a phone or tablet** in Preferences > Stream Deck shows a code to scan. The phone needs to reach this Fizgig over your network, the same as opening Fizgig itself on it. Pick the setup and the number of keys at the bottom of its screen; **Full screen** hides the browser. It keeps its own choice, runs alongside a real deck, and works with no deck at all.
 
+<p align="center"><img src="assets/hardware/phone_deck.png" alt="The Training page on a phone" width="600"></p>
+
 ## Status screen
 
 On Windows, a spare monitor can show the run by itself: progress, loss, previews and the GPU, with buttons to tap on a touchscreen or click. In **Preferences > Status screen**, switch a monitor on. Fizgig covers the whole of it until you switch it off.
+
+<p align="center"><img src="assets/hardware/status_screen.png" alt="The Status layout on a wide screen" width="800"></p>
 
 - **Shows** picks a layout: Status (wide or tall), Previews, or Studio, with Baseline and Tweaked side by side and sliders you drag.
 - **Customise** opens the editor. Drag a card to move it and its corner to size it; add cards, or keys as on a deck (all but the ones that turn a deck's own pages and brightness), from the list. Give them a title and a colour (a picture keeps its own), and use a finer grid for more precise places. The monitor changes as you do, if it's switched on.
 - **Hold a picture** to fill the screen with it. Stop needs a hold here too.
 - Saving, sharing and Fizgig's own layouts work as they do for a deck.
+
+<p align="center"><img src="assets/hardware/screen_editor.png" alt="Customise your status screen: drag the cards, or add more from the list" width="800"></p>
 
 To add hardware Fizgig doesn't know, or write a setup by hand, see [Fizgig's hardware layer](HARDWARE_LAYER.md).
 

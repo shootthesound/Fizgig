@@ -1,0 +1,13 @@
+{
+  "name": "Previews (wide screen)",
+  "for": "Every prompt's newest preview, with the run's numbers along the bottom.",
+  "grid": [16, 9],
+  "controls": [
+    {"control": "previews",  "at": [0, 0, 16, 7]},
+    {"control": "progress",  "at": [0, 7, 2, 2]},
+    {"control": "loss",      "at": [2, 7, 5, 2]},
+    {"control": "time_left", "at": [7, 7, 3, 2]},
+    {"control": "gpu",       "at": [10, 7, 4, 2]},
+    {"do": "sample_now",     "at": [14, 7, 2, 2]}
+  ]
+}

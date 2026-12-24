@@ -280,6 +280,55 @@ With a run training, captioning only starts if the card has room for it beside t
 
 <p align="center"><img src="assets/screenshots/captions.png" alt="Captions: every picture with its caption, to read and edit" width="800"></p>
 
+## Stream Deck
+
+Fizgig can run an Elgato Stream Deck plugged into the computer it runs on, with no Elgato software. In **Preferences > Stream Deck**, switch your deck on. Fizgig takes over the whole deck while it's on; switch it off to give the deck back. Several decks can be on at once, each with its own setup.
+
+While the Elgato Stream Deck app is running, Fizgig leaves the deck to it and Preferences says so. Quit Elgato's app (its tray icon > Quit) and Fizgig takes the deck within a few seconds.
+
+It has been tried on the 15-key Stream Deck. The MK.2, XL, +, Neo and Mini are written from their documented protocol and not yet tried on real ones; Preferences says so beside one of these.
+
+### Choosing what your keys do
+
+**Shows** picks a setup. **Fizgig's own** has pages for Training, Samples and Studio and keys for Fizgig's tabs, and fits itself to any size of deck. **Just training** keeps to the run: its numbers, buttons and previews on a single page (more on a small deck), whichever tab you're on.
+
+**Customise** opens the editor. Your deck shows each change as you make it, and pressing a key on the deck picks that key in the editor.
+
+- **Click a key**, then choose what it does from the list, or search it. Give it your own label, icon and colour, or make it need a hold.
+- **Drag** one key onto another to swap them; hold Ctrl to copy. Delete clears a key. Ctrl+Z undoes.
+- **Pages** are on the left: add, copy, rename, reorder or delete them, and choose a Fizgig tab for a page to open with. If no key leads to a page, the editor says so, and offers to add one when the first page has room.
+- A deck with dials shows them under the keys, set the same way. A page has the same dials as the first page until you change one on it.
+- **Try it** runs the setup on screen with a made-up run, so nothing real happens.
+- Changes save as you go, and Done tells you if the last one couldn't be saved. Changing one of Fizgig's own makes your own copy and leaves the original alone. **Export** and **Import** share a setup as a file. A setup made for another size of deck is offered refitted to yours.
+
+### Fizgig's own setup
+
+- **It follows the page:** switch tabs with the mouse and the deck goes to that tab's page (Training, Samples or Studio), or Home for a tab without one. A setup of your own can turn this off.
+- **Home:** keys for Fizgig's tabs (all of them on a 32-key deck), the run's status as a progress ring, the newest preview and the GPU's temperature and memory.
+- **Training:** the epoch, loss with a small chart, time left and speed; Start (or Resume), Pause, Stop, Sample now and Save now; the newest preview, the GPU, the queue (press to start the next run), and keys to Samples and Runs. **Stop is hold-to-stop**: a ring fills while you hold it, and a tap does nothing. That holds in every setup.
+- **Samples:** the newest preview of each prompt (tap one to put it on the bottom-left key), Sample now, and keys to step back and forward through this run's previews.
+- **Studio:** works the Studio tab on screen. The bottom-left key is the picture: tap it to switch between Baseline and Tweaked; it flashes when a new render lands. The middle row is one slider group at a time: − and + move it by 0.05 (hold to keep going), the key between shows its value, tap it to turn the group off or on, and hold it to put it back to 1. The arrows step between groups. The rest are Undo, Redo, Lucky, Freeze, Groups / Blocks (single blocks, and a donor's sliders when one is loaded), and Reset and Save, which both need a hold. The 32-key layout shows seven sliders at once.
+- **Hold a picture key** to see it across the whole deck; let go to come back. While you hold it, other keys move the picture and zoom in and out. In Studio, the top-left key swaps between Baseline and Tweaked at the same zoom and place.
+- When a run finishes, a green wave crosses the deck and its last preview fills it for a few seconds. A failed run turns the status key red.
+- After ten quiet minutes the deck dims and your first press only wakes it. The brightness and the time are in Preferences.
+
+On Linux, the deck needs a udev rule allowing your user to open it (the Stream Deck's USB vendor is `0fd9`).
+
+### A phone or tablet as a deck
+
+**Use a phone or tablet** in Preferences > Stream Deck shows a code to scan. The phone needs to reach this Fizgig over your network, the same as opening Fizgig itself on it. Pick the setup and the number of keys at the bottom of its screen; **Full screen** hides the browser. It keeps its own choice, runs alongside a real deck, and works with no deck at all.
+
+## Status screen
+
+On Windows, a spare monitor can show the run by itself: progress, loss, previews and the GPU, with buttons to tap on a touchscreen or click. In **Preferences > Status screen**, switch a monitor on. Fizgig covers the whole of it until you switch it off.
+
+- **Shows** picks a layout: Status (wide or tall), Previews, or Studio, with Baseline and Tweaked side by side and sliders you drag.
+- **Customise** opens the editor. Drag a card to move it and its corner to size it; add cards, or keys as on a deck (all but the ones that turn a deck's own pages and brightness), from the list. Give them a title and a colour (a picture keeps its own), and use a finer grid for more precise places. The monitor changes as you do, if it's switched on.
+- **Hold a picture** to fill the screen with it. Stop needs a hold here too.
+- Saving, sharing and Fizgig's own layouts work as they do for a deck.
+
+To add hardware Fizgig doesn't know, or write a setup by hand, see [Fizgig's hardware layer](HARDWARE_LAYER.md).
+
 ## Edit LoRA previews
 
 An Edit LoRA's previews come from the Training tab's Edit pairs card: each round applies your **Edit instruction** to the **Test photo**. Set a test photo the LoRA never trains on to see whether it learned the edit itself; with none set, the previews use your first original. To preview several instructions, for a LoRA trained on more than one kind of edit, put one per line in the **Edit instruction** box: each renders on the test photo every round. **Write captions** saves only the first line as the photos' caption. While a run trains, instructions typed in the Samples tab's **Prompts** with **Change the previews of the run going now** ticked replace its previews from the next one.

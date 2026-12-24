@@ -60,6 +60,33 @@ MEDIA = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".avif", ".gif", ".wav", ".mp
 LOCAL_HOSTS = {"localhost", "127.0.0.1", "[::1]", "::1"}
 
 TOKEN = secrets.token_urlsafe(24)       # this server's session token, placed in the page it serves
+# the hardware layer's own calls (hal/feed.py, in this process): never sent to a page; accepted from this
+# computer only, in place of a login when a password is set
+_DECK_KEY = secrets.token_urlsafe(24)
+_deck_tab = {"tab": "", "at": 0.0}      # a tab the deck asked the open page to show (read with /api/run)
+_page_tab = {"tab": "", "at": 0.0}      # the tab the page last switched to (the deck follows it to that tab's page)
+# Studio on the Stream Deck: Studio's sliders live in the page, so the deck's presses go to the page (it waits for them
+# on /api/deck/studio/wait; each is handed to one page only) and the page reports what it shows (state)
+_deck_studio = {"cmds": [], "next": 0, "taken": 0, "state": {}, "at": 0.0}
+_deck_cv = threading.Condition()
+
+
+def deck_studio_send(cmd):
+    with _deck_cv:
+        _deck_studio["cmds"] = (_deck_studio["cmds"] + [(_deck_studio["next"], time.time(), cmd)])[-40:]
+        _deck_studio["next"] += 1
+        _deck_cv.notify_all()
+
+
+def deck_studio_wait(timeout=20.0):
+    """The deck's presses not yet handed to a page (waiting up to `timeout` for one); a press no page took within 5 s
+    is dropped, not acted on late."""
+    with _deck_cv:
+        _deck_cv.wait_for(lambda: _deck_studio["next"] > _deck_studio["taken"], timeout=timeout)
+        old = time.time() - 5.0
+        out = [c for n, t, c in _deck_studio["cmds"] if n >= _deck_studio["taken"] and t >= old]
+        _deck_studio["taken"] = _deck_studio["next"]
+    return out
 _SESSION_KEY = [""]          # the logins' key, kept in prefs.json so a login outlives a restart; Log out everywhere
                              # replaces it
 
@@ -3675,6 +3702,10 @@ class Handler(BaseHTTPRequestHandler):
     def _logged_in(self):
         if not self.password:
             return True
+        deck = self.headers.get("X-Fizgig-Deck") or ""
+        if deck and hmac.compare_digest(deck, _DECK_KEY) and \
+                self.client_address[0] in ("127.0.0.1", "::1", "::ffff:127.0.0.1"):
+            return True
         for part in (self.headers.get("Cookie") or "").split(";"):
             k, _, v = part.strip().partition("=")
             if k == "fizgig_session" and hmac.compare_digest(v, self._session()):
@@ -3718,9 +3749,15 @@ class Handler(BaseHTTPRequestHandler):
             if phone and self.password and _phone_pass_take(phone):
                 extra = [self._cookie(remember=True)]
             return self._send(200, page.encode("utf-8"), "text/html; charset=utf-8", extra=extra)
+        if path == "/deck":                         # a phone or tablet as a deck (Preferences > Stream Deck)
+            with open(os.path.join(STATIC_DIR, "deck.html"), encoding="utf-8") as f:
+                page = f.read().replace("__FIZGIG_TOKEN__", TOKEN)
+            phone = (qs.get("phone") or [""])[0]
+            extra = [self._cookie(remember=True)] if phone and self.password and _phone_pass_take(phone) else []
+            return self._send(200, page.encode("utf-8"), "text/html; charset=utf-8", extra=extra)
         if path == "/welcome.mp4":                  # the welcome popup's tour (it ships with Fizgig: no network)
             return self._stream(os.path.join(STATIC_DIR, "welcome_v8.mp4"), attachment=False)  # ranged: it seeks
-        if path in ("/app.js", "/style.css", "/qrcode.js"):
+        if path in ("/app.js", "/style.css", "/qrcode.js", "/deck_editor.js", "/deck.js"):
             return self._file(os.path.join(STATIC_DIR, path[1:]),
                               "application/javascript; charset=utf-8" if path.endswith(".js") else "text/css")
         if path == "/icon.png":
@@ -3795,6 +3832,11 @@ class Handler(BaseHTTPRequestHandler):
             if shared:                               # the desktop's choice, if it made one since
                 st["image_folder"] = shared
             return self.json(st)
+        if path.startswith("/api/hardware"):         # Preferences > Stream Deck, Status screen, and their editors
+            from fizgig.web import hardware
+            return self.json(*hardware.get(path, qs))
+        if path == "/api/deck/studio/wait":          # the open Studio page waits here for the deck's presses
+            return self.json({"cmds": deck_studio_wait()})
         if path == "/api/trigger":                   # the training folder's trigger word
             return self.json({"word": folder_trigger((qs.get("folder") or [""])[0])})
         if path == "/api/folder_name":               # the LoRA name last used with this training folder (#386)
@@ -4266,6 +4308,9 @@ class Handler(BaseHTTPRequestHandler):
             with _lock:
                 r = {k: v for k, v in _run.items() if k != "proc"}
                 r["running"] = _run["proc"] is not None and _run["proc"].poll() is None
+            r["deck_tab"] = dict(_deck_tab)
+            from fizgig.web.deck.manager import MANAGER
+            r["deck_on"] = MANAGER.studio_on()       # a deck or status screen that may work Studio's sliders
             r["resume"] = r.get("resume") if r["state"] == "paused" else ""
             from fizgig.web import helpers
             r["move"] = helpers.move_status()
@@ -5188,6 +5233,12 @@ class Handler(BaseHTTPRequestHandler):
                     return self.json({"error": "A fine-tune saves and previews at whole rotations only."}, 400)
                 open(os.path.join(out, f".{what}_now"), "w").close()
                 return self.json({"ok": True})
+            if path.startswith("/api/hardware"):     # Preferences > Stream Deck, Status screen, and their editors
+                from fizgig.web import hardware
+                return self.json(*hardware.post(path, b))
+            if path == "/api/deck/studio/state":     # what the open Studio page shows, for the deck to draw
+                _deck_studio.update(state=b if isinstance(b, dict) else {}, at=time.time())
+                return self.json({"ok": True})
             if path == "/api/pause":
                 with _lock:
                     out, running = _run["output_dir"], _run["proc"] is not None and _run["proc"].poll() is None
@@ -5288,6 +5339,8 @@ class Handler(BaseHTTPRequestHandler):
                         st["values"] = vals
                         _write_json(STATE_FILE, st)
                 save_state({k: v for k, v in b.items() if k in ("family", "image_folder", "tab", "captions", "prep")})
+                if isinstance(b.get("tab"), str) and b["tab"]:
+                    _page_tab.update(tab=b["tab"], at=time.time())    # the Stream Deck follows the page
                 if isinstance(b.get("image_folder"), str) and b["image_folder"].strip():
                     update_last_used({"image_folder": b["image_folder"].strip()})     # the desktop shows it too
                     remember_folder(b["image_folder"])
@@ -5355,7 +5408,7 @@ class Handler(BaseHTTPRequestHandler):
                     base = f"http://{ip}:{self.server.server_address[1]}/" if ip else ""
                 if not base:
                     return self.json({"error": "This computer has no address on a network for a phone to open."}, 400)
-                return self.json({"url": base + "?phone=" + _phone_pass_new(), "seconds": 30})
+                return self.json({"url": base + ("deck" if b.get("to") == "deck" else "") + "?phone=" + _phone_pass_new(), "seconds": 30})
             if path == "/api/pod/match":            # a pod: run this computer's Fizgig (pod_version.py)
                 from fizgig.web import pod_version
                 return self.json(pod_version.match(b.get("commit"), str(b.get("by") or "")[:80], bool(b.get("auto"))))
@@ -6014,6 +6067,10 @@ def _follow_parent(pid):
                 studio.stop_worker()
             except Exception:
                 pass
+            try:                                  # os._exit skips the Stream Deck's reset at exit
+                __import__("fizgig.web.deck.manager", fromlist=["x"]).MANAGER.close()
+            except Exception:
+                pass
             os._exit(0)
 
 
@@ -6081,6 +6138,8 @@ def run_server(host, port=None, password=None, password_arg=False, open_browser=
     if str(load_prefs().get("update_check", "1")) != "0":     # Preferences > Network: Check for new releases
         __import__("fizgig.web.update_check", fromlist=["x"]).start()   # a newer release? (the About button says)
     threading.Thread(target=_poll_stats_loop, daemon=True).start()
+    if not on_pod():                                   # Preferences > Stream Deck, Status screen (idle unless one is on)
+        __import__("fizgig.web.deck.manager", fromlist=["x"]).MANAGER.start()
     # the page's first ask is the schema, and its first build imports torch (block maps, the optimizer list): seconds,
     # more on a slow disk. Built now, while the window or browser opens, the page has it sooner (#249)
     def _warm():

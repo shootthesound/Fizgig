@@ -84,7 +84,7 @@ class Action:
     make: object
     options: tuple = ()
     screen: bool = True          # it can sit on a status screen too (an action that turns a deck's pages can't)
-    holds: str = ""              # it always needs a hold: why, in a few words
+    holds: str = ""              # its hold is spoken for (Stop always needs one): why, in a few words
 
 
 ACTIONS, DIALS = {}, {}
@@ -423,7 +423,7 @@ def step_preview(h, r, n):
 
 
 @action("older", "Older preview", "Pictures", "prev", R.SPECIAL,
-        "Steps the preview back through the epochs. Hold to keep going")
+        "Steps back through the previews: one prompt's, when a Prompt key has picked one. Hold to keep going")
 def _older(h, k, r, e):
     files = h.feed.history(r, h.pick)
     first = bool(files) and h.at == files[0]
@@ -561,7 +561,7 @@ def _value_key(h, k, e, t):
 
 @action("group", "Picked group's value", "Studio sliders", "sliders", R.SPECIAL,
         "The slider group the - and + keys move, and its value. Tap: on or off. Hold: back to 1. Before Studio has "
-        "started, it opens or starts it")
+        "started, it opens or starts it", holds="Holding it already puts it back to 1")
 def _group(h, k, r, e):
     st, sst = h.feed.studio_state(), h.feed.studio_status()
     if not st.get("zones") and not st.get("blocks"):
@@ -609,7 +609,7 @@ _N = [Option("n", "Which slider", (1, 32), 1)]
 
 
 @action("slider", "A slider's value", "Studio sliders", "sliders", R.SPECIAL,
-        "One slider group of its own: its value. Tap: on or off. Hold: back to 1", _N)
+        "One slider group of its own: its value. Tap: on or off. Hold: back to 1", _N, holds="Holding it already puts it back to 1")
 def _slider(h, k, r, e):
     return _value_key(h, k, e, _nth(h, e))
 

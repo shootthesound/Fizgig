@@ -256,7 +256,10 @@ def _open_web(b):
         from fizgig.hal.feed import DemoFeed
         return {"sid": WEB.open(cols, rows, px, lambda c, r: (s, ""), False, DemoFeed(), str(b.get("page") or ""))}
     key = str(b.get("key") or "")
-    return {"sid": WEB.open(cols, rows, px, lambda c, r: setups.get(key, c, r, folder("deck")), bool(b.get("follow")), FEED)}
+    from fizgig.web import server
+    follow = bool(b.get("follow"))                      # it opens on the page for the tab Fizgig is on, as a plugged-in deck does
+    tab = str(server._page_tab["tab"] or server.load_state().get("tab") or "") if follow else ""
+    return {"sid": WEB.open(cols, rows, px, lambda c, r: setups.get(key, c, r, folder("deck")), follow, FEED, tab=tab)}
 
 
 def _post(path, b):

@@ -36,7 +36,7 @@ class Settings:
 
     def read(self):
         try:
-            with open(self.path, encoding="utf-8") as f:
+            with self._lock, open(self.path, encoding="utf-8") as f:      # Windows can't replace a file being read
                 d = json.load(f)
             return d if isinstance(d, dict) else {}
         except (OSError, ValueError):
@@ -187,7 +187,6 @@ class Manager:
                 if busy:
                     self.notes[k] = busy
                     continue
-                self.notes.pop(k, None)
                 self.running[k] = Runner(k, drv, info, self._deck if hal.kind_of(info) == DECK else self._screen)
 
     def _deck(self, dev, runner):
@@ -221,9 +220,9 @@ class Manager:
         r = self.running.get(key)
         if not on:
             return "Off"
-        if r and not r.done:
+        if r and not r.done and r.status != "Connecting":
             return getattr(r.ctl, "warning", "") or r.status
-        return self.notes.get(key) or "Connecting"
+        return self.notes.get(key) or "Connecting"        # tried again every 2 s: why it didn't work stays readable
 
     def editing(self, key, setup, page, sel):
         """The editor is open on `setup`: every deck running it shows the page; the last key pressed on one of them."""
@@ -318,10 +317,10 @@ class WebDecks:
     def __init__(self):
         self._all, self._lock, self._n = {}, threading.RLock(), 0
 
-    def open(self, cols, rows, px, source, follow, feed=FEED, page=""):
+    def open(self, cols, rows, px, source, follow, feed=FEED, page="", tab=""):
         from fizgig.web.deck.controller import DeckController
         dev = WebDeck(cols, rows, px)
-        ctl = DeckController(dev, source, feed=feed, level=100, dim_after=0, follow=follow, hello=False)
+        ctl = DeckController(dev, source, feed=feed, level=100, dim_after=0, tab=tab, follow=follow, hello=False)
         ctl.go_page(page)
         with self._lock:
             self._sweep()
@@ -375,3 +374,22 @@ class WebDecks:
 
 WEB = WebDecks()
 MANAGER = Manager()
+
+
+def reset_decks(settings=None):
+    """Every deck switched on in Fizgig back to its own idle look: for the app window, whose stop of the server
+    (TerminateProcess on Windows) skips the server's own reset at exit."""
+    s = settings or Settings()
+    if not s.any_on("decks"):
+        return
+    for key, drv, info in hal.find_all(DECK):
+        try:
+            if not s.get("decks", key)["on"] or drv.busy():        # another program's deck: left alone
+                continue
+            dev = drv.open(info)
+            try:
+                dev.reset()
+            finally:
+                dev.close()
+        except Exception:
+            pass

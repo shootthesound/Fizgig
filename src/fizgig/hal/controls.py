@@ -342,17 +342,32 @@ class StudioPair(Control):
 @control
 class StudioSliders(Control):
     key, label, size, drags = "studio_sliders", "Studio's sliders", (6, 5), True
-    plain = True
-    hint = "Studio's slider groups. Drag one with a finger or the mouse"
-    LOW, HIGH = -1.0, 3.0
+    plain = can_tap = True
+    hint = "Studio's slider groups. Drag one with a finger or the mouse. With more than 16, tap a name for the next ones"
+    LOW, HIGH, MOST = -1.0, 3.0, 16
+
+    def _all(self, ctx):
+        ctx.st["mode"] = ctx.st.get("mode") or "groups"
+        return targets(ctx) if ctx.feed.studio_state().get("ready") else []
 
     def _rows(self, ctx):
-        ctx.st["mode"] = ctx.st.get("mode") or "groups"
-        return targets(ctx)[:16] if ctx.feed.studio_state().get("ready") else []
+        every = self._all(ctx)
+        if ctx.st["first"] >= len(every):
+            ctx.st["first"] = 0
+        return every[ctx.st["first"]:ctx.st["first"] + self.MOST]
+
+    def _foot(self, ctx, h):
+        """The height kept at the bottom for which sliders these are, when there are more than fit."""
+        return h * .06 if len(self._all(ctx)) > self.MOST else 0
+
+    def tap(self, ctx):
+        n = len(self._all(ctx))
+        if n > self.MOST:
+            ctx.st["first"] = ctx.st["first"] + self.MOST if ctx.st["first"] + self.MOST < n else 0
 
     def sig(self, ctx):
         return tuple((t[0], t[1], *(round(v, 2) if i == 0 else v for i, v in enumerate(slider_value(ctx, t[3]))))
-                     for t in self._rows(ctx)) + (ctx.st["side"],)
+                     for t in self._rows(ctx)) + (ctx.st["side"], len(self._all(ctx)))
 
     @staticmethod
     def _track(w):
@@ -364,7 +379,11 @@ class StudioSliders(Control):
         if not rows:
             text(d, (w // 2, h // 2), "Start Studio to use its sliders", u * .8, R.MUTED, max_w=w * .86)
             return im
-        rh, (a, b), pad = h / len(rows), self._track(w), max(10, w // 16)
+        foot, first = self._foot(ctx, h), ctx.st["first"]
+        if foot:
+            text(d, (w // 2, h - foot * .6), f"{first + 1}–{first + len(rows)} of {len(self._all(ctx))}: tap a name for more",
+                 foot * .5, R.SECOND, max_w=w * .9)
+        rh, (a, b), pad = (h - foot) / len(rows), self._track(w), max(10, w // 16)
         size = min(rh * .4, w * .05)
         for i, t in enumerate(rows):
             y, (val, on) = rh * (i + .5), slider_value(ctx, t[3])
@@ -383,9 +402,10 @@ class StudioSliders(Control):
     def drag(self, ctx, x, y, w, h, phase):
         rows, (a, b) = self._rows(ctx), self._track(w)
         if phase == "down":
-            if not rows or x < a - w * .04 or x > b + w * .04:
+            high = h - self._foot(ctx, h)
+            if not rows or x < a - w * .04 or x > b + w * .04 or y > high:
                 return False
-            ctx.st["held"] = max(0, min(len(rows) - 1, int(y / (h / len(rows)))))
+            ctx.st["held"] = max(0, min(len(rows) - 1, int(y / (high / len(rows)))))
             ctx.st["sent"] = None
         i = ctx.st.get("held", 0)
         if i >= len(rows):

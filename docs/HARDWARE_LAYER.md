@@ -46,6 +46,8 @@ Put one `.py` file in `user_data/hal_drivers/` in your Fizgig folder and restart
 It needs a `Device` subclass and a `Driver` subclass with `@register`:
 
 ```python
+import time
+
 from fizgig.hal.device import DIAL, KEY, Device, Driver, Event, Input, KeyGrid, Surface, register
 
 
@@ -57,7 +59,9 @@ class MyDeck(Device):
         self.inputs = tuple(Input(k, KEY, k) for k in range(12)) + (Input(0, DIAL), Input(1, DIAL))
 
     def draw(self, surface, image): ...                    # show a PIL image on surface `surface`
-    def poll(self, timeout_ms=100): return []              # [Event(KEY, id=3, down=True), Event(DIAL, id=0, steps=1), ...]
+    def poll(self, timeout_ms=100):                        # wait up to timeout_ms for something to happen
+        time.sleep(timeout_ms / 1000)
+        return []                                          # [Event(KEY, id=3, down=True), Event(DIAL, id=0, steps=1), ...]
     def brightness(self, percent): ...
     def reset(self): ...                                   # back to the device's own idle look
     def close(self): ...
@@ -76,10 +80,10 @@ class MyDeckDriver(Driver):
 
 That is all a deck needs: it appears in **Preferences > Stream Deck** with its own switch, Fizgig's setup fits itself to its grid, and the editor draws it at its real shape.
 
-- `find()` returns a dict for each connected device. `id` must stay the same for one physical device (a serial number). `cols`, `rows` and `px` make it a key deck; `width` and `height` make it a status screen, which gets one `screen` surface and appears under **Preferences > Status screen**.
+- `find()` returns a dict for each connected device. `id` must stay the same for one physical device (a serial number). `cols`, `rows` and `px` make it a key deck; `width` and `height` make it a status screen, which appears under **Preferences > Status screen**. Its device has one `screen` surface, `self.surfaces = (Surface(0, width, height, SCREEN),)`, and a touch is `Event(TOUCH, surface=0, x=10, y=20, phase="down", down=True)`, then `"move"` and `"up"`.
 - `dials` is how many dials it has. A turn is `Event(DIAL, id=n, steps=+1)` (minus for the other way) and a press is `Event(DIAL, id=n, down=True)`.
 - A `strip` surface shows what each dial does, or the run's progress on a device with no dials. A touch on the strip above a dial counts as pressing it.
-- One thread owns a device: `poll()` must return within its timeout, and it is where a hold's ring gets its smoothness, so don't block in it. If the device goes away, raise: Fizgig looks for it every two seconds and opens it again.
+- One thread owns a device. `poll()` waits up to `timeout_ms` for something to happen, and never longer: returning at once would keep a processor core busy, and waiting longer would make a hold's ring stutter. If the device goes away, raise: Fizgig looks for it every two seconds and opens it again.
 - Keep the maker's protocol inside the driver. Nothing else in Fizgig should know a USB report or a window message.
 - If the hardware needs a Python package, `available()` says so when it isn't installed. Don't let the import fail.
 
@@ -152,7 +156,7 @@ The editor writes these. They can also be written or shared by hand: put the fil
 |---|---|---|
 | `preview` | Newest preview | The newest preview, or the prompt picked with a Prompt key. Hold it to see it across the whole deck. |
 | `prompt` | One prompt's preview | The newest preview of one of your prompts. Press: show it on the Newest preview key. `n`: which prompt. |
-| `older` | Older preview | Steps the preview back through the epochs. Hold to keep going. |
+| `older` | Older preview | Steps back through the previews: one prompt's, when a Prompt key has picked one. Hold to keep going. |
 | `newer` | Newer preview | Steps the preview forward again, up to the newest. |
 
 **Go to**
@@ -249,7 +253,7 @@ A layout with a mistake (a card that doesn't exist, something off the grid, two 
 | `preview` | The newest preview | The newest preview (or the one an Older or Newer key stepped to). Hold it to fill the screen. |
 | `previews` | Every prompt's newest preview | The newest preview of each of your prompts, side by side. |
 | `studio_pair` | Studio: Baseline and Tweaked | Studio's two renders, side by side. Hold it to see the tweaked one fill the screen. |
-| `studio_sliders` | Studio's sliders | Studio's slider groups. Drag one with a finger or the mouse. |
+| `studio_sliders` | Studio's sliders | Studio's slider groups. Drag one with a finger or the mouse. With more than 16, tap a name for the next ones. |
 | `words` | Your own words | A heading or a note: type it in its Title box. |
 | `clock` | The time | The time and date. |
 

@@ -52,6 +52,7 @@ async function open() {
       while (mine === round) {
         const r = await api(`/api/hardware/web?sid=${sid}&v=${version}`);
         version = r.v;
+        host.style.filter = r.light < 100 ? `brightness(${Math.max(.25, r.light / 100)})` : "";      // Dim now, Brighter, Dimmer
         for (const [k, pic] of Object.entries(r.keys)) if (host.children[k]) host.children[k].style.backgroundImage = `url(${pic})`;
       }
     } catch (e) {

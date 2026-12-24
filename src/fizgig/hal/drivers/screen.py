@@ -9,6 +9,7 @@ import ctypes
 import queue
 import sys
 import threading
+import time
 
 from fizgig.hal.device import SCREEN, TOUCH, Device, Driver, Event, Input, Surface, register
 
@@ -62,6 +63,7 @@ class ScreenDevice(Device):
         self._hwnd = None
         self._ready = threading.Event()
         self._error = ""
+        self._looked = time.monotonic()
         self._thread = threading.Thread(target=self._window, name="hal-screen", daemon=True)
         self._thread.start()
         self._ready.wait(5.0)
@@ -81,6 +83,11 @@ class ScreenDevice(Device):
             ctypes.windll.user32.InvalidateRect(self._hwnd, None, False)
 
     def poll(self, timeout_ms=100):
+        now = time.monotonic()
+        if now - self._looked > 2.0:           # unplugged, or another resolution: closed, and opened again as it now is
+            self._looked = now
+            if not any(all(m[k] == self.info[k] for k in ("id", "x", "y", "width", "height")) for m in _monitors()):
+                raise RuntimeError("Not connected")
         out = []
         try:
             out.append(self._events.get(timeout=max(0.0, timeout_ms / 1000.0)))
@@ -193,6 +200,10 @@ class ScreenDevice(Device):
             self._error = "the screen's window couldn't be made"
             self._ready.set()
             return
+        # no press-and-hold gesture: Windows would keep a finger's press back until it lifts, and no hold could work
+        gesture = (wintypes.DWORD * 3)(0, 0, 1)                 # GESTURECONFIG: every gesture, want none, block all
+        user.SetGestureConfig.argtypes = [wintypes.HWND, wintypes.DWORD, wintypes.UINT, ctypes.c_void_p, wintypes.UINT]
+        user.SetGestureConfig(hwnd, 0, 1, gesture, ctypes.sizeof(gesture))
         self._hwnd = hwnd
         user.ShowWindow(hwnd, 4)                                # SW_SHOWNOACTIVATE
         self._ready.set()

@@ -610,3 +610,299 @@ def test_the_stream_deck_plus_has_its_dials_and_strip(monkeypatch):
     raw.written.clear()
     c.tick(0)
     assert any(p[:2] == b"\x02\x0c" for p in raw.written) and c.dial_count == 4
+
+
+# ---- found by going over it all again (24 Dec 2026) ---------------------------------------------------------------------
+def _at(c, do, **kw):
+    return next(k for k, e in c._keymap[c.page].items() if e["do"] == do and all(e.get(a) == b for a, b in kw.items()))
+
+
+def test_a_held_key_never_becomes_the_key_that_took_its_place(clock):
+    """Another key changes the page, or the editor opens, under a held finger: what is there now isn't pressed or held."""
+    c, dev, feed = _deck()
+    c.go_page("training")
+    stop = _at(c, "stop")
+    c.go_page("home")
+    dev.queue.append(Event(KEY, id=stop, down=True))
+    c.tick(0)
+    c.go_page("training")
+    clock[0] += 3
+    c.tick(0)
+    dev.queue.append(Event(KEY, id=stop, down=False))
+    c.tick(0)
+    assert feed.did == []
+    dev.queue.append(Event(KEY, id=stop, down=True))
+    c.tick(0)
+    c.editing("training", -1)                                   # half way through a hold on Stop itself
+    clock[0] += 3
+    c.tick(0)
+    assert feed.did == []
+    c._edit = None
+    dev.queue.append(Event(KEY, id=stop, down=False))
+    c.tick(0)
+    _press(c, dev, stop, clock, held=2)                         # and Stop still works after all that
+    assert feed.did == ["stop"]
+
+
+def test_letting_go_of_a_dial_does_nothing(clock):
+    s = {**_one({"do": "status"}), "grid": [4, 2]}
+    s["pages"][0]["dials"] = [{"do": "brightness"}]
+    c, dev, _f = _deck(s, cols=4, rows=2, dials=1)
+    c.tick(0)
+    dev.queue.append(Event(DIAL, id=0, down=True))
+    c.tick(0)
+    dimmed = dev.light
+    dev.queue.append(Event(DIAL, id=0, down=False))
+    c.tick(0)
+    assert dev.light == dimmed == deck_mod.DIM_LEVEL
+
+
+def test_sliding_off_stop_on_a_screen_cancels_it(clock):
+    dev, feed = FakeScreen(1600, 900), FakeFeed()
+    p = Panel(dev, layouts.get("status_wide", 1600, 900)[0], feed)
+    _c, x, y, w, h = next(r for r in p.rects if r[0].get("do") == "stop")
+    dev.queue.append(Event(TOUCH, surface=0, x=x + w // 2, y=y + h // 2, phase="down", down=True))
+    p.tick(0)
+    clock[0] += .5
+    dev.queue.append(Event(TOUCH, surface=0, x=x + w // 2 + 2, y=y + h // 2, phase="move", down=True))
+    p.tick(0)
+    assert p._down is not None                                  # a finger that wobbles on the key still holds it
+    dev.queue.append(Event(TOUCH, surface=0, x=2, y=2, phase="move", down=True))
+    p.tick(0)
+    clock[0] += 3
+    p.tick(0)
+    assert feed.did == []
+
+
+@pytest.mark.parametrize("frm,to", [((4, 2), (3, 2)), ((8, 4), (3, 2)), ((3, 2), (2, 2)), ((5, 3), (2, 2))])
+def test_a_setup_that_has_more_pages_already_can_be_refitted_and_saved(frm, to):
+    s = setups.fizgig(*frm)
+    out = setups.fit(s, *to)
+    ids = [p["id"] for p in out["pages"]]
+    assert len(set(ids)) == len(ids) and setups.problems(out) == []
+    led = {e["to"] for p in out["pages"] for e in p["keys"].values() if e["do"] == "page"} | {"home"}
+    led |= {p["id"] for p in out["pages"] if p.get("tab")}      # Fizgig's tab opens these
+    assert set(ids) <= led
+    do = lambda x: {(e["do"], e.get("n"), e.get("to")) for p in x["pages"] for e in p["keys"].values() if e["do"] != "page"}
+    assert do(s) <= do(out)
+
+
+@pytest.mark.parametrize("entry", [{"do": "pause", "label": 7}, {"do": "clock", "label": "Two\nlines"}, {"do": ["stop"]},
+                                   {"do": "tab", "to": ["x"]}, {"do": "page", "to": ["x"]}, {"do": "pause", "icon": ["x"]},
+                                   {"do": "pause", "colour": 5}, {"do": "prompt", "n": "many"}])
+def test_a_wrong_kind_of_value_in_a_file_costs_one_key_at_most(entry, clock):
+    raw = _one(entry)
+    raw["pages"][0]["keys"]["1,0"] = {"do": "stop"}
+    setups.problems(raw)
+    c, dev, feed = _deck(setups.clean(raw))
+    c.tick(0)
+    _press(c, dev, 1, clock, held=2)
+    assert feed.did == ["stop"] and len(dev.drawn) == 15
+    lay = {"name": "x", "grid": [4, 2], "controls": [{**entry, "at": [0, 0, 1, 1]}, {"control": "title", "title": "A\nB", "at": [1, 0, 2, 1]}]}
+    if not layouts.problems(lay):
+        Panel(FakeScreen(), layouts.clean(lay), FakeFeed()).tick(0)
+
+
+def test_a_decks_file_is_not_a_screens_layout():
+    assert "no controls" in layouts.problems({"name": "x", "grid": [5, 3], "pages": []})[0]
+    assert layouts.problems({"name": "x", "grid": [16, 9], "controls": []}) == []      # a cleared screen is one
+
+
+def test_a_device_that_cant_be_opened_says_why_until_it_can(tmp_path, monkeypatch):
+    class Held(Driver):
+        key = "held"
+
+        def find(self):
+            return [{"id": "1", "name": "d", "cols": 5, "rows": 3, "px": 48}]
+
+        def open(self, info):
+            raise RuntimeError("another program has it")
+    monkeypatch.setattr(hal, "_scanned", [True])
+    monkeypatch.setattr(hal, "DRIVERS", {"held": Held()})
+    m = man.Manager()
+    m.settings = man.Settings(str(tmp_path / "hardware.json"))
+    m.settings.set("decks", "held:1", on=True)
+    m.check()
+    said = []
+    for _ in range(6):
+        time.sleep(.03)
+        m.check()
+        said.append(m.status("held:1", True))
+    assert set(said) == {"Another program has it"}
+
+
+def test_settings_are_read_whole_while_they_are_written(tmp_path):
+    import threading
+    s = man.Settings(str(tmp_path / "hardware.json"))
+    s.set("decks", "a", on=True)
+    bad, stop = [], threading.Event()
+
+    def look():
+        while not stop.is_set():
+            if not s.get("decks", "a")["on"]:
+                bad.append(1)
+    ts = [threading.Thread(target=look) for _ in range(3)]
+    [t.start() for t in ts]
+    try:
+        for n in range(150):
+            s.set("decks", "a", brightness=n)
+    finally:
+        stop.set()
+        [t.join() for t in ts]
+    assert not bad
+
+
+def test_only_a_deck_switched_on_here_is_reset_when_the_window_closes(tmp_path, monkeypatch):
+    reset = []
+
+    class Two(Driver):
+        key = "two"
+
+        def find(self):
+            return [{"id": i, "name": i, "cols": 5, "rows": 3, "px": 48} for i in ("on", "off")]
+
+        def open(self, info):
+            d = FakeDeck()
+            d.reset = lambda: reset.append(info["id"])
+            return d
+    monkeypatch.setattr(hal, "_scanned", [True])
+    monkeypatch.setattr(hal, "DRIVERS", {"two": Two()})
+    s = man.Settings(str(tmp_path / "hardware.json"))
+    man.reset_decks(s)
+    assert reset == []
+    s.set("decks", "two:on", on=True)
+    man.reset_decks(s)
+    assert reset == ["on"]
+
+
+@pytest.fixture
+def srv(monkeypatch):
+    from fizgig.web import server
+    monkeypatch.setattr(server, "_run", {**server._run, "proc": None, "state": "idle", "lora": "", "output_dir": "", "pause": False})
+    monkeypatch.setattr(server, "_deck_studio", {"cmds": [], "next": 0, "taken": 0, "state": {}, "at": 0.0})
+    monkeypatch.setattr(server, "_page_tab", {"tab": "", "at": 0.0})
+    monkeypatch.setattr(server, "_deck_tab", {"tab": "", "at": 0.0})
+    monkeypatch.setattr(server, "load_state", lambda: {})
+    return server
+
+
+def test_the_previews_are_the_runs_own(tmp_path, srv, monkeypatch):
+    """Every LoRA's previews go in the same folder; a LoRA's name can hold another's."""
+    from fizgig.hal.feed import Feed
+    (tmp_path / "sample").mkdir()
+    n = 0
+    for name, epoch, prompts in (("old", 2, 8), ("new_e000009_00", 1, 1), ("new", 1, 3), ("new", 2, 3)):
+        for p in range(prompts):
+            f = tmp_path / "sample" / f"{name}_e{epoch:06d}_{p:02d}_1_2.png"
+            f.write_bytes(b"")
+            n += 1
+            os.utime(f, (1e9 + n, 1e9 + n))
+    f, r = Feed(), {"output_dir": str(tmp_path), "lora": "new"}
+    assert sorted(f.prompts(r)) == ["00", "01", "02"]
+    assert [os.path.basename(p)[:12] for p in f.history(r, "00")] == ["new_e000001_", "new_e000002_"]
+    assert f.newest_preview({**r, "lora": "clips"}) == ""       # a run with no pictures shows no other run's
+    # nothing has run since Fizgig started: the last run's
+    monkeypatch.setattr(srv, "load_state", lambda: {"last_run": {"values": {"LORA_NAME": "old", "LORA_OUTPUT_DIR": str(tmp_path)}}})
+    assert len(Feed().prompts({"output_dir": "", "lora": ""})) == 8
+
+
+def test_a_pause_asked_for_shows_until_it_happens(srv):
+    from fizgig.hal.feed import Feed
+
+    class Live:
+        def poll(self):
+            return None
+    srv._run.update(proc=Live(), state="running", pause=False)
+    f = Feed()
+    assert f.run()["state"] == "running"
+    srv._run["pause"] = True
+    assert f.run()["state"] == "pausing"
+    srv._run.update(proc=None, state="paused")
+    assert f.run()["state"] == "paused"
+
+
+def test_studios_keys_are_live_only_with_the_model_loaded_and_open_studio_when_pressed(srv, monkeypatch):
+    from fizgig.hal.feed import Feed
+    f = Feed()
+    srv._deck_studio["state"] = {"ready": True, "zones": [], "blocks": [{"id": "a"}]}
+    monkeypatch.setitem(srv.studio._S, "state", "ready")
+    assert f.studio_state()["ready"]
+    monkeypatch.setitem(srv.studio._S, "state", "idle")         # the model unloaded after Studio's page last reported
+    assert not f.studio_state()["ready"] and f.studio_state()["blocks"]
+    srv._page_tab["tab"] = "studio"
+    f.studio_send(op="undo")
+    assert srv._deck_tab["tab"] == ""
+    srv._page_tab["tab"] = "training"
+    f.studio_send(op="undo")
+    assert srv._deck_tab["tab"] == "studio" and len(srv._deck_studio["cmds"]) == 2
+
+
+def test_a_phones_deck_opens_on_the_page_for_the_tab_fizgig_is_on(srv, monkeypatch):
+    srv._page_tab["tab"] = "studio"
+    sid = hardware._open_web({"cols": 5, "rows": 3, "px": 60, "key": "", "follow": True})["sid"]
+    try:
+        assert man.WEB.get(sid)[1].page == "studio"
+    finally:
+        man.WEB.shut(sid)
+
+
+def test_the_studio_card_shows_every_block():
+    """A model with more blocks than fit: a tap on a name shows the next ones, and a drag still moves the one under it."""
+    class Many(FakeFeed):
+        def studio_state(self):
+            ids = [f"b{i}" for i in range(40)]
+            return {**super().studio_state(), "blocks": [{"id": i, "label": i, "color": ""} for i in ids], "primary": ids,
+                    "vals": {i: [True, 1.0, False, 1.0] for i in ids}}
+    feed, dev = Many(), FakeScreen(1600, 900)
+    p = Panel(dev, layouts.get("studio_wide", 1600, 900)[0], feed)
+    p.ctx.st["mode"] = "blocks"
+    card, (_c, x, y, w, h) = CONTROLS["studio_sliders"], next(r for r in p.rects if r[0].get("control") == "studio_sliders")
+    seen, tops = set(), []
+    for _ in range(3):
+        rows = card._rows(p.ctx)
+        seen |= {t[3][0] for t in rows}
+        p.tick(0)
+        feed.sent.clear()
+        for ph in ("down", "up"):                               # the first slider of these
+            dev.queue.append(Event(TOUCH, surface=0, x=x + int(w * .7), y=y + 8, phase=ph, down=ph == "down"))
+        p.tick(0)
+        assert feed.sent and feed.sent[0]["block"] == rows[0][3][0]
+        tops.append(rows[0][3][0])
+        for ph in ("down", "up"):                               # its name
+            dev.queue.append(Event(TOUCH, surface=0, x=x + int(w * .1), y=y + 8, phase=ph, down=ph == "down"))
+        p.tick(0)
+    assert len(seen) == 40 and tops == ["b0", "b16", "b32"] and card._rows(p.ctx)[0][3][0] == "b0"
+
+
+@pytest.mark.skipif(os.name != "nt", reason="a monitor as a device is Windows only")
+def test_a_monitor_that_goes_away_or_changes_ends_its_window(monkeypatch):
+    from fizgig.hal.drivers import screen
+    info = {"id": "D9", "name": "s", "x": 0, "y": 0, "width": 800, "height": 480}
+    now = [[dict(info)]]
+    monkeypatch.setattr(screen, "_monitors", lambda: now[0])
+    monkeypatch.setattr(screen.ScreenDevice, "_window", lambda self: (setattr(self, "_hwnd", 1), self._ready.set()))
+    d = screen.ScreenDevice(info)
+    d._looked -= 5
+    assert d.poll(0) == []
+    for gone in ([], [{**info, "width": 1024}]):
+        now[0] = gone
+        d._looked -= 5
+        with pytest.raises(RuntimeError):
+            d.poll(0)
+
+
+def test_the_guides_example_driver_works_as_written(tmp_path, monkeypatch):
+    """docs/HARDWARE_LAYER.md: its example is found, runs, and waits in poll() (it once kept a core busy)."""
+    import re
+    guide = open(os.path.join(os.path.dirname(__file__), "..", "docs", "HARDWARE_LAYER.md"), encoding="utf-8").read()
+    code = next(c for c in re.findall(r"```python\n(.*?)```", guide, re.S) if "class MyDeckDriver" in c)
+    monkeypatch.setattr(hal, "DRIVERS", {})
+    ns = {}
+    exec(code, ns)
+    drv = hal.DRIVERS["mydeck"]
+    dev = drv.open(drv.find()[0])
+    t = time.monotonic()
+    assert dev.poll(60) == [] and time.monotonic() - t > .04
+    c = DeckController(dev, lambda a, b: (setups.fizgig(a, b), ""), feed=FakeFeed(), follow=False, hello=False)
+    c.tick(0)
+    assert c.grid.count == 12 and c.dial_count == 2

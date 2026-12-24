@@ -13,6 +13,7 @@ A key's place is "column,row" from the top left. The first page is Home. tab: th
 import json
 import os
 import re
+import threading
 
 from fizgig.hal.keys import ACTIONS, DIALS, ICONS, TABS, TAB, colour
 
@@ -104,15 +105,15 @@ def _anchor(page, g, cols, rows):
     return {**page, "keys": out}
 
 
-def _flow(page, keys, cols, rows):
+def _flow(page, keys, cols, rows, taken=()):
     """[page, page's More pages]: keys (in order) on a grid too small for them all. The picture sits bottom left, Home
-    stays first, and the last key leads on."""
+    stays first, and the last key leads on. taken: ids the More pages can't have (the setup's other pages)."""
     n = cols * rows
     keys = [dict(e) for e in keys if e]
     pic = next((e for e in keys if e["do"] in PICTURES), None) if rows > 1 else None
     rest = [e for e in keys if e is not pic]
     home = rest.pop(0) if rest and rest[0]["do"] == "home" else None
-    pages, i = [], 0
+    pages, i, pid, num = [], 0, page["id"], 1
     while True:
         slots = list(range(n))
         placed = {}
@@ -130,13 +131,15 @@ def _flow(page, keys, cols, rows):
         for s in free:
             if rest:
                 placed[s] = rest.pop(0)
-        pid = page["id"] if i == 0 else f"{page['id']}-{i + 1}"
+        num += 1
+        while f"{page['id']}-{num}" in taken:
+            num += 1
         if more:
-            placed[last] = _e("page", to=f"{page['id']}-{i + 2}", label="More", icon="next")
+            placed[last] = _e("page", to=f"{page['id']}-{num}", label="More", icon="next")
         pages.append({**page, "id": pid, "name": page["name"] if i == 0 else f"{page['name']} {i + 1}",
                       "tab": page.get("tab", "") if i == 0 else "",
                       "keys": {f"{s % cols},{s // cols}": e for s, e in placed.items()}})
-        i += 1
+        i, pid = i + 1, f"{page['id']}-{num}"
         if not more:
             return pages
 
@@ -165,7 +168,7 @@ def fizgig(cols=5, rows=3):
         else:
             pages += _flow(page, (_SMALL if cols * rows < 12 else _BY_GRID[(5, 3)])[pid], cols, rows)
     pages.sort(key=lambda p: "-" in p["id"])                       # the More pages after the four main ones
-    return {"name": "Fizgig's own", "for": "A page for each of Training, Samples and Studio, and a key for every tab. It fits "
+    return {"name": "Fizgig's own", "for": "A page for each of Training, Samples and Studio, and keys for Fizgig's tabs. It fits "
             "itself to any deck.", "grid": [cols, rows], "follow": True, "pages": pages}
 
 
@@ -189,12 +192,12 @@ def fit(setup, cols, rows):
     if tuple(g) == (cols, rows):
         return setup
     out = {**setup, "grid": [cols, rows], "pages": []}
+    main = {p["id"] for p in setup["pages"]}
     for page in setup["pages"]:
         if g[0] <= cols and g[1] <= rows:
             out["pages"].append(_anchor(page, g, cols, rows))
         else:
-            out["pages"] += _flow(page, _in_order(page), cols, rows)
-    main = {p["id"] for p in setup["pages"]}
+            out["pages"] += _flow(page, _in_order(page), cols, rows, main | {p["id"] for p in out["pages"]})
     out["pages"].sort(key=lambda p: p["id"] not in main)
     del out["pages"][MAX_PAGES:]
     return out
@@ -204,14 +207,14 @@ def fit(setup, cols, rows):
 def entry_problem(e, where, table):
     if not isinstance(e, dict):
         return f"{where}: it must be {{\"do\": \"...\"}}"
-    a = table.get(e.get("do"))
+    a = table.get(str(e.get("do")))
     if a is None:
         return f"{where}: there is no action called {str(e.get('do'))[:40]!r}"
-    if e.get("icon") and e["icon"] not in ICONS:
+    if e.get("icon") and str(e["icon"]) not in ICONS:
         return f"{where}: there is no icon called {str(e['icon'])[:40]!r}"
     if e.get("colour") and colour(e["colour"], None) is None:
         return f"{where}: {str(e['colour'])[:20]!r} isn't a colour (a name, or #rrggbb)"
-    if a.key == "tab" and e.get("to") not in TAB:
+    if a.key == "tab" and str(e.get("to")) not in TAB:
         return f"{where}: there is no tab called {str(e.get('to'))[:40]!r}"
     return ""
 
@@ -233,9 +236,9 @@ def problems(setup):
         if not isinstance(p, dict) or not re.fullmatch(r"[\w-]{1,40}", str(p.get("id") or "")):
             return [f"page {i + 1} needs an id of letters and numbers"]
         name = str(p.get("name") or p["id"])[:40]
-        if p["id"] in ids:
-            return [f"two pages are called {p['id']!r}"]
-        ids.add(p["id"])
+        if str(p["id"]) in ids:
+            return [f"two pages are called {str(p['id'])!r}"]
+        ids.add(str(p["id"]))
         if not isinstance(p.get("keys", {}), dict) or not isinstance(p.get("dials", []), list):
             return [f"{name}: keys must be {{\"column,row\": ...}}"]
         for pos, e in p.get("keys", {}).items():
@@ -253,7 +256,7 @@ def problems(setup):
                 out.append(bad)
     for p in pages:
         for pos, e in p.get("keys", {}).items():
-            if isinstance(e, dict) and e.get("do") == "page" and e.get("to") and e["to"] not in ids:
+            if isinstance(e, dict) and e.get("do") == "page" and e.get("to") and str(e["to"]) not in ids:
                 out.append(f"{p.get('name') or p['id']}, key {pos}: there is no page {str(e['to'])[:40]!r}")
     return out
 
@@ -267,8 +270,13 @@ def fatal(setup):
     ok = isinstance(setup, dict) and isinstance(pages, list) and pages and len(p) >= 1 and all(
         isinstance(x, dict) and re.fullmatch(r"[\w-]{1,40}", str(x.get("id") or "")) and isinstance(x.get("keys", {}), dict)
         and isinstance(x.get("dials", []), list) and all(re.fullmatch(r"\d{1,2},\d{1,2}", k) for k in x.get("keys", {}))
-        for x in pages) and len({x["id"] for x in pages}) == len(pages) <= MAX_PAGES and not p[0].startswith("grid")
+        for x in pages) and len({str(x["id"]) for x in pages}) == len(pages) <= MAX_PAGES and not p[0].startswith("grid")
     return "" if ok else p[0]
+
+
+def line(v, most):
+    """Words from a file as one short line of text, whatever was there: a number or a line break can't be drawn."""
+    return " ".join(str(v).split())[:most]
 
 
 def clean_entry(e):
@@ -277,15 +285,18 @@ def clean_entry(e):
     for k in ("do", "to", "n", "label", "icon", "colour", "hold"):
         v = e.get(k) if isinstance(e, dict) else None
         if v not in (None, "", False):
-            out[k] = v if isinstance(v, (bool, int)) else str(v)[:40]
+            v = v if k in ("n", "hold") and isinstance(v, (bool, int)) else line(v, 40)
+            if v:
+                out[k] = v
     return out
 
 
 def clean(setup):
     """The setup with only what a setup holds (an imported file may carry anything), text kept short."""
-    return {"name": str(setup.get("name") or "My deck")[:60], "for": str(setup.get("for") or "")[:200],
+    tab = lambda p: str(p.get("tab")) if str(p.get("tab")) in TAB else ""
+    return {"name": line(setup.get("name") or "My deck", 60), "for": line(setup.get("for") or "", 200),
             "grid": list(setup["grid"]), "follow": bool(setup.get("follow", True)),
-            "pages": [{"id": p["id"], "name": str(p.get("name") or p["id"])[:24], "tab": p.get("tab") if p.get("tab") in TAB else "",
+            "pages": [{"id": str(p["id"]), "name": line(p.get("name") or p["id"], 24), "tab": tab(p),
                        "keys": {pos: clean_entry(e) for pos, e in (p.get("keys") or {}).items() if isinstance(e, dict) and e.get("do")},
                        "dials": [clean_entry(e) if isinstance(e, dict) else {} for e in p.get("dials") or []]}
                       for p in setup["pages"]]}
@@ -298,8 +309,16 @@ def slug(name):
     return s or "my_setup"
 
 
+_FILES = threading.RLock()        # Windows refuses to replace a file while another thread is reading it
+
+
 def read_folder(folder):
     """({file stem: what's in it}, {file name: why it can't be read})."""
+    with _FILES:
+        return _read_folder(folder)
+
+
+def _read_folder(folder):
     good, bad = {}, {}
     if folder and os.path.isdir(folder):
         for n in sorted(os.listdir(folder)):
@@ -323,7 +342,8 @@ def write(folder, stem, data):
     path = os.path.join(folder, stem + ".json")
     with open(path + ".tmp", "w", encoding="utf-8") as f:
         json.dump(data, f, indent=1, ensure_ascii=False)
-    os.replace(path + ".tmp", path)
+    with _FILES:
+        os.replace(path + ".tmp", path)
 
 
 def free_stem(folder, name, taken=()):

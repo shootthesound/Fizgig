@@ -19,6 +19,13 @@ function hwRefresh(fresh) {
 }
 const hwLater = () => { hwRefresh(); setTimeout(hwRefresh, 1200); setTimeout(hwRefresh, 4000); };
 
+// one editor at a time: a second one would save its older copy over the first one's changes
+async function hwOpen(editor, d, key) {
+  if (HW.open) return;
+  HW.open = true;
+  try { await editor(d, key); } catch (e) { HW.open = false; document.querySelector(".hw-back")?.remove(); throw e; }
+}
+
 // one device: its tick, how it's doing, what it shows and Customise
 function hwDeviceRow(d, what, list, field, note) {
   const set = (ch) => hwPost("device", {what, key: d.key, ...ch}).then(hwLater).catch((e) => { stat.textContent = e.message; });
@@ -35,7 +42,7 @@ function hwDeviceRow(d, what, list, field, note) {
     el("div", {class: "hw-device-head"}, el("label", {class: "checkbox-label"}, on, " " + d.name),
       note ? el("span", {class: "hw-size", text: note}) : null, stat));
   if (d.connected) row.append(el("div", {class: "field-row"}, el("span", {class: "field-label", text: "Shows:"}), pick,
-    hwBtn("Customise…", () => (what === "decks" ? hwDeckEditor(d, pick.value) : hwScreenEditor(d, pick.value)), "btn-primary")));
+    hwBtn("Customise…", () => hwOpen(what === "decks" ? hwDeckEditor : hwScreenEditor, d, pick.value).catch((e) => { stat.textContent = e.message; }), "btn-primary")));
   return {row, set};
 }
 
@@ -81,7 +88,7 @@ function deckCard() {
   });
   return el("div", {class: "section-card"}, el("div", {class: "card-title"}, el("span", {text: "Stream Deck"})),
     el("div", {class: "card-desc", text: "Run Fizgig from a Stream Deck plugged into this computer: the run's progress and " +
-      "buttons, its previews, a key for every tab and Studio's sliders. Customise puts anything on any key."}),
+      "buttons, its previews, keys for Fizgig's tabs and Studio's sliders. Customise puts anything on any key."}),
     el("div", {class: "card-content"}, box,
       el("div", {class: "field-hint", text: "Fizgig takes over the whole deck while it's ticked, and leaves it alone while " +
         "Elgato's own app is running. Hold the picture key to see the picture across the deck. Stop needs a hold, so a tap never ends a run."}),
@@ -110,22 +117,31 @@ function statusScreenCard() {
 // ======== shared by both editors ==============================================================================
 // the window: a top bar (name, undo, redo, saved, ...), and three columns
 function hwWindow(title, onclose) {
-  const w = {name: el("input", {type: "text", class: "hw-name", maxlength: "60", "aria-label": "Its name"}), said: el("span", {class: "hw-said", role: "status"}),
+  const w = {save: async () => true, name: el("input", {type: "text", class: "hw-name", maxlength: "60", "aria-label": "Its name"}), said: el("span", {class: "hw-said", role: "status"}),
     undo: hwBtn("↶ Undo", null, "", "Ctrl+Z"), redo: hwBtn("↷ Redo", null, "", "Ctrl+Y"), tools: el("div", {class: "hw-tools"}),
     left: el("div", {class: "hw-left"}), mid: el("div", {class: "hw-mid"}), right: el("div", {class: "hw-right"})};
-  w.close = () => { document.removeEventListener("keydown", w.keydown); w.back.remove(); onclose(); };
-  w.back = el("div", {class: "modal-backdrop active hw-back"}, el("div", {class: "modal-window hw-window", role: "dialog", "aria-label": title},
+  w.close = async () => {
+    if (w.closing) return;
+    w.closing = true;
+    const saved = await w.save();
+    w.closing = false;
+    if (!saved && !w.sure) { w.sure = true; return; }        // it says so; Done again leaves without the change
+    document.removeEventListener("keydown", w.keydown); w.back.remove(); HW.open = false; onclose();
+  };
+  w.win = el("div", {class: "modal-window hw-window", role: "dialog", "aria-label": title, tabindex: "-1"},
     el("div", {class: "modal-header hw-head"}, el("span", {text: title}), w.name, w.undo, w.redo, w.said, w.tools,
       hwBtn("Done", () => w.close(), "btn-primary")),
-    el("div", {class: "hw-body"}, w.left, w.mid, w.right)));
+    el("div", {class: "hw-body"}, w.left, w.mid, w.right));
+  w.back = el("div", {class: "modal-backdrop active hw-back"}, w.win);
   document.body.append(w.back);
+  w.win.focus();
   return w;
 }
 
 // what is being edited: undo / redo, and saving a moment after each change. An edit of Fizgig's own becomes the user's
-// own copy, which the device then uses
+// own copy, which the device then uses. D.dirty: there is a change the server doesn't have yet
 function hwDoc(what, device, key, data, own, w, redraw) {
-  const D = {key, data, own, past: [], next: [], busy: null, again: false};
+  const D = {key, data, own, past: [], next: [], busy: null, again: false, dirty: false};
   const show = () => {
     w.name.value = D.data.name;
     w.undo.disabled = !D.past.length; w.redo.disabled = !D.next.length;
@@ -134,34 +150,46 @@ function hwDoc(what, device, key, data, own, w, redraw) {
   const field = what === "deck" ? "setup" : "layout", group = what === "deck" ? "decks" : "screens";
   D.save = async () => {
     if (D.busy) { D.again = true; return D.busy; }
+    if (!D.dirty) return;
     say("Saving…");
     D.busy = (async () => {
+      D.dirty = false;
       try {
         const r = await hwPost("save", {what, key: D.own ? "" : D.key, data: D.data});
-        if (r.key !== D.key || D.own) {
-          D.key = r.key; D.own = false;
+        if (r.key !== D.key || D.own) { D.key = r.key; D.own = false; D.unset = true; }
+        if (D.unset) {                             // a new one: the device shows it, and it is in the lists from now on
           await hwPost("device", {what: group, key: device.key, [field]: r.key});
-          await hwRefresh();                       // it is in the lists from now on
+          D.unset = false;
+          await hwRefresh();
           if (D.saved) D.saved();
         }
         say("Saved");
-      } catch (e) { say(e.message, true); }
+      } catch (e) { D.dirty = true; say("Not saved: " + e.message, true); }
       D.busy = null;
       if (D.again) { D.again = false; return D.save(); }
     })();
     return D.busy;
   };
   const later = debounce(() => D.save(), 350);
+  w.save = async () => {                      // Done: true when the server has everything (8 s at most)
+    await Promise.race([D.save(), new Promise((ok) => setTimeout(ok, 8000))]);
+    if (!D.dirty && !D.busy) return true;
+    say("Your last change isn't saved. Export keeps it as a file; Done again closes without it.", true);
+    return false;
+  };
   D.change = (fn, soft) => {                  // soft: typing in a box - one undo step for the lot
     if (!soft || D.soft !== soft) D.past = [...D.past.slice(-79), hwCopy(D.data)];
     D.soft = soft || null; D.next = [];
     if (D.own && D.data.name === D.ownName) D.data.name = D.copyName;
+    D.dirty = true; w.sure = false;
     fn(D.data);
     show(); redraw(!!soft); later();
   };
   const step = (from, to) => {
     if (!from.length) return;
-    to.push(hwCopy(D.data)); D.data = from.pop(); D.soft = null;
+    to.push(hwCopy(D.data)); D.data = from.pop(); D.soft = null; w.sure = false;
+    D.dirty = !(D.own && !D.past.length && !D.busy);       // back at Fizgig's own before a copy was made: nothing to keep
+    if (D.dirty && D.wasOwn && D.data.name === D.ownName) D.data.name = D.copyName;      // the copy keeps a name of its own
     show(); redraw(); later();
   };
   D.ownName = data.name; D.copyName = what === "deck" ? "My deck" : "My screen";
@@ -169,7 +197,7 @@ function hwDoc(what, device, key, data, own, w, redraw) {
   w.redo.addEventListener("click", () => step(D.next, D.past));
   w.name.addEventListener("input", () => { const v = w.name.value; D.change((d) => { d.name = v; }, "name"); w.name.value = v; });
   D.undo = () => step(D.past, D.next); D.redo = () => step(D.next, D.past);
-  D.open = (k, d, isOwn) => { Object.assign(D, {key: k, data: d, own: isOwn, past: [], next: [], ownName: d.name}); show(); say(isOwn ? "Fizgig's own: a change makes your copy" : ""); };
+  D.open = (k, d, isOwn) => { Object.assign(D, {key: k, data: d, own: isOwn, wasOwn: isOwn, past: [], next: [], ownName: d.name, dirty: false, unset: false, soft: null}); show(); say(isOwn ? "Fizgig's own: a change makes your copy" : ""); };
   D.open(key, data, own);
   return D;
 }
@@ -188,6 +216,8 @@ function hwFileTools(what, D, w, reopen) {
   }});
   const del = hwBtn("Delete", async () => {
     if (del.dataset.sure !== "1") { del.dataset.sure = "1"; del.textContent = "Delete it?"; del.classList.add("btn-danger"); setTimeout(() => { del.dataset.sure = ""; del.textContent = "Delete"; del.classList.remove("btn-danger"); }, 3500); return; }
+    D.dirty = false;                            // nothing of it is saved again
+    await D.busy;
     await hwPost("delete", {what, key: D.key}).catch(() => {});
     reopen("");
   }, "", "Deletes this one from Fizgig: export it first to keep it");
@@ -277,10 +307,11 @@ async function hwDeckEditor(dev, startKey) {
   const E = {page: 0, sel: "", dial: -1, clip: null, trying: null, seen: null, alive: true, drawn: 0};
   let D;
   const isOwn = (k) => !(HW.status.setups.find((s) => s.key === k) || {own: true}).own ? false : true;
-  const w = hwWindow("Customise your deck", () => { E.alive = false; endTry(); D.save && !D.own && D.save(); hwLater(); });
+  const w = hwWindow("Customise your deck", () => { E.alive = false; endTry(); hwLater(); });
   const load = async (k) => (await api(`/api/hardware/setup?key=${encodeURIComponent(k)}&cols=${dev.cols}&rows=${dev.rows}`)).setup;
   let first;
   try { first = await load(startKey); } catch (e) { startKey = ""; first = await load(""); }
+  if (!E.alive) return;                                 // closed while it loaded
   const grid = () => D.data.grid, page = () => D.data.pages[E.page] || D.data.pages[0];
   const setKey = (pos, fn, soft) => D.change(() => { const ks = page().keys; const e = {...(ks[pos] || {})}; fn(e); if (e.do) ks[pos] = e; else delete ks[pos]; }, soft && soft + pos);
 
@@ -335,7 +366,7 @@ async function hwDeckEditor(dev, startKey) {
     });
   };
   const drawDeck = () => {
-    const [cols, rows] = grid(), ks = page().keys;
+    const [cols, rows] = grid(), ks = page().keys, had = deck.contains(document.activeElement);
     deck.style.setProperty("--cols", cols); deck.style.setProperty("--rows", rows);
     const old = Object.fromEntries([...deck.querySelectorAll(".hw-key")].map((b) => [b.dataset.pos, b.style.backgroundImage]));
     deck.replaceChildren(...Array.from({length: cols * rows}, (_, k) => {
@@ -350,22 +381,34 @@ async function hwDeckEditor(dev, startKey) {
       if (e && old[pos]) b.style.backgroundImage = old[pos];
       return b;
     }));
-    paint();
-    dials.replaceChildren();
-    const n = Math.max(dev.dials || 0, (page().dials || []).length && dev.dials ? page().dials.length : 0);
-    for (let i = 0; i < n; i++) {
-      const e = (page().dials || [])[i], a = e && dialBy[e.do];
-      dials.append(el("button", {type: "button", class: "hw-dial" + (i === E.dial ? " on" : ""), onclick: () => { E.dial = i; E.sel = ""; redraw(); }},
-        el("i"), el("span", {text: a ? e.label || a.label : "Nothing"})));
-    }
+    if (had) deck.querySelector(".hw-key.on")?.focus();         // the keyboard stays where it was
+    paint(); drawDials();
     const same = grid()[0] === dev.cols && grid()[1] === dev.rows;
-    warn.replaceChildren(...(same ? [] : [el("span", {text: `This setup was made for ${grid()[0]} × ${grid()[1]} keys. Your deck has ${dev.cols} × ${dev.rows}, so Fizgig spreads it over more pages.`}),
+    warn.replaceChildren(...(same ? [] : [el("span", {text: `This setup was made for ${grid()[0]} × ${grid()[1]} keys, and your deck has ${dev.cols} × ${dev.rows}. ` +
+      (grid()[0] <= dev.cols && grid()[1] <= dev.rows ? "It fits, with keys left empty." : "Fizgig spreads it over more pages.")}),
       hwBtn("Make a version for my deck", async () => {
         const r = await hwPost("fit", {setup: D.data, cols: dev.cols, rows: dev.rows});
         r.setup.name = (D.data.name + " " + dev.cols + "x" + dev.rows).slice(0, 60);
         reopen((await hwPost("save", {what: "deck", key: "", data: r.setup})).key);
       })]));
   };
+  // a page with no dials of its own has the first page's on the deck, so that is what shows here. Choosing one makes the
+  // page its own set, the others kept
+  const ownDials = () => (page().dials || []).some((e) => e && e.do);
+  const dialSet = () => (ownDials() ? page().dials : D.data.pages[0].dials) || [];
+  const drawDials = () => {
+    const from = E.page > 0 && !ownDials() ? `The same as on ${D.data.pages[0].name || "the first page"}` : "";
+    dials.replaceChildren(...Array.from({length: dev.dials ? Math.max(dev.dials, dialSet().length) : 0}, (_, i) => {
+      const e = dialSet()[i], a = e && dialBy[e.do];
+      return el("button", {type: "button", class: "hw-dial" + (i === E.dial ? " on" : ""), title: from, onclick: () => { E.dial = i; E.sel = ""; redraw(); }},
+        el("i"), el("span", {text: a ? e.label || a.label : "Nothing"}));
+    }));
+  };
+  const setDial = (fn, soft) => D.change(() => {
+    const ds = page().dials = ownDials() ? page().dials : hwCopy(dialSet());
+    while (ds.length <= E.dial) ds.push({});
+    ds[E.dial] = fn(ds[E.dial] || {});
+  }, soft && soft + "d" + E.dial);
   const drop = (pos, from, copy) => {
     if (from.startsWith("new:") && byKey[from.slice(4)]) { E.sel = pos; return assign(byKey[from.slice(4)], pos); }
     const src = from.startsWith("key:") ? from.slice(4) : "";
@@ -392,11 +435,12 @@ async function hwDeckEditor(dev, startKey) {
   let pal = null;
   const drawRight = () => {
     if (E.dial >= 0) {
-      const e = (page().dials || [])[E.dial], a = e && dialBy[e.do];
-      const put = (x) => D.change(() => { const ds = page().dials = page().dials || []; while (ds.length <= E.dial) ds.push({}); ds[E.dial] = x; });
-      pal = hwPalette(cat.dials, ["Dials"], () => e && e.do, (x) => put({do: x.key, ...Object.fromEntries(x.options.map((o) => [o.key, o.default]))}));
-      w.right.replaceChildren(el("div", {class: "hw-h", text: `Dial ${E.dial + 1}`}), a ? el("div", {class: "field-hint", text: a.hint}) : null,
-        a ? hwEntryForm(cat, a, e, (fn, soft) => D.change(() => fn(page().dials[E.dial]), soft && soft + "d" + E.dial), {pages: [], dial: true}) : null, pal.node);
+      const e = dialSet()[E.dial], a = e && dialBy[e.do];
+      pal = hwPalette(cat.dials, ["Dials"], () => e && e.do, (x) => setDial(() => ({do: x.key, ...Object.fromEntries(x.options.map((o) => [o.key, o.default]))})));
+      w.right.replaceChildren(...[el("div", {class: "hw-h"}, el("span", {text: `Dial ${E.dial + 1}`}), a ? hwBtn("Clear", () => setDial(() => ({}))) : null),
+        E.page > 0 && !ownDials() ? el("div", {class: "field-hint", text: `This page has the same dials as ${D.data.pages[0].name || "the first page"} until you change one here.`}) : null,
+        a ? el("div", {class: "field-hint", text: a.hint + "."}) : null,
+        a ? hwEntryForm(cat, a, e, (fn, soft) => setDial((x) => { fn(x); return x; }, soft), {pages: [], dial: true}) : null, pal.node].filter(Boolean));
       return;
     }
     if (!E.sel) {
@@ -417,7 +461,8 @@ async function hwDeckEditor(dev, startKey) {
   const redraw = (soft) => {
     E.page = Math.max(0, Math.min(E.page, D.data.pages.length - 1));
     if (E.trying && !soft) return endTry();            // an edit, or another page picked: back to editing
-    if (soft) { paint(); const b = w.left.querySelector(".hw-page.on b"); if (b) b.textContent = page().name; return; }   // typing: the boxes keep their cursor
+    if (soft) { paint(); drawDials(); const b = w.left.querySelector(".hw-page.on b"); if (b) b.textContent = page().name; return; }   // typing: the boxes keep their cursor
+    D.soft = null;                                     // something else picked: typing after it is an undo step of its own
     drawLeft(); drawDeck(); drawRight(); files.sync();
   };
 
@@ -430,8 +475,11 @@ async function hwDeckEditor(dev, startKey) {
   };
   const startTry = async () => {
     const [cols, rows] = [dev.cols, dev.rows];
+    if (E.starting) return;
+    E.starting = true;
     let r;
-    try { r = await hwPost("web", {op: "open", try: true, setup: D.data, page: page().id, cols, rows, px: 96}); } catch (e) { w.said.textContent = e.message; return; }
+    try { r = await hwPost("web", {op: "open", try: true, setup: D.data, page: page().id, cols, rows, px: 96}); } catch (e) { w.said.textContent = e.message; return; } finally { E.starting = false; }
+    if (!E.alive) return void hwPost("web", {op: "close", sid: r.sid}).catch(() => {});
     E.sel = ""; E.dial = -1; drawRight();
     E.trying = hwWebDeck(deck, r.sid, cols, rows);
     deck.classList.add("trying");
@@ -441,6 +489,8 @@ async function hwDeckEditor(dev, startKey) {
 
   const reopen = async (k) => {
     endTry();
+    await D.save();
+    if (D.dirty) return;                               // it couldn't be saved: it stays open, and says so
     await hwRefresh();
     const s = await load(k);
     await hwPost("device", {what: "decks", key: dev.key, setup: k});
@@ -460,7 +510,7 @@ async function hwDeckEditor(dev, startKey) {
         const [c, r] = E.sel ? E.sel.split(",").map(Number) : [-1, 0], same = grid()[0] === dev.cols && grid()[1] === dev.rows;
         const live = await hwPost("editing", {device: dev.key, key: D.key, page: page().id, sel: same && E.sel ? c + r * dev.cols : -1}).catch(() => null);
         if (live && E.alive && !E.trying) {
-          hint.textContent = live.decks ? "Your deck shows this page as you change it. Press a key on it to pick that key here." :
+          hint.textContent = live.decks && same ? "Your deck shows this page as you change it. Press a key on it to pick that key here." :
             "Click a key to choose what it does. Drag one onto another to swap them.";
           const [n, k] = live.pressed || [0, -1];
           if (E.seen !== null && n > E.seen && k >= 0 && same) { E.sel = `${k % dev.cols},${Math.floor(k / dev.cols)}`; E.dial = -1; redraw(); }
@@ -526,10 +576,11 @@ async function hwScreenEditor(dev, startKey) {
   let D;
   const W = 1280, H = Math.round(1280 * dev.height / dev.width);
   const isOwn = (k) => (HW.status.layouts.find((s) => s.key === k) || {own: true}).own;
-  const w = hwWindow("Customise your status screen", () => { E.alive = false; D.save && !D.own && D.save(); hwLater(); });
+  const w = hwWindow("Customise your status screen", () => { E.alive = false; hwLater(); });
   const load = async (k) => (await api(`/api/hardware/layout?key=${encodeURIComponent(k)}&width=${dev.width}&height=${dev.height}`)).layout;
   let first;
   try { first = await load(startKey); } catch (e) { startKey = ""; first = await load(""); }
+  if (!E.alive) return;                                 // closed while it loaded
   const items = () => D.data.controls, info = (c) => (c.do ? keyBy[c.do] : cardBy[c.control]);
   const free = (at, but) => at[0] >= 0 && at[1] >= 0 && at[2] > 0 && at[3] > 0 && at[0] + at[2] <= D.data.grid[0] && at[1] + at[3] <= D.data.grid[1] &&
     !items().some((c, i) => i !== but && c.at[0] < at[0] + at[2] && at[0] < c.at[0] + c.at[2] && c.at[1] < at[1] + at[3] && at[1] < c.at[1] + c.at[3]);
@@ -543,11 +594,17 @@ async function hwScreenEditor(dev, startKey) {
     if (n !== E.drawn) return;
     [...screen.children].forEach((b, i) => { if (r.items[i]) b.style.backgroundImage = `url(${r.items[i]})`; });
   };
+  const choose = (i) => {
+    if (E.sel === i) return;
+    E.sel = i; D.soft = null;
+    [...screen.children].forEach((x, n) => x.classList.toggle("on", n === i));
+    drawRight();
+  };
   // drag an item to move it, its corner to size it; it only settles where there is room
   const grab = (ev, i, b, sizing) => {
     if (ev.button) return;
     ev.preventDefault(); ev.stopPropagation();
-    if (E.sel !== i) { E.sel = i; [...screen.children].forEach((x, n) => x.classList.toggle("on", n === i)); drawRight(); }
+    choose(i);
     const box = screen.getBoundingClientRect(), [gw, gh] = D.data.grid, from = [...items()[i].at], x0 = ev.clientX, y0 = ev.clientY;
     let good = from;
     b.setPointerCapture(ev.pointerId);
@@ -570,15 +627,16 @@ async function hwScreenEditor(dev, startKey) {
     b.addEventListener("pointerup", up, {once: true}); b.addEventListener("pointercancel", up, {once: true});
   };
   const drawScreen = () => {
-    const [gw, gh] = D.data.grid, old = [...screen.children].map((b) => b.style.backgroundImage);
+    const [gw, gh] = D.data.grid, old = [...screen.children].map((b) => b.style.backgroundImage), had = screen.contains(document.activeElement);
     screen.style.setProperty("--gw", gw); screen.style.setProperty("--gh", gh);
     screen.replaceChildren(...items().map((c, i) => {
-      const a = info(c), b = el("div", {class: "hw-tile" + (i === E.sel ? " on" : ""), title: a ? a.label : "", tabindex: "0", onpointerdown: (e) => grab(e, i, b, false)});
+      const a = info(c), b = el("div", {class: "hw-tile" + (i === E.sel ? " on" : ""), title: a ? a.label : "", tabindex: "0", onfocus: () => choose(i), onpointerdown: (e) => grab(e, i, b, false)});
       b.append(el("i", {class: "hw-corner", title: "Drag to size it", onpointerdown: (e) => grab(e, i, b, true)}));
       if (old.length === items().length) b.style.backgroundImage = old[i];
       place(b, c.at);
       return b;
     }));
+    if (had) (screen.children[E.sel] || w.win).focus();        // the keyboard stays where it was
     hint.textContent = items().length ? "Drag a card to move it, its corner to size it. The screen changes as you do." : "Pick something on the right to put it here.";
     paint();
   };
@@ -624,9 +682,10 @@ async function hwScreenEditor(dev, startKey) {
       el("div", {class: "hw-h", text: `Grid: ${gw} × ${gh}`}), el("div", {class: "hw-btns"}, finer, coarser),
       hwBtn("Clear the screen", () => { E.sel = -1; D.change((d) => { d.controls = []; }); }));
   };
-  const redraw = (soft) => { if (soft) return void paint(); if (E.sel >= items().length) E.sel = -1; drawLeft(); drawScreen(); drawRight(); files.sync(); };
+  const redraw = (soft) => { if (soft) return void paint(); if (E.sel >= items().length) E.sel = -1; D.soft = null; drawLeft(); drawScreen(); drawRight(); files.sync(); };
   const reopen = async (k) => {
-    if (!D.own) await D.save();
+    await D.save();
+    if (D.dirty) return;                                     // it couldn't be saved: it stays open, and says so
     await hwPost("device", {what: "screens", key: dev.key, layout: k});
     await hwRefresh();
     const l = await load(k);
@@ -650,7 +709,7 @@ async function hwScreenEditor(dev, startKey) {
       ev.preventDefault();
       const [dx, dy] = {ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1]}[ev.key], at = [...items()[E.sel].at], o = ev.shiftKey ? 2 : 0;
       at[o] += dx; at[o + 1] += dy;
-      if (free(at, E.sel)) { D.change(() => { items()[E.sel].at = at; }, "nudge" + E.sel); drawScreen(); }
+      if (free(at, E.sel)) { D.change(() => { items()[E.sel].at = at; }, "nudge" + E.sel); drawLeft(); drawScreen(); }
     }
   };
   document.addEventListener("keydown", w.keydown);

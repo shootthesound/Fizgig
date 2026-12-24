@@ -33,7 +33,9 @@ def problems(lay, controls=None):
     g = lay.get("grid") if isinstance(lay, dict) else None
     if not (isinstance(g, list) and len(g) == 2 and all(isinstance(n, int) and 1 <= n <= 64 for n in g)):
         return ["grid must be [columns, rows], each 1 to 64"]
-    items = lay.get("controls") or []
+    if "controls" not in lay:
+        return ["it isn't a status screen's layout: it has no controls"]
+    items = lay["controls"] or []
     if not isinstance(items, list) or not all(isinstance(c, dict) for c in items):
         return ["controls must be a list of {\"control\": ..., \"at\": [...]}"]
     if len(items) > MAX_ITEMS:
@@ -46,7 +48,7 @@ def problems(lay, controls=None):
             if bad:
                 out.append(bad)
                 continue
-        elif c.get("control") not in controls:
+        elif str(c.get("control")) not in controls:
             out.append(f"item {i + 1}: there is no control called {name!r}")
             continue
         if not (isinstance(at, list) and len(at) == 4 and all(isinstance(n, int) for n in at)):
@@ -68,12 +70,12 @@ def clean(lay):
     """The layout with only what a layout holds, text kept short."""
     items = []
     for c in lay.get("controls") or []:
-        one = setups.clean_entry(c) if c.get("do") else {"control": c["control"]}
+        one = setups.clean_entry(c) if c.get("do") else {"control": str(c["control"])}
         for k in ("title", "colour") if not c.get("do") else ():
             if c.get(k):
-                one[k] = str(c[k])[:40]
+                one[k] = setups.line(c[k], 40)
         items.append({**one, "at": list(c["at"])})
-    return {"name": str(lay.get("name") or "My layout")[:60], "for": str(lay.get("for") or "")[:200],
+    return {"name": setups.line(lay.get("name") or "My layout", 60), "for": setups.line(lay.get("for") or "", 200),
             "grid": list(lay["grid"]), "controls": items}
 
 

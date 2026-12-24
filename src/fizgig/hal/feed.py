@@ -4,6 +4,7 @@ now through Fizgig's API on this computer (the same checks the page makes). One 
 
 DemoFeed is the same thing made up: what the editors draw a setup with, so every key shows what it will look like when
 nothing is training."""
+import functools
 import glob
 import json
 import math
@@ -20,6 +21,7 @@ def _srv():
     return server
 
 
+@functools.lru_cache(maxsize=20000)
 def preview_parts(path):
     """(epoch, prompt) of a preview's file name - <name>_e<epoch>_<NN>_<time>_<seed>.png - as (12, "00"); (None, "00")
     when it isn't one."""
@@ -27,6 +29,12 @@ def preview_parts(path):
     for m in re.finditer(r"_e(\d+)_(\d+)(?=_|\.)", os.path.basename(path or "")):
         pass                                       # the last one: a LoRA's own name may hold the pattern too
     return (int(m.group(1)), m.group(2)) if m else (None, "00")
+
+
+def _preview_of(path):
+    """The LoRA a preview's file name says it is of (server._run_samples reads it the same way)."""
+    m = re.match(r"^(.*)_e\d+_", os.path.basename(path))
+    return m.group(1) if m else ""
 
 
 class Feed:
@@ -41,7 +49,7 @@ class Feed:
         self._gpu = {}
         self._gpu_at = 0.0
         self._nvml = None
-        self._files = ("", 0.0, [])            # (output folder, read at, its previews oldest first)
+        self._files = (None, 0.0, [])          # ((output folder, LoRA), read at, its previews oldest first)
         self._lock = threading.RLock()         # several devices read it at once
 
     # ---- reading ------------------------------------------------------------------------------------------------
@@ -51,6 +59,8 @@ class Feed:
         with s._lock:
             r = {k: s._run.get(k) for k in ("state", "stage", "progress", "output_dir", "lora", "family", "pause")}
             r["running"] = s._run["proc"] is not None and s._run["proc"].poll() is None
+        if r["running"] and r["pause"] and r["state"] == "running":
+            r["state"] = "pausing"                     # asked to pause: it does at the end of the epoch
         with self._lock:
             self._watch(r)
         return r
@@ -72,20 +82,15 @@ class Feed:
         self._run_state = st
 
     def previews(self, r, force=False):
-        """The run's preview pictures, oldest first (between runs: the last run's on record)."""
-        out = r.get("output_dir") or ""
+        """The run's own preview pictures, oldest first (before any run since Fizgig started: the last run's). Other
+        LoRAs' previews share the folder, so the file names say which are its."""
+        which = (r.get("output_dir") or "", r.get("lora") or "")
         now = time.time()
         with self._lock:
-            if not force and self._files[0] == out and now - self._files[1] < 1.5:
+            if not force and self._files[0] == which and now - self._files[1] < 1.5:
                 return self._files[2]
-            files = self._find(out)
-            if not files:
-                try:
-                    last = (_srv().load_state().get("last_run") or {})
-                    files = self._find(last.get("output_dir") if isinstance(last, dict) else "")
-                except Exception:
-                    pass
-            self._files = (out, now, files)
+            files = self._find(*(which if which[0] else self._last_run()))
+            self._files = (which, now, files)
             if files:
                 newest = (files[-1], os.path.getmtime(files[-1]) if os.path.exists(files[-1]) else 0.0)
                 if newest != self.preview:
@@ -95,12 +100,22 @@ class Feed:
             return files
 
     @staticmethod
-    def _find(folder):
+    def _last_run():
+        """(output folder, LoRA) of the last run on record."""
+        try:
+            v = (_srv().load_state().get("last_run") or {}).get("values") or {}
+            name = str(v.get("LORA_NAME") or "").strip()
+            return (str(v.get("LORA_OUTPUT_DIR") or "").strip() or _srv().default_output_dir(), name) if name else ("", "")
+        except Exception:
+            return "", ""
+
+    @staticmethod
+    def _find(folder, lora):
         if not folder:
             return []
         out = []
         for f in glob.glob(os.path.join(glob.escape(folder), "sample", "*.png")):
-            if not os.path.basename(f).startswith("."):
+            if not os.path.basename(f).startswith(".") and (not lora or _preview_of(f) == lora):
                 try:
                     out.append((os.path.getmtime(f), f))
                 except OSError:
@@ -109,7 +124,7 @@ class Feed:
 
     def newest_preview(self, r, force=False):
         files = self.previews(r, force)
-        return files[-1] if files else self.preview[0]
+        return files[-1] if files else ""
 
     def prompts(self, r):
         """{prompt number as in the file name: its newest preview}."""
@@ -147,7 +162,10 @@ class Feed:
 
     # ---- Studio: its sliders live in the open page (server.deck_studio_*) ------------------------------------------
     def studio_state(self):
-        return _srv()._deck_studio.get("state") or {}
+        """What the open Studio page last said. It says nothing once another tab is open, so whether the model is still
+        loaded comes from Studio itself."""
+        st = _srv()._deck_studio.get("state") or {}
+        return {**st, "ready": False} if st.get("ready") and _srv().studio._S["state"] != "ready" else st
 
     def studio_status(self):
         return _srv().studio.status()
@@ -156,6 +174,8 @@ class Feed:
         return _srv().studio.image(which, "") or ""
 
     def studio_send(self, **cmd):
+        if _srv()._page_tab["tab"] != "studio":        # the sliders are in Studio's page: open it, and it takes this press
+            self.show_tab("studio")
         _srv().deck_studio_send(cmd)
 
     # ---- acting: Fizgig's API on this computer --------------------------------------------------------------------
@@ -315,7 +335,7 @@ class DemoFeed(Feed):
         return True, "Stopped"
 
     def now(self, what):
-        return True, "Previews soon"
+        return True, "Previews soon" if what == "sample" else "Saving now"
 
     def queue_next(self):
         return True, "Next run soon"

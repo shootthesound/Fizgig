@@ -523,11 +523,12 @@ def _stop(proc):
             proc.kill()
         except Exception:
             pass
-    try:                                    # the server can't reset its Stream Deck when stopped like this
-        from fizgig.web.deck.manager import Settings
-        if Settings().any_on("decks"):
-            from fizgig.hal.drivers.streamdeck import clear
-            clear()
+    try:                                    # the server can't reset its decks when stopped like this
+        import threading
+        from fizgig.web.deck.manager import reset_decks
+        t = threading.Thread(target=reset_decks, daemon=True)      # a driver that hangs never keeps the window open
+        t.start()
+        t.join(5)
     except Exception:
         pass
 

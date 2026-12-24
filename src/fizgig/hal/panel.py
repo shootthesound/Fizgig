@@ -130,6 +130,8 @@ class Panel:
                 self._again = time.time() + .4
         elif ev.phase == "move" and self._down and self._drag:
             self._touch_card(self._down[0], ev.x, ev.y, "move")
+        elif ev.phase == "move" and self._down and self._full is None and self._at(ev.x, ev.y) != self._down[0]:
+            self._down = None                                  # slid off it: a change of mind, so a hold stops here
         elif ev.phase == "up" and self._down:
             i, _t0 = self._down
             self._down = None

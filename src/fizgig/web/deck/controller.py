@@ -64,6 +64,7 @@ class DeckController(KeyHost):
         if s == self.setup:
             return
         self.setup = s
+        self._forget_held()
         self._pages = {p["id"]: p for p in s["pages"]}
         self.pages = [(p["id"], p["name"], (K.TAB[p["tab"]][2] if p.get("tab") in K.TAB else
                                             "home" if i == 0 else "grid")) for i, p in enumerate(s["pages"])]
@@ -75,6 +76,16 @@ class DeckController(KeyHost):
 
     def _page_for(self, tab):
         return next((p["id"] for p in self.setup["pages"] if tab and p.get("tab") == tab), "")
+
+    def _show(self, page):
+        if page != self.page:
+            self.page = page
+            self._forget_held()
+
+    def _forget_held(self):
+        """The keys under a held finger changed: it does nothing more until it lets go (it could be on Stop now)."""
+        self._fired.update(self._down)
+        self._rep.clear()
 
     # ---- what a key may do to the deck (KeyHost) ------------------------------------------------------------------
     def message(self, k, text, col=R.ACCENT, secs=1.6):
@@ -92,15 +103,14 @@ class DeckController(KeyHost):
     def go_page(self, page):
         if page in self._pages and page != self.page:
             self._was = (self._was + [self.page])[-20:]
-            self.page = page
+            self._show(page)
 
     def back(self):
         while self._was:
             p = self._was.pop()
             if p in self._pages and p != self.page:
-                self.page = p
-                return
-        self.page = self.pages[0][0]
+                return self._show(p)
+        self._show(self.pages[0][0])
 
     def step_page(self, n):
         ids = [p[0] for p in self.pages]
@@ -182,8 +192,9 @@ class DeckController(KeyHost):
         ed = self._editing()
         if ed:
             self._page_seen = self._tab_now().get("at", 0)
+            self._forget_held()                         # a hold under way when the editor opened doesn't finish
             if ed["page"] in self._pages:
-                self.page = ed["page"]
+                self._show(ed["page"])
         else:
             self._follow_page()
         r = self.feed.run()
@@ -196,7 +207,7 @@ class DeckController(KeyHost):
             if k in self._down and now >= at:
                 spec = (keys := keys or self.keys(r)).get(k)
                 if spec and spec.repeat and spec.press:
-                    spec.press()
+                    self._do(k, spec.press)
                 self._rep[k] = now + REPEAT_EVERY_S
         for k, t0 in list(self._down.items()):     # holds in progress: their rings, and firing when long enough
             if k in self._fired:
@@ -241,6 +252,8 @@ class DeckController(KeyHost):
     def _on_event(self, ev):
         if ev.kind == KEY and 0 <= ev.id < self.grid.count:
             (self._on_down if ev.down else self._on_up)(ev.id)
+        elif ev.kind == DIAL and not ev.steps and not ev.down:
+            return                                      # a dial let go: its press was the thing
         elif ev.kind == DIAL or (ev.kind == TOUCH and ev.phase == "down" and self.dial_count):
             i = ev.id
             if ev.kind == TOUCH:                        # the strip above a dial: the same as pressing it

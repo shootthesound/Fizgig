@@ -3370,6 +3370,7 @@ label[title]:has(.tip-mark) { cursor: help; }
 .hw-form { display: flex; flex-direction: column; gap: 9px; }
 .hw-window .hw-lost { color: var(--warning-text-soft); }
 .hw-window .field-hint { font-style: normal; line-height: 1.4; }
+.hw-window:focus { outline: none; }
 
 .hw-deck { --key: min(118px, calc((92vw - 700px) / var(--cols)), calc((92vh - 260px) / var(--rows))); display: grid;
   grid-template-columns: repeat(var(--cols), var(--key)); grid-auto-rows: var(--key); gap: 9px; padding: 20px;

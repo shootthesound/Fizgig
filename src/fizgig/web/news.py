@@ -7,6 +7,18 @@ _ARTICLE = "https://github.com/shootthesound/Fizgig/blob/master/docs/NEWS.md"
 
 NEWS = [
     {
+        "date": "23 Dec 2026",
+        "title": "SenseNova U1.6",
+        "body": (
+            "SenseNova's 8B image model trains in Fizgig: LoRA, LoKR, sliders, edit LoRAs and masked training, from a "
+            "12 GB card with about 11 GB free. Download it in Preferences.\n\n"
+            "Studio, LoRA Royale, the Profiler and Extract all work with it, with previews in 8 steps on its Turbo LoRA. "
+            "Also: Krea 2's memory plan allows for very long captions, and a round of smaller fixes."
+        ),
+        "links": [{"text": "Read more", "href": _ARTICLE + "#23-dec-2026-sensenova-u16"},
+                  {"text": "Release notes", "href": "https://github.com/shootthesound/Fizgig/releases/tag/v9.9.9"}],
+    },
+    {
         "date": "19 Dec 2026",
         "title": "Saved caption instructions, and Revise for captions you already have",
         "body": (

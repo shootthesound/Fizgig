@@ -65,3 +65,34 @@ def test_prompt_travel_endpoints_drop_padding_before_the_dit_forward():
 def test_masked_padded_prefixes_are_not_batch_stacked():
     padded = SenseNovaU16Driver().pad_conditioning([_cond(2), _cond(4)])
     assert SenseNovaU16Driver().stack_conds(padded) is None
+
+
+class _DummyDiT(torch.nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.anchor = torch.nn.Parameter(torch.zeros(1))
+
+
+def _run_generate(drv, cond):
+    return drv.generate(_DummyDiT(), cond, 2, 2, steps=2, seed=1,
+                        noise=torch.zeros(1, 3, 2, 2), sigmas=[1.0, 0.5, 0.0])
+
+
+def test_prompt_travel_blends_valid_predictions():
+    drv = SenseNovaU16Driver()
+    drv._home_speed_lora = lambda dit, device: None
+
+    def fake_velocity(dit, xt, t, cond):
+        return torch.full_like(xt, cond["value"])
+
+    drv._velocity = fake_velocity
+    a = {"value": 1.0}
+    b = {"value": 3.0}
+    avg = {"value": 2.0}
+
+    def travel_cond(t):
+        return {"_travel_waypoints": [a, b], "_travel_t": t}
+
+    assert torch.equal(_run_generate(drv, travel_cond(0.0)), _run_generate(drv, a))
+    assert torch.equal(_run_generate(drv, travel_cond(1.0)), _run_generate(drv, b))
+    assert torch.equal(_run_generate(drv, travel_cond(0.5)), _run_generate(drv, avg))

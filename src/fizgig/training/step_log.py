@@ -8,6 +8,7 @@ Requests: the web UI (or anything) drops `.sample_now` / `.save_now` into the ou
 dropped for Pause; the trainer takes each once, after an optimizer step.
 """
 import json
+import math
 import os
 
 FLUSH_EVERY = 20
@@ -75,9 +76,9 @@ def take_request(output_dir, what):
 
 
 def epoch_means(rows):
-    """[[last step of the epoch, epoch, mean raw loss], ...] - one point an epoch."""
+    """[[last step of the epoch, epoch, mean raw loss], ...] - one point an epoch, over its finite losses."""
     out, cur, acc = [], None, []
-    for r in list(rows) + [None]:
+    for r in [r for r in rows if math.isfinite(r[2])] + [None]:
         if r is None or r[1] != cur:
             if acc:
                 out.append([acc[-1][0], cur, round(sum(a[2] for a in acc) / len(acc), 6)])
@@ -90,8 +91,9 @@ def epoch_means(rows):
 
 def running_avg(rows):
     """kohya's avr_loss (train_util LossRecorder): the first epoch the mean of every step so far; after that a window
-    of one epoch's steps, each step position's newest loss replacing the one before. [[step, avg], ...]"""
-    out, slots, total, first, cur, pos = [], [], 0.0, None, None, 0
+    of one epoch's steps, each step position's newest loss replacing the one before. [[step, avg], ...]
+    A loss that isn't a finite number leaves its position empty, as LossRecorder does, and makes no point."""
+    out, slots, total, live, first, cur, pos = [], [], 0.0, 0, None, None, 0
     for r in rows:
         if first is None:
             first = r[1]
@@ -99,14 +101,16 @@ def running_avg(rows):
             cur, pos = r[1], 0
         else:
             pos += 1
+        new, old = (r[2] if math.isfinite(r[2]) else None), None
         if cur == first or not slots:
-            slots.append(r[2])
-            total += r[2]
+            slots.append(new)
         else:
             i = pos % len(slots)
-            total += r[2] - slots[i]
-            slots[i] = r[2]
-        out.append([r[0], round(total / len(slots), 6)])
+            old, slots[i] = slots[i], new
+        total += (new or 0.0) - (old or 0.0)
+        live += (new is not None) - (old is not None)
+        if new is not None:
+            out.append([r[0], round(total / live, 6)])
     return out
 
 
@@ -121,7 +125,8 @@ def _thin(seq, max_points):
 def read(path, max_points=4000):
     """The graph's data: {"points": [[step, epoch, loss, lr], ...] (every k-th when longer than max_points, the
     last always kept), "epochs": [[epoch, first step], ...], "steps": total, and the trend views, worked out from
-    every step: "epoch_mean" and "running_avg"}."""
+    every step: "epoch_mean" and "running_avg"}. A step whose loss wasn't a finite number makes no point: one NaN in
+    the reply isn't valid JSON, and the page could draw nothing of the run."""
     rows = []
     try:
         with open(path, encoding="utf-8") as f:
@@ -138,11 +143,12 @@ def read(path, max_points=4000):
         if r[1] != last:
             epochs.append([r[1], r[0]])
             last = r[1]
-    k = max(1, -(-len(rows) // max_points))
+    good = [r for r in rows if math.isfinite(r[2])]
+    k = max(1, -(-len(good) // max_points))
     # every k-th step, plus every step that carries a learning rate: the rate is recorded only now and then (every
     # 20th step), and a stride that misses those steps would leave the graph with no LR line at all
-    pts = [r for i, r in enumerate(rows) if i % k == 0 or r[3] is not None]
-    if rows and pts[-1] is not rows[-1]:
-        pts.append(rows[-1])
+    pts = [r for i, r in enumerate(good) if i % k == 0 or r[3] is not None]
+    if good and pts[-1] is not good[-1]:
+        pts.append(good[-1])
     return {"points": pts, "epochs": epochs, "steps": len(rows), "stride": k, "epoch_mean": epoch_means(rows),
             "running_avg": _thin(running_avg(rows), max_points)}

@@ -16,10 +16,20 @@ class FlorenceCaptioner(Captioner):
         kw = {"revision": files["revision"]}
         if files.get("code_revision"):
             kw["code_revision"] = files["code_revision"]
-        cfg = AutoConfig.from_pretrained(files["repo"], trust_remote_code=True, **kw)
-        AutoProcessor.from_pretrained(files["repo"], trust_remote_code=True, **kw)
-        for ref in (getattr(cfg, "auto_map", None) or {}).values():     # the model class's code (maybe another repo)
-            get_class_from_dynamic_module(ref, files["repo"], **kw)
+        from fizgig.utils import hf_public
+
+        def code(kw):
+            cfg = AutoConfig.from_pretrained(files["repo"], trust_remote_code=True, **kw)
+            AutoProcessor.from_pretrained(files["repo"], trust_remote_code=True, **kw)
+            for ref in (getattr(cfg, "auto_map", None) or {}).values():  # the model class's code (maybe another repo)
+                get_class_from_dynamic_module(ref, files["repo"], **kw)
+
+        try:
+            code(kw)
+        except Exception as e:                      # an expired saved login: once more without it (#474)
+            if not hf_public.is_login_error(e):
+                raise
+            code({**kw, "token": False})
 
     def load(self):
         from transformers import AutoModelForCausalLM, AutoProcessor

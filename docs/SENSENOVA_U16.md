@@ -8,7 +8,7 @@ SenseNova support is marked experimental, and one build is offered: the INT8 Con
 
 ## Getting set up
 
-1. On the **Preferences** tab, open the SenseNova U1.6 section and press **Download models for me**. It fetches the one checkpoint and the five tokenizer files, and fills in the paths.
+1. On the **Preferences** tab, open the SenseNova U1.6 section and press **Download models for me**. It fetches the checkpoint, the 8-step Turbo LoRA for fast previews and the five tokenizer files, and fills in the paths.
 2. On the **Training** tab, pick **SenseNova U1.6** as the Base Model and load the preset.
 
 From the command line:
@@ -22,6 +22,7 @@ python -m fizgig.scripts.fetch_models --family sensenova_u16
 | Checkpoint | `sensenova_u1.6_8b_mot_int8_convrot.safetensors` from [Comfy-Org/SenseNova-U1](https://huggingface.co/Comfy-Org/SenseNova-U1) | 17.6 GB |
 | VAE | none — the picture is the latent | — |
 | Text encoder | inside the checkpoint — it is the understanding side of the same file | — |
+| Turbo LoRA (previews) | `sensenova_u1.6_8b_mot_8step_lora_bf16.safetensors` from the same repo | 0.8 GB |
 
 The tokenizer is five small files from [sensenova/SenseNova-U1.6-8B-MoT](https://huggingface.co/sensenova/SenseNova-U1.6-8B-MoT), the vendor's repo, fetched once through the family's `helper_files` — the same pattern MOSS-Image and Anima use. The checkpoint holds the weights only, so the vocabulary is the one thing that lives outside it; after the fetch, everything runs offline.
 
@@ -31,13 +32,14 @@ The tokenizer is five small files from [sensenova/SenseNova-U1.6-8B-MoT](https:/
 
 | Preset | Rank | Learning rate | Epochs | Size |
 |---|---|---|---|---|
-| **✨ SenseNova U1.6 (rank 32, full model)** | 32 / alpha 32 | Adaptive LR 5e-5 to 2e-4 | 30 | 0.25 MP |
-| **✨ SenseNova U1.6 Slider (rank 8, 1e-4)** | 8 / alpha 8 | Adaptive LR 5e-5 to 2e-4 | 30 | 0.25 MP |
-| **✨ SenseNova U1.6 Edit (rank 32, full model)** | 32 / alpha 32 | Adaptive LR 5e-5 to 2e-4 | 30 | 0.25 MP |
+| **✨ SenseNova U1.6 Fast (rank 8, adaptive LR)** | 8 / alpha 8 | Adaptive LR 2e-4 to 4e-4 | 30 | 0.5 MP |
+| **✨ SenseNova U1.6 (rank 16, adaptive LR)** | 16 / alpha 16 | Adaptive LR 1.5e-4 to 4e-4 | 30 | 0.5 MP |
+| **✨ SenseNova U1.6 Slider (rank 8, 1e-4)** | 8 / alpha 8 | 1e-4 | 30 | 0.5 MP |
+| **✨ SenseNova U1.6 Edit (rank 16, adaptive LR)** | 16 / alpha 16 | Adaptive LR 1.5e-4 to 4e-4 | 30 | 0.5 MP |
 
-Muon with Adaptive LR, as every other picture family's preset is: the run that reached likeness was 30 epochs (780 steps) at 0.25 MP on a 26-picture set, over the band 5e-5 to 2e-4. Every epoch is saved, so the count is a starting point and you pick the epoch you want.
+Fast is the default. All four train on Muon. With Adaptive LR a run starts between its two rates, at about 2.8e-4 on Fast and 2.4e-4 on the rank 16 presets, and moves within them. Every epoch is saved, so the count is a starting point and you pick the epoch you want.
 
-The slider preset is the same recipe at rank 8 with the slider switch on: a dial between two looks rather than a plain LoRA. The Edit preset keeps rank 32 and selects the before/after pair-dataset mode. Both use the same optimizer and rate.
+The slider preset makes a dial between two looks rather than a plain LoRA. It trains at a fixed 1e-4, because Adaptive LR is off for slider runs. The Edit preset uses the standard rank 16 settings and selects the before/after pair-dataset mode.
 
 - **LoKR is offered** (LoRA (standard) / LoKR (Kronecker), with the LoKR Factor row) — validated: the preset's own settings run with LoKR in place of the plain LoRA came out practically identical, and the saved file validated in ComfyUI (11 Dec 2026).
 - **What the LoRA trains:** the generation side — 42 layers, seven Linears each (attention q/k/v/o and the MLP's gate/up/down), under the `diffusion_model.` prefix ComfyUI's generic loader reads. The understanding side is used for conditioning and never trained.
@@ -57,15 +59,15 @@ The slider preset is the same recipe at rank 8 with the slider switch on: a dial
 
 ## Previews
 
-Previews render at 50 steps with CFG 4 against an empty negative prompt — the released template's own default. The thinking pass (the template's self-correction) is off in Fizgig's previews and in training: a preview is for judging the LoRA.
+Without the Turbo LoRA, previews render at 50 steps with CFG 4 against an empty negative prompt — the released template's own default. The thinking pass (the template's self-correction) is off in Fizgig's previews and in training: a preview is for judging the LoRA.
 
-**Fast previews:** the vendor's 8-step Turbo adapter is a Speed-ups entry, fetched with the family. With its strength at 1 the previews render in 8 steps at CFG 1; at 0 they stay on the 50-step arm. It is used for previews only, never in your saved LoRA.
+**Fast previews:** the vendor's 8-step Turbo adapter is a Speed-ups entry, fetched with the family. With its strength at 1, the default, the previews render in 8 steps at CFG 1; at 0 they use the 50-step settings above. It is used for previews only, never in your saved LoRA.
 
-Picture sizes should be multiples of 32.
+**Size:** previews render at 2048 × 2048 by default, the 4 megapixels the model is released at. The Samples tab and Studio both go up to 4096 a side, including the model's own 4 MP shapes, such as 2368 × 1760 and 2720 × 1536. Larger pictures take longer and need more memory, so pick a smaller size for quicker previews. On the command line, use multiples of 32.
 
 ## Masks, sliders and edit pairs
 
-**Masked training is on.** A mask is the picture's own `-masklabel.png` stretched onto the cached picture: U1.6 has no VAE, so there is no latent factor to reconcile and the mask is picture-resolution, and the driver weights the velocity MSE with it through the shared weighted loss. See [Masked training](MASKED_TRAINING.md).
+**Masked training is on.** A mask is the picture's own `-masklabel.png` stretched onto the cached picture: U1.6 has no VAE, so there is no latent factor to reconcile and the mask is picture-resolution, and the driver weights the velocity MSE with it through the shared weighted loss. **Reduce the background sent through the model** works here too, at Batch size 1: it saves most when the subject is small in the frame, and more at 1 MP than at the presets' 0.5 MP. See [Masked training](MASKED_TRAINING.md).
 
 **Slider LoRAs are on**, through the rank-8 preset above and the pair weighting the training loss needs.
 
@@ -73,7 +75,7 @@ Picture sizes should be multiples of 32.
 
 ## Workbench
 
-**The four workbench implementations are in place** — Studio, LoRA Royale, the Profiler and Extract. None needs an engine of its own: they run the generic `WorkbenchEngine`, and Extract and the Profiler's weights half read LoRA files and load no model at all. The family stays hidden from the model picker for now, so the tabs do not list it until that flag is removed. Royale prompt travel pads each layer's prefix K/V and removes zero-weight tokens before the DiT forward. The shared activation-cache and INT8-attention options are wired for workbench renders, with SDPA fallback when the INT8 kernel is not used. Hardware render measurements are still pending — a Studio picture, a Royale pass over a run's epochs, and the Profiler's rendered half.
+**Studio, LoRA Royale, the Profiler and Extract all work with it.** Studio has a slider for each of the 42 blocks, a donor LoRA, and a repaired LoRA you can save. With the Turbo LoRA on, its pictures render in 8 steps at CFG 1. An edit LoRA is tried on a before picture. Royale's prompt travel moves smoothly from one prompt to the other; halfway between two opposite prompts, such as laughing and crying, a frame can look double-exposed.
 
 ## Not offered yet
 

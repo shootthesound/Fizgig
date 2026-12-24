@@ -35,8 +35,9 @@ def ensure_chat_template(tokenizer):
     if getattr(tokenizer, "chat_template", None):
         return tokenizer
     try:
-        from huggingface_hub import hf_hub_download
-        with open(hf_hub_download(TOKENIZER_REPO, "tokenizer/chat_template.jinja"), encoding="utf-8") as f:
+        from fizgig.utils import hf_public          # survives an expired Hugging Face login (#474)
+        with open(hf_public.download(repo_id=TOKENIZER_REPO, filename="tokenizer/chat_template.jinja"),
+                  encoding="utf-8") as f:
             tokenizer.chat_template = f.read()
         logger.info("MOSS-Image: the tokenizer's chat template was missing from the download - fetched it")
     except Exception as e:

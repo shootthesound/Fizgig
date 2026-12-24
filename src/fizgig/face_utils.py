@@ -1000,7 +1000,8 @@ def _hf_pretrained(cls, model_id, revision):
     try:
         return cls.from_pretrained(model_id, revision=revision, local_files_only=True)
     except Exception:
-        return cls.from_pretrained(model_id, revision=revision)
+        from fizgig.utils import hf_public          # survives an expired Hugging Face login (#474)
+        return hf_public.pretrained(cls, model_id, revision=revision)
 
 
 class _DinoV2(_CropEmbedder):

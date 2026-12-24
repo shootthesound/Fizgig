@@ -19,7 +19,8 @@ def _fetch(files, name):
     try:
         return hf_hub_download(files["repo"], name, revision=files["revision"], local_files_only=True)
     except Exception:
-        return hf_hub_download(files["repo"], name, revision=files["revision"])
+        from fizgig.utils import hf_public          # survives an expired Hugging Face login (#474)
+        return hf_public.download(repo_id=files["repo"], filename=name, revision=files["revision"])
 
 
 class WDTagger(Captioner):

@@ -44,6 +44,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from fizgig.families import thinning
 from fizgig.families.driver import FamilyDriver, prior_base, weighted_loss, with_prior
 from fizgig.krea2.safetensors_utils import MemoryEfficientSafeOpen
 from fizgig.minimax.convrot import parse_comfy_quant
@@ -617,7 +618,7 @@ class SenseNovaU16Driver(FamilyDriver):
         t = float(torch.sigmoid(torch.randn(1, generator=generator)))
         return min_t + (max_t - min_t) * t
 
-    def _velocity(self, dit, xt, t, cond: dict):
+    def _velocity(self, dit, xt, t, cond: dict, token_keep=None):
         """One DiT call: the model is handed ``1 - sigma`` and returns the velocity.
 
         The one place the family's timestep convention lives. The DiT's own docstring is the
@@ -630,7 +631,8 @@ class SenseNovaU16Driver(FamilyDriver):
         ``t`` is one number for the whole batch — every render and every per-picture step hands it
         that form — or a sequence of ``xt``'s batch length, one sigma per sample in ``xt``'s batch
         order, which is what the batched loss uses since each picture draws its own timestep. Both
-        build the same ``(batch,)`` of ``1 - t``.
+        build the same ``(batch,)`` of ``1 - t``. ``token_keep``: the picture tokens that run (Background
+        kept, ``_kept_loss``); ``None`` = all of them.
         """
         # The DiT's outside world is bf16 in every precision, and that has to be stated rather than read
         # off a parameter. Since int8 and nf4 joined `precisions`, `quant.load_base` quantises the base —
@@ -651,7 +653,8 @@ class SenseNovaU16Driver(FamilyDriver):
             timesteps = torch.as_tensor([1.0 - float(s) for s in t], device=device,
                                         dtype=torch.float32)
         cond = self._real_prefix(cond)
-        return dit(xt.to(device, torch.bfloat16), timesteps, **self._dit_cond(cond)).float()
+        kept = {} if token_keep is None else {"token_keep": token_keep}
+        return dit(xt.to(device, torch.bfloat16), timesteps, **self._dit_cond(cond), **kept).float()
 
     def noise_latents(self, latents, generator, *, min_t: float = 0.0, max_t: float = 1.0) -> dict:
         """A noised training input: this family's own timestep draw, and the clean picture the pair
@@ -696,6 +699,11 @@ class SenseNovaU16Driver(FamilyDriver):
         # difference weights apply to the same per-pixel error; weighted_loss multiplies them and
         # normalises the product once, so a masked pair step is not just the masked step.
         mw = None if loss_mask is None else loss_mask.to(latents.device, torch.float32).mean(dim=1)
+        frac = thinning.wanted(self, loss_mask, refs, diff_ref, latents.shape[0])
+        if frac is not None:
+            out = self._kept_loss(dit, state, cond, mw, prior, frac, generator)
+            if out is not None:
+                return out
         base = prior_base(prior, loss_mask, lambda: self.predict(dit, state, cond))
         pred = self.predict(dit, state, cond)
         target = self.map_target(latents.float(), state)
@@ -714,6 +722,41 @@ class SenseNovaU16Driver(FamilyDriver):
         loss = weighted_loss(se, dw, mw)
         if base is not None:
             loss = with_prior(loss, prior, base, (pred - base).pow(2).mean(dim=1), mw, dw)
+        return loss, {"t": state["t"]}
+
+    def _kept_loss(self, dit, state, cond, mw, prior, frac, generator):
+        """training_loss with part of the background left out (Background kept, families/thinning.py); None when
+        nothing would be left out this step.
+
+        The pixel head's convs reach one token sideways, so the loss is taken over the tokens whose neighbours all
+        ran - every subject token and the inner half of the ring around it, always - and the background is drawn in
+        4 x 4 patches, whose middles qualify. Drawn token by token almost none would, and the background would
+        drop out of the loss. With every token kept this is the ordinary masked loss.
+        """
+        size = sampling.MERGED_PATCH
+        h, w = mw.shape[-2:]
+        if h % size or w % size:
+            return None                                     # not a bucket's size: the model would pad it
+        th, tw = h // size, w // size
+        keep = thinning.kept_tokens(self, logger, mw[:, None], size, int(cond["prefix_keys"].shape[-2]), generator,
+                                    frac, block=4)
+        if keep is None:
+            return None
+        at = thinning.whole_neighbours(keep, th, tw)
+        at = at.repeat_interleave(size, 0).repeat_interleave(size, 1)                   # (h, w), pixels
+
+        def run():
+            return self._velocity(dit, state["xt"], state["t"], cond, token_keep=keep)
+
+        def error(a, b):
+            return (a - b).pow(2).mean(dim=1)[:, at]                                    # (1, pixels that count)
+        weights = mw[:, at]
+        base = prior_base(prior, mw, run)
+        pred = run()
+        target = self.map_target(state["x0"], state).to(pred.device)
+        loss = weighted_loss(error(pred, target), None, weights)
+        if base is not None:
+            loss = with_prior(loss, prior, base, error(pred, base), weights, None)
         return loss, {"t": state["t"]}
 
     def stack_conds(self, conds: list):
@@ -860,6 +903,8 @@ class SenseNovaU16Driver(FamilyDriver):
         """
         if frames != 1 or audio:
             raise RuntimeError("SenseNova U1.6 is a still image model: it has no clip frames and no sound")
+        travel_waypoints = cond.get("_travel_waypoints")
+        prompt_travel_t = cond.get("_travel_t", 0.0)
         schedule = sampling.upstream_sigmas(steps, sampling.SHIFT)
         if sigmas is not None:
             # The loop walks the schedule one sigma at a time, so a schedule of another length is one this
@@ -881,11 +926,28 @@ class SenseNovaU16Driver(FamilyDriver):
         device = _compute_device(dit, x.device)
         self._home_speed_lora(dit, device)
         x = x.to(device)
+        travel = None
+        if travel_waypoints is not None:
+            if not travel_waypoints:
+                raise ValueError("travel_waypoints must not be empty")
+            if len(travel_waypoints) == 1:
+                cond = travel_waypoints[0]
+            else:
+                t = min(max(float(prompt_travel_t or 0.0), 0.0), 1.0)
+                pos = t * (len(travel_waypoints) - 1)
+                j = min(int(pos), len(travel_waypoints) - 2)
+                travel = (j, pos - j)
         for i in range(steps):
             if on_step is not None:
                 on_step(i, steps)
             sigma, nxt = float(schedule[i]), float(schedule[i + 1])
-            v = self._velocity(dit, x, sigma, cond).to(torch.bfloat16)
+            if travel is not None:
+                j, local = travel
+                v_a = self._velocity(dit, x, sigma, travel_waypoints[j]).to(torch.bfloat16)
+                v_b = self._velocity(dit, x, sigma, travel_waypoints[j + 1]).to(torch.bfloat16)
+                v = (1.0 - local) * v_a + local * v_b
+            else:
+                v = self._velocity(dit, x, sigma, cond).to(torch.bfloat16)
             if cfg != 1.0:
                 if neg_cond is None:
                     raise ValueError("SenseNova U1.6 samples with CFG against an encoded negative (the "

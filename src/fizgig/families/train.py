@@ -699,6 +699,19 @@ def _dop_captions(group):
     return out
 
 
+def _text_cache_paths(group):
+    """Every training item's text cache file, once each."""
+    out = {}
+    for ds in getattr(group, "datasets", ()) or ():
+        bm = getattr(ds, "batch_manager", None)
+        for bucket in (bm.buckets.values() if bm is not None else ()):
+            for it in bucket:
+                path = getattr(it, "text_encoder_output_cache_path", None)
+                if path:
+                    out[str(path)] = None
+    return list(out)
+
+
 def _dop_path(te_path):
     """Where an item's trigger-free text encoding is kept: beside its own text cache."""
     root, ext = os.path.splitext(te_path)
@@ -796,7 +809,9 @@ def _render_previews(driver, dit, net, vae, encoded, out_dir, epoch, *, output_n
     these LoRA strengths, same seed, saved beside it as <...>_s<strength x100>.png (_s050 = 0.5)."""
     os.makedirs(out_dir, exist_ok=True)
     ts = datetime.datetime.now().strftime("%Y%m%d%H%M%S")
-    device = next(iter(dit.parameters())).device
+    # the first parameter on the card, not simply the first: a speed LoRA waits on the CPU between previews, and on a
+    # base whose int8 codes aren't parameters it is the first one - a parked model was then "put back" on the CPU
+    device = next((p.device for p in dit.parameters() if p.device.type != "cpu"), torch.device("cpu"))
     if torch.cuda.is_available():
         # the step's activations are freed but still cached (a batch with checkpointing off leaves ~18 GB reserved on
         # SDXL x 8): handed back first, the preview peaks at the larger of training and itself, not their sum
@@ -1637,6 +1652,16 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
                 adapter_gb += quant.thinning_extra_gb(bg_kept)
                 logger.info(f"[precision] Background kept on Windows: {quant.THINNING_WINDOWS_GB:g} GB more counted "
                             "for the spare memory a changing token count holds")
+            # a model whose caption shares the picture's sequence: the longest cached caption, past what the
+            # figures cover, is counted too (#472: a bilingual caption of 250-400 tokens filled a 16 GB card)
+            caption_tokens = (quant.longest_caption_tokens(_text_cache_paths(group))
+                              if getattr(desc, "caption_memory", ()) and not finetune else 0)
+            caption_gb = quant.caption_extra_gb(desc, caption_tokens, network_type)
+            _caption_said = (f"the longest caption is {caption_tokens} tokens, ~{caption_gb:.1f} GB more than "
+                             f"one of {desc.caption_memory[0]}" if caption_gb >= 0.1 else "")
+            _adapter_only = adapter_gb
+            if caption_gb >= 0.1:
+                adapter_gb += caption_gb
             _ring_for_plan = (int(block_swap_ring_size or 2)
                               if (getattr(desc, "swap_ring_size", False) and send_only_swap
                                   and getattr(driver, "send_only_block_swap", False)
@@ -1659,11 +1684,13 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
                 ema_on_cpu = bool(quant.adapter_ema(run_plan))
                 logger.warning(
                     f"[precision] tight fit: this run's {'LoKR' if str(network_type).lower() == 'lokr' else 'LoRA'}, "
-                    f"its optimizer{' and EMA' if quant.adapter_ema(run_plan) else ''} take ~{adapter_gb:.1f} GB "
-                    "more than a rank-16 LoRA, so the 4-bit base may not fit this card"
+                    f"its optimizer{' and EMA' if quant.adapter_ema(run_plan) else ''} take ~{_adapter_only:.1f} GB "
+                    "more than a rank-16 LoRA" + (f", and {_caption_said}" if _caption_said else "")
+                    + ", so the 4-bit base may not fit this card"
                     + (" - the EMA's average is kept in system memory to make room" if ema_on_cpu else "")
                     + ". If steps slow down as the run goes (Windows spilling into system memory), or it runs out of "
                     "memory: " + ("" if ema_on_cpu else "turn Weight averaging (EMA) off, ")
+                    + ("shorten the longest captions (Bilingual about doubles them), " if _caption_said else "")
                     + "lower Target Megapixels, or use a standard LoRA")
             from fizgig.utils.gpu_backend import is_rocm
             from fizgig.utils.rocm_alloc import expandable_in_effect
@@ -1677,8 +1704,29 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
                     "start. If steps slow down as the run goes, or it runs out of memory: turn Weight averaging (EMA) "
                     "off, lower Target Megapixels, or use a standard LoRA")
             why += f" at {mp:.2f} MP" + (f" x {bsz} pictures a step" if bsz > 1 else "")
-            if adapter_gb >= 0.1 and not kept:
-                why += (f", counting {adapter_gb:.1f} GB more for the "
+            _fig = ((desc.train_memory_small if quant.small_card_figures(desc) else desc.train_memory) or {}).get(precision)
+            if _caption_said and not kept and _fig and blocks_to_swap == 0:
+                # a base picked by hand that can't swap (4-bit), or one that just fits: nothing in the plan moves,
+                # so say it before the model loads (#472 ran at 3.4 s/it, then 7-10 once Windows spilled over)
+                _need = quant._peak(_fig, mp) + quant.batch_extra(desc, mp, bsz) + adapter_gb
+                _free = quant.free_vram_gb()
+                if _need > _free - quant.TIGHT_MARGIN_GB:
+                    # as the Auto plan's tight 4-bit fit does (#422): the EMA's average moves to system memory.
+                    # Measured on a 16 GB card, LoKR factor 8, 337-token captions: out of memory with it on the
+                    # card, 15.0 GB peak with it in system memory
+                    ema_on_cpu = ema_on_cpu or bool(quant.adapter_ema(run_plan))
+                    logger.warning(
+                        f"[precision] tight fit: {_caption_said}, so this run needs ~{_need:.1f} GB and "
+                        f"{_free:.1f} GB is free"
+                        + (" - the EMA's average is kept in system memory to make room" if ema_on_cpu else "")
+                        + ". If steps slow down as the run goes (Windows spilling into system "
+                        "memory), or it runs out of memory: shorten the longest captions (Bilingual about doubles "
+                        "them), lower Target Megapixels"
+                        + (", or use a standard LoRA" if str(network_type).lower() == "lokr" else ""))
+            if _caption_said and not kept:
+                why += f", counting {caption_gb:.1f} GB for long captions ({_caption_said})"
+            if _adapter_only >= 0.1 and not kept:
+                why += (f", counting {_adapter_only:.1f} GB more for the "
                         f"{'LoKR' if str(network_type).lower() == 'lokr' else 'LoRA'}, its optimizer"
                         + (" and EMA" if quant.adapter_ema(run_plan) else "") + " than a rank-16 LoRA")
             if share_worker is not None:
@@ -3442,6 +3490,9 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
             def _rec(lv, per=None, _e=epoch, _i=i, _g=global_step, _keys=batch.get("item_keys"), _ts=_info.get("ts"),
                      _t=_info.get("t", 0.5), _kept=(_kept if not slider and _many and _wb is not None else None),
                      _rate=_log_rate(global_step)):
+                if lv != lv or lv in (float("inf"), float("-inf")):
+                    logger.warning(f"[loss] step {_g}: the loss came out as {lv} - left out of avr_loss. One such "
+                                   "step is harmless; if every step does this, the run has gone wrong")
                 recorder.add(epoch=_e, step=_i, loss=lv)
                 steplog.add(step_off + _g, _e + 1 + (ftr.epochs_done if ftr is not None else 0), lv, _rate,
                             automagic4_braked(optimizer) if _rate is not None else None)

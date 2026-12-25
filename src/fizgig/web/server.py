@@ -29,7 +29,7 @@ import sys
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, quote, urlparse
 
 from fizgig.dataset.masks import is_mask_file, mask_for_stem
 from fizgig.families import form, launch
@@ -3606,6 +3606,13 @@ def _cancel_fetch():
 
 
 # ---- the HTTP side ----------------------------------------------------------------------------------------------
+def _attachment(name):
+    """Content-Disposition of a download. A header takes Latin-1 only, so the name goes percent-encoded in filename*
+    (RFC 6266), with plain letters in filename for a client that doesn't read it."""
+    plain = re.sub(r'[^ -~]|["\\]', "_", name)
+    return f"attachment; filename=\"{plain}\"; filename*=UTF-8''{quote(name, safe='')}"
+
+
 class Handler(BaseHTTPRequestHandler):
     password: str | None = None
     local_only = True
@@ -3662,7 +3669,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.end_headers()
                 return None
             code = 206
-        name = (filename or os.path.basename(path)).replace('"', "")
+        name = filename or os.path.basename(path)
         with f:
             f.seek(start)
             self.send_response(code)
@@ -3673,7 +3680,7 @@ class Handler(BaseHTTPRequestHandler):
             if code == 206:
                 self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
             if attachment:
-                self.send_header("Content-Disposition", f'attachment; filename="{name}"')
+                self.send_header("Content-Disposition", _attachment(name))
             self.send_header("Cache-Control", "private, max-age=86400" if keep and not attachment else "no-store")
             self.end_headers()
             left = end - start + 1
@@ -3961,7 +3968,7 @@ class Handler(BaseHTTPRequestHandler):
                 png = studio.png_with_setup(p, _STUDIO_DL_SETUP[0])
                 if png is not None:
                     return self._send(200, png, "image/png",
-                                      [("Content-Disposition", f"attachment; filename=\"{dl}\"")])
+                                      [("Content-Disposition", _attachment(dl))])
             return self._stream(p, attachment=bool(dl), filename=dl or None, keep=bool((qs.get("gen") or [""])[0]))
         if path in ("/api/studio/video_info", "/api/studio/video_frame"):     # Upscale's own video (its fold)
             from fizgig.utils import video_in

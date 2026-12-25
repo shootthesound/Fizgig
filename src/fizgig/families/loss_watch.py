@@ -96,6 +96,38 @@ def _caption_rules(group):
     return out
 
 
+def _before_pictures(group, items):
+    """{item key: (its before-pictures, their recorded sizes)} for the edit pairs among `items` ({key: ItemInfo}): the
+    pictures the text stage encoded with each caption, at the sizes its text cache recorded (cache.save_cond's
+    reference_sizes - only an edit run writes them). None in place of the pictures when they can't be read now."""
+    from safetensors import safe_open
+    from fizgig.dataset.image_dataset import resize_image_to_bucket
+    out = {}
+    for ds in group.datasets:
+        src, prefix = getattr(ds, "datasource", None), str(getattr(ds, "item_prefix", "") or "")
+        if not getattr(src, "has_control", False):
+            continue
+        at = {prefix + os.path.splitext(os.path.basename(p))[0]: i for i, p in enumerate(src.image_paths)}
+        for k in items:
+            if k in out or k not in at:
+                continue
+            sizes = ""
+            try:
+                with safe_open(items[k].text_encoder_output_cache_path, framework="pt") as f:
+                    sizes = (f.metadata() or {}).get("reference_sizes", "")
+                if not sizes:
+                    continue                             # a slider's pair: its caption is encoded on its own
+                pics = src.get_image_data(at[k])[3]
+                want = [tuple(int(n) for n in s.split("x")) for s in sizes.split(",")]
+                if len(want) != len(pics):
+                    raise ValueError(f"{len(pics)} before-picture(s), the run was cached with {len(want)}")
+                out[k] = ([resize_image_to_bucket(c, wh) for c, wh in zip(pics, want)], sizes)
+            except Exception:
+                logger.warning(f"[caption-fix] '{k}': its before-picture could not be read", exc_info=True)
+                out[k] = (None, sizes)
+    return out
+
+
 def _reg_keys(group):
     """The item keys of the run's regularisation set (dataset blocks marked is_reg)."""
     out = set()
@@ -325,13 +357,30 @@ class Watch:
             if not todo:        # every stuck image failed to caption: nothing to re-encode, they retry next time
                 _remove(processing)
                 return
-            te = self.driver.load_text_encoder(self.te_path, device)
+            # an edit pair's caption is encoded together with its before-picture(s), as the text stage does it
+            before = _before_pictures(self.group, {k: item for k, item, _c, _a in todo})
+            unread = {k for k, (pics, _s) in before.items() if pics is None}
+            if unread:
+                logger.warning(f"[caption-fix] {len(unread)} edit pair(s) keep the caption they started with")
+                todo = [r for r in todo if r[0] not in unread]
+                if not todo:
+                    _remove(processing)
+                    return
+            te = (self.driver.load_reference_text_encoder if before else self.driver.load_text_encoder)(self.te_path,
+                                                                                                         device)
             try:
                 desc = self.driver.description
+                for k, item, cap, _a in todo:
+                    if k in before:
+                        pics, sizes = before[k]
+                        item.caption = cap
+                        cache.save_cond(desc, item, self.driver.encode_text_with_references(te, [cap], [pics])[0], sizes)
                 from fizgig.dataset.image_dataset import caption_lines, text_cache_alt_path, text_cache_alts
                 rules = _caption_rules(self.group)     # read as the dataset reads it (Isolation's joined trigger word)
                 jobs = []          # (item, None for its own cache or the line's path, text): one per caption line
                 for _k, item, cap, _a in todo:
+                    if _k in before:
+                        continue           # done above, with its pictures
                     lines = (caption_lines(cap) or [cap]) if self.multi_caption else [cap]
                     for pat, to in rules.get(_k, ()):
                         lines = [pat.sub(lambda _m, w=to: w, line) for line in lines]

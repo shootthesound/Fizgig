@@ -85,6 +85,17 @@ def _items(group):
     return out
 
 
+def _caption_rules(group):
+    """{item key: its dataset's caption_replace}: how the run reads that picture's caption (Fizgig LoRA Isolation's
+    joined trigger word, "zwxem, a woman" -> "zwxemwoman"). A picture whose dataset has none is left out."""
+    out = {}
+    for ds in group.datasets:
+        rules = getattr(getattr(ds, "datasource", None), "caption_replace", None)
+        if rules and getattr(ds, "batch_manager", None) is not None:
+            out.update((str(it.item_key), rules) for bucket in ds.batch_manager.buckets.values() for it in bucket)
+    return out
+
+
 def _reg_keys(group):
     """The item keys of the run's regularisation set (dataset blocks marked is_reg)."""
     out = set()
@@ -318,9 +329,12 @@ class Watch:
             try:
                 desc = self.driver.description
                 from fizgig.dataset.image_dataset import caption_lines, text_cache_alt_path, text_cache_alts
+                rules = _caption_rules(self.group)     # read as the dataset reads it (Isolation's joined trigger word)
                 jobs = []          # (item, None for its own cache or the line's path, text): one per caption line
                 for _k, item, cap, _a in todo:
                     lines = (caption_lines(cap) or [cap]) if self.multi_caption else [cap]
+                    for pat, to in rules.get(_k, ()):
+                        lines = [pat.sub(lambda _m, w=to: w, line) for line in lines]
                     jobs += [(item, None if j == 0 else text_cache_alt_path(item.text_encoder_output_cache_path, j),
                               line) for j, line in enumerate(lines)]
                 for i in range(0, len(jobs), 4):

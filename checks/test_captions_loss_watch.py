@@ -59,6 +59,50 @@ def test_the_cards_get_the_runs_verdicts(tmp_path):
     assert image_loss.folder_verdicts([run], str(tmp_path / "other"), lambda r: True) is None
 
 
+def _tree(tmp_path, **values):
+    """A run on pics/, with subject 2 in beth/ and a sub-folder pics/outfits/red."""
+    run = _run(tmp_path)
+    for d in ("beth", "carl", "pics/outfits/red", "pics/removed"):
+        (tmp_path / d).mkdir(parents=True)
+    run["values"] = {"FAMILY_CONCEPT_DIR": str(tmp_path / "beth"), "FAMILY_CONCEPT_DIR3": str(tmp_path / "carl"),
+                     "FAMILY_CONCEPT_COUNT": "2 subjects", **values}
+    return run
+
+
+def test_a_save_in_another_subjects_folder_reaches_the_run(tmp_path):
+    # the caption was saved to its file, but the run training that folder never got it (from a reply on #477)
+    run, beth = _tree(tmp_path, FAMILY_MULTICONCEPT=True), str(tmp_path / "beth")
+    assert image_loss.live_run_on([run], beth) is run and image_loss.folder_key(run, beth, "a.png") == "s2:a"
+    assert image_loss._where(run, "s2:a") == (beth, "a")                 # the same key the loss view reads back
+    assert image_loss.folder_key(run, str(tmp_path / "carl"), "a.png") is None      # a third folder, two subjects
+    alone = {**run, "values": {**run["values"], "FAMILY_MULTICONCEPT": False}}       # one subject: left-over folders
+    assert image_loss.live_run_on([alone], beth) is None
+
+
+def test_a_save_in_a_subfolder_reaches_the_run_that_trains_it(tmp_path):
+    run, red = _tree(tmp_path, TRAIN_SUBFOLDERS=True), str(tmp_path / "pics" / "outfits" / "red")
+    assert image_loss.folder_key(run, red, "a.png") == "outfits/red/a"
+    assert image_loss.folder_key(run, str(tmp_path / "pics" / "removed"), "a.png") is None     # Fizgig's own folder
+    assert image_loss.folder_key(run, str(tmp_path / "beth"), "a.png") is None
+    for off in ({"TRAIN_SUBFOLDERS": False}, {"FAMILY_DOP": True}, {"FAMILY_KIND": "edit"}):
+        assert image_loss.folder_key({**run, "values": {**run["values"], **off}}, red, "a.png") is None, off
+
+
+def test_another_subjects_cards_get_its_own_verdicts(tmp_path):
+    run = _tree(tmp_path, FAMILY_MULTICONCEPT=True)
+    log = os.path.join(run["output_dir"], "loss_log")
+    with open(os.path.join(log, "per_image_loss.jsonl"), "w", encoding="utf-8") as f:
+        for k, loss in (("a", 0.3), ("s2:a", 0.2), ("s2:b", 0.1)):
+            f.write(json.dumps({"epoch": 1, "key": k, "t": 0.5, "loss": loss}) + "\n")
+    json.dump({"epoch": 1, "images": {"a": {"verdict": "easy"}, "s2:a": {"verdict": "stuck"}}},
+              open(os.path.join(log, "problem_images.json"), "w", encoding="utf-8"))
+    image_loss.queue_caption(run, "s2:b", "fixed")
+    got = image_loss.folder_verdicts([run], str(tmp_path / "beth"), lambda r: True)["items"]
+    assert set(got) == {"a", "b"} and got["a"]["verdict"] == "stuck" and got["b"]["queued"]
+    main = image_loss.folder_verdicts([run], run["image_folder"], lambda r: True)["items"]
+    assert set(main) == {"a"} and main["a"]["verdict"] == "easy"
+
+
 def test_every_loss_watch_run_gets_the_text_encoder(tmp_path):
     desc, models = get("klein"), {}
     assert desc.loss_watch

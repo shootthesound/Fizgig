@@ -4,7 +4,7 @@ folder. Any name a LoRA may have now comes across, from Windows or Linux; a path
 arrives short (the connection dropped) says so and isn't kept as a LoRA."""
 import os
 import sys
-import time
+import time as clock
 
 import pytest
 
@@ -31,11 +31,12 @@ def fetch(tmp_path, monkeypatch):
     monkeypatch.setattr(helpers, "_light_text_encoder", lambda family: None)
     monkeypatch.setattr(helpers, "_remote", {"state": ""})
 
-    def go(paths, run):
-        folder = helpers.remote_get("http://there", [{"path": p, "size": 4} for p in paths], run=run)["folder"]
-        end = time.time() + 10
-        while helpers._remote["state"] == "running" and time.time() < end:
-            time.sleep(0.01)
+    def go(paths, run, time=1000.0):
+        items = [{"path": p, "size": 4, "time": time} for p in paths]
+        folder = helpers.remote_get("http://there", items, run=run)["folder"]
+        end = clock.time() + 10
+        while helpers._remote["state"] == "running" and clock.time() < end:
+            clock.sleep(0.01)
         assert helpers._remote["state"] == "done", helpers._remote.get("error")
         return sorted(os.listdir(folder))
     return go
@@ -55,6 +56,21 @@ def test_a_file_that_arrives_short_is_not_kept(fetch, monkeypatch, tmp_path):
         fetch(["/workspace/out/my_lora.safetensors"], "my_lora")
     assert helpers._remote["state"] == "failed"
     assert not [f for _d, _s, names in os.walk(tmp_path) for f in names]
+
+
+def test_a_run_trained_again_under_the_same_name_comes_again(fetch, monkeypatch, tmp_path):
+    """The same settings make a LoRA of exactly the same size, so its size alone kept the old one."""
+    asked = []
+    get = There.download
+    monkeypatch.setattr(There, "download", lambda self, path, *a: (asked.append(path), get(self, path, *a))[1])
+    p = "/workspace/out/my_lora.safetensors"
+    fetch([p], "my_lora", time=1000.0)
+    fetch([p], "my_lora", time=1000.0)
+    assert len(asked) == 1                            # what's here already is kept
+    monkeypatch.setattr(There, "sends", b"new!")
+    fetch([p], "my_lora", time=5000.0)
+    here = [os.path.join(d, n) for d, _s, names in os.walk(tmp_path) for n in names]
+    assert [open(f, "rb").read() for f in here] == [b"new!"]
 
 
 def test_a_path_or_another_file_never_does(fetch):

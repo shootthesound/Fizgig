@@ -1571,8 +1571,8 @@ def remote_get(url, items, run="", family=""):
     def work():
         try:
             for i in items:
-                name = os.path.basename(str(i["path"]))
-                if not _SAFE.match(name) or not name.endswith(".safetensors"):
+                name = str(i["path"]).replace("\\", "/").rsplit("/", 1)[-1]
+                if not _SAFE_FILE.match(name) or not name.endswith(".safetensors"):
                     continue
                 dest = os.path.join(folder, name)
                 if os.path.isfile(dest) and os.path.getsize(dest) == int(i.get("size") or -1):
@@ -1581,6 +1581,9 @@ def remote_get(url, items, run="", family=""):
                 _remote["name"] = name
                 c.download("/api/download?path=" + urllib.parse.quote(str(i["path"])), dest,
                            lambda n: _remote.__setitem__("done", _remote["done"] + n))
+                if os.path.getsize(dest) != int(i["size"]):       # cut off, or an error in its place: never kept
+                    os.remove(dest)
+                    raise ValueError(f"{name} didn't arrive whole. Try again.")
             _light_text_encoder(family)
             _remote["state"] = "done"
         except Exception as e:

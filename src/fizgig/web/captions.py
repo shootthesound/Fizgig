@@ -679,6 +679,7 @@ def unload():
         proc, loading = _st["proc"], _st["state"] == "loading"
     if proc is None or proc.poll() is not None:
         return False
+    cut = None
     try:
         if loading:              # downloading or loading: it reads no command until READY, so it's ended
             raise RuntimeError("still loading")
@@ -686,6 +687,7 @@ def unload():
         proc.stdin.flush()
         proc.wait(timeout=20)
     except Exception:
+        cut, _on_end[0] = _on_end[0], None       # a queued caption job ended here was stopped, and the queue is told so
         try:
             proc.kill()
         except Exception:
@@ -693,6 +695,8 @@ def unload():
     with _lock:
         if _st["proc"] is proc:
             _st.update(proc=None, key=None, state="idle", job="", model="")
+    if cut is not None:
+        cut("stopped")
     _log("Caption model unloaded.")
     return True
 

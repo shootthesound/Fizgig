@@ -36,7 +36,7 @@ class Tokenizer:
 @pytest.fixture(autouse=True)
 def refused_login(monkeypatch):
     Tokenizer.calls = []
-    monkeypatch.setattr(hf_cache, "cached_snapshot_dir", lambda repo: None)
+    monkeypatch.setattr(hf_cache, "cached_snapshot_dir", lambda repo, revision=None: None)
     monkeypatch.setattr(hf_public, "_sent_token", lambda kw: (kw or {}).get("token") is not False)
     monkeypatch.setattr(hf_public, "_noted", True)
 
@@ -52,6 +52,24 @@ def refused_login(monkeypatch):
 def test_the_shared_loader_tries_again_without_the_login():
     repo, kw = hf_cache.from_pretrained_cache_first(Tokenizer, "some/repo", subfolder="tokenizer")
     assert repo == "some/repo" and kw == {"subfolder": "tokenizer", "token": False}
+
+
+def test_the_try_without_the_login_sends_no_login_at_all(monkeypatch):
+    """transformers doesn't pass token=False on to every request it makes, so the saved login is switched off for the
+    whole try, and back on after it."""
+    from huggingface_hub import constants
+    from huggingface_hub.utils import build_hf_headers
+    monkeypatch.setattr(constants, "HF_HUB_DISABLE_IMPLICIT_TOKEN", False)
+    monkeypatch.setattr("huggingface_hub.utils._headers.get_token", lambda: "hf_expired")
+
+    class Forgetful(Tokenizer):
+        @classmethod
+        def from_pretrained(cls, repo, **kw):
+            if "authorization" in build_hf_headers():          # a request made without the caller's token
+                raise _expired()
+            return repo
+    assert hf_cache.from_pretrained_cache_first(Forgetful, "some/repo") == "some/repo"
+    assert build_hf_headers()["authorization"] == "Bearer hf_expired"
 
 
 def test_a_single_file_models_config_too():

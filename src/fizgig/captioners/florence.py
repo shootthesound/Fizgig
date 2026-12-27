@@ -29,7 +29,8 @@ class FlorenceCaptioner(Captioner):
         except Exception as e:                      # an expired saved login: once more without it (#474)
             if not hf_public.is_login_error(e):
                 raise
-            code({**kw, "token": False})
+            with hf_public.without_login():
+                code({**kw, "token": False})
 
     def load(self):
         from transformers import AutoModelForCausalLM, AutoProcessor

@@ -19,14 +19,15 @@ import os
 logger = logging.getLogger(__name__)
 
 
-def cached_snapshot_dir(repo_id: str):
+def cached_snapshot_dir(repo_id: str, revision: str | None = None):
     """The local folder of `repo_id`'s cached snapshot (no network), or None when nothing is cached or
-    `repo_id` is already a local path."""
+    `repo_id` is already a local path. `revision`: the pinned one - a snapshot downloaded by its commit alone leaves
+    no "main" in the cache, so without it the folder isn't found (#474)."""
     if os.path.isdir(repo_id):
         return None
     try:
         from huggingface_hub import snapshot_download
-        path = snapshot_download(repo_id, local_files_only=True)
+        path = snapshot_download(repo_id, revision=revision, local_files_only=True)
     except Exception:
         return None
     return path if path and os.path.isdir(path) else None
@@ -76,7 +77,7 @@ def from_pretrained_cache_first(cls, repo_id: str, **kwargs):
     directory (local_files_only is a no-op there). A partial or missing cache falls through
     to the normal network path, so first runs behave exactly as before.
     """
-    local = cached_snapshot_dir(repo_id)
+    local = cached_snapshot_dir(repo_id, kwargs.get("revision"))
     if local is not None:
         try:
             return cls.from_pretrained(local, local_files_only=True, **kwargs)

@@ -8,6 +8,7 @@ need a working login: if the anonymous try fails too, LoginExpired says so in on
 """
 from __future__ import annotations
 
+import contextlib
 import logging
 
 logger = logging.getLogger(__name__)
@@ -73,6 +74,19 @@ def is_login_error(e, kw=None):
     return _status(e) == 401 or _token_text(e)
 
 
+@contextlib.contextmanager
+def without_login():
+    """No request in this block carries the saved login. token=False alone isn't enough for a from_pretrained: some of
+    transformers' own requests (its Mistral tokenizer check, a processor's config) don't pass it on (#474)."""
+    from huggingface_hub import constants
+    was = constants.HF_HUB_DISABLE_IMPLICIT_TOKEN
+    constants.HF_HUB_DISABLE_IMPLICIT_TOKEN = True
+    try:
+        yield
+    finally:
+        constants.HF_HUB_DISABLE_IMPLICIT_TOKEN = was
+
+
 def _with_retry(fn, kw, log):
     global _noted
     try:
@@ -82,7 +96,8 @@ def _with_retry(fn, kw, log):
             raise
         first = e
     try:
-        got = fn(**{**kw, "token": False})
+        with without_login():
+            got = fn(**{**kw, "token": False})
     except Exception as e2:
         if _status(e2) in (401, 403) or "gated" in type(e2).__name__.lower():
             raise LoginExpired() from first

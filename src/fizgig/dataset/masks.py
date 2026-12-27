@@ -50,6 +50,26 @@ def mask_for_stem(folder, stem, names=None):
     return None
 
 
+_SONGS = (".wav", ".mp3", ".flac", ".m4a")
+_TRAINED = (".jpg", ".jpeg", ".png", ".bmp", ".webp", ".avif", ".mp4") + _SONGS
+
+
+def name_shared(path, but=None):
+    """Whether another file that trains has this one's name (photo.jpg beside photo.png): the two share one caption
+    and one mask, so those stay while either is in the folder. For a song only other songs count: a picture with its
+    name is its waveform. but: a file left out (what this one was just saved as)."""
+    folder, base = os.path.split(str(path))
+    key = lambda n: os.path.normcase(os.path.splitext(n)[0])
+    exts = _SONGS if os.path.splitext(base)[1].lower() in _SONGS else _TRAINED
+    skip = {os.path.normcase(base), os.path.normcase(os.path.basename(str(but or "")))}
+    try:
+        names = os.listdir(folder)
+    except OSError:
+        return False
+    return any(key(n) == key(base) and os.path.splitext(n)[1].lower() in exts and os.path.normcase(n) not in skip
+               for n in names)
+
+
 def folder_names(folder):
     """{lower-case name: real name} of a folder's files, for mask_for / mask_for_stem over a whole folder."""
     try:

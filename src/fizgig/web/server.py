@@ -31,7 +31,7 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
-from fizgig.dataset.masks import is_mask_file, mask_for_stem
+from fizgig.dataset.masks import is_mask_file, mask_for_stem, name_shared
 from fizgig.families import form, launch
 from fizgig.families.registry import get as get_family, training_families
 from fizgig.web import captions, history, oom
@@ -2876,19 +2876,21 @@ REMOVED_DIR = "removed"           # the desktop's Remove folder
 
 def remove_from_dataset(folder, name, ext):
     """Take a file out of the training set without deleting it: it, its caption (and a song's waveform picture) move
-    into <folder>/removed/. Returns the names moved, for Undo."""
+    into <folder>/removed/. Returns the names moved, for Undo. A caption and mask another file
+    shares (photo.jpg beside photo.png) stay with it."""
     folder = os.path.abspath(folder)
     src = os.path.join(folder, os.path.basename(name))
     if not os.path.isfile(src) or os.path.dirname(src) != folder:
         raise ValueError("That file isn't in the training folder.")
     stem, fext = os.path.splitext(os.path.basename(name))
     names = [os.path.basename(name)]
-    for cext in {ext or ".txt", ".txt"}:
+    shared = name_shared(src)
+    for cext in () if shared else {ext or ".txt", ".txt"}:
         if os.path.isfile(os.path.join(folder, stem + cext)):
             names.append(stem + cext)
-    if fext.lower() in _AUDIO:
+    if fext.lower() in _AUDIO and not shared:
         names += [f for f in os.listdir(folder) if os.path.splitext(f)[0] == stem and os.path.splitext(f)[1].lower() in _IMAGES]
-    mask = mask_for_stem(folder, stem)                # masked training: a picture's mask goes with it
+    mask = None if shared else mask_for_stem(folder, stem)    # masked training: a picture's mask goes with it
     if mask:
         names.append(os.path.basename(mask))
     dest = os.path.join(folder, REMOVED_DIR)

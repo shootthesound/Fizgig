@@ -210,6 +210,7 @@ class Prep:
         self.log = log
         self.detector = detector
         self._originals = {}
+        self._whole_masks = {}
 
     # ---- originals ----
     def _originals_dir(self, folder):
@@ -271,23 +272,37 @@ class Prep:
         """Masked training: a picture's mask (photo-masklabel.png) follows it. A cropped picture's mask gets the same
         crop (crop: the mask -> its cropped version) and the output's name, its original going to originals/ with the
         picture (unless replacing); otherwise it only takes the output's name if that changed. Called after the
-        picture is saved and its original handled."""
-        from fizgig.dataset.masks import MASK_SUFFIX, mask_for, read_mask
+        picture is saved and its original handled. A mask another picture shares (photo.jpg beside photo.png) is
+        copied, never taken from it; so is the caption when the output has a new name (photo_2.png)."""
+        from fizgig.dataset.masks import MASK_SUFFIX, mask_for, name_shared, read_mask
+        was, now = os.path.splitext(filepath)[0], os.path.splitext(output_path)[0]
+        shared = name_shared(filepath, but=output_path)
+        for ext in (".txt", ".caption") if os.path.normcase(was) != os.path.normcase(now) else ():
+            if os.path.isfile(was + ext) and not os.path.exists(now + ext):
+                shutil.copy2(was + ext, now + ext)
         m = mask_for(filepath)
         if not m:
             return
         out_mask = os.path.join(os.path.dirname(output_path),
                                 os.path.splitext(os.path.basename(output_path))[0] + MASK_SUFFIX + ".png")
+        # the mask before any crop: a picture sharing it may have been cropped, and it with it, already
+        whole = self._whole_masks.get(os.path.normcase(was))
         if crop is None:
-            if os.path.normcase(m) != os.path.normcase(out_mask) and not os.path.exists(out_mask):
-                os.replace(m, out_mask)                  # photo.jpg -> photo_2.png: its mask takes the new name
+            if whole is not None and os.path.normcase(m) != os.path.normcase(out_mask):
+                atomic_png_save(whole, out_mask)
+            elif os.path.normcase(m) != os.path.normcase(out_mask) and not os.path.exists(out_mask):
+                (shutil.copy2 if shared else os.replace)(m, out_mask)     # photo.jpg -> photo_2.png: the new name
             return
-        cropped = crop(read_mask(m))
+        whole = whole or read_mask(m)
+        if shared:
+            self._whole_masks[os.path.normcase(was)] = whole
+        cropped = crop(whole)
         if not replace:
             d = self._originals_for(folder)
             os.makedirs(d, exist_ok=True)
-            shutil.copy2(m, os.path.join(d, os.path.basename(m)))
-        if os.path.normcase(m) != os.path.normcase(out_mask):
+            if not os.path.exists(os.path.join(d, os.path.basename(m))):
+                shutil.copy2(m, os.path.join(d, os.path.basename(m)))
+        if os.path.normcase(m) != os.path.normcase(out_mask) and not shared:
             os.remove(m)
         atomic_png_save(cropped, out_mask)
         self.log(f"  its mask: cropped the same way -> {os.path.basename(out_mask)}\n")
@@ -334,6 +349,7 @@ class Prep:
     def run(self, mode, folder, prep_mp, face_label="Largest Face", face_padding=20.0, replace=False,
             crops_only=False, min_face=MIN_FACE_PX):
         self._originals = {}
+        self._whole_masks = {}
         self.min_face = max(0, int(min_face or 0))
         area = target_area(prep_mp)
         face_mode = face_mode_of(face_label)
@@ -621,7 +637,8 @@ def save_scores(folder, baselines, scores, embedder=None):
 
 def move_out(folder, paths, caption_exts=(".txt",), dest_name="excluded_by_look"):
     """Move the images (and their captions and masks) to <folder>/<dest_name>/ (the Look Filter's excluded_by_look,
-    the duplicate finder's excluded_duplicates) - never deletes. (moved paths, errors).
+    the duplicate finder's excluded_duplicates) - never deletes. (moved paths, errors). A caption and mask another
+    picture shares (photo.jpg beside photo.png) stay with it.
     A failed move that left a copy behind removes the copy, so the image isn't in and out of the dataset."""
     dest = os.path.join(folder, dest_name)
     os.makedirs(dest, exist_ok=True)
@@ -639,11 +656,14 @@ def move_out(folder, paths, caption_exts=(".txt",), dest_name="excluded_by_look"
                 target = os.path.join(dest, f"{stem}_{n}{ext}")
                 n += 1
             shutil.move(p, target)
+            from fizgig.dataset.masks import MASK_SUFFIX, mask_for, name_shared
+            if name_shared(p):
+                moved.append(p)
+                continue
             for cext in dict.fromkeys(caption_exts):
                 cap = os.path.splitext(p)[0] + cext
                 if os.path.exists(cap):
                     shutil.move(cap, os.path.splitext(target)[0] + cext)
-            from fizgig.dataset.masks import MASK_SUFFIX, mask_for
             mk = mask_for(p)                             # its mask goes with it
             if mk:
                 shutil.move(mk, os.path.splitext(target)[0] + MASK_SUFFIX + os.path.splitext(mk)[1])

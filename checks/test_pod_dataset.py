@@ -10,6 +10,7 @@ import zipfile
 
 import pytest
 
+from fizgig.scripts import fetch_dataset
 from fizgig.scripts.fetch_dataset import parse
 from fizgig.web.pod_dataset import _name, disk_problem
 
@@ -55,5 +56,37 @@ def test_zip_over_http_resumes_and_unpacks(tmp_path):
         assert r.returncode == 0, r.stdout + r.stderr
         assert sorted(os.listdir(dest)) == ["pic0.txt", "pic1.txt", "pic2.txt"]   # one top folder: its contents
         assert (dest / "pic2.txt").read_text() == "caption 2" * 200
+    finally:
+        srv.shutdown()
+
+
+def test_a_file_the_server_names_carries_on_where_it_stopped(tmp_path):
+    """Its .part is under the name the server gives, which a second try only learns from the reply: the whole file was
+    then added after the part that was there."""
+    data, asked = os.urandom(3 << 20), []
+
+    class H(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def do_GET(self):
+            asked.append(self.headers.get("Range"))
+            at = int(asked[-1][6:-1]) if asked[-1] else 0
+            self.send_response(206 if at else 200)
+            self.send_header("Content-Disposition", 'attachment; filename="set.tar.gz"')
+            self.send_header("Content-Length", str(len(data) - at))
+            self.end_headers()
+            try:
+                self.wfile.write(data[at:])
+            except OSError:
+                pass
+
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        (tmp_path / "set.tar.gz.part").write_bytes(data[:1 << 20])
+        assert fetch_dataset.http_file(f"http://127.0.0.1:{srv.server_address[1]}/get/123", str(tmp_path)) == "set.tar.gz"
+        assert (tmp_path / "set.tar.gz").read_bytes() == data and asked == [None, f"bytes={1 << 20}-"]
+        assert os.listdir(tmp_path) == ["set.tar.gz"]
     finally:
         srv.shutdown()

@@ -81,8 +81,12 @@ def http_file(url, folder, session=None, name=None):
         cd = r.headers.get("content-disposition", "")
         m = re.search(r'filename\*?=(?:UTF-8\'\')?"?([^";]+)"?', cd)
         if m and not have:
-            name = os.path.basename(m.group(1))
-            part = os.path.join(folder, name + ".part")
+            named = os.path.basename(m.group(1))
+            part = os.path.join(folder, named + ".part")
+            if named != name and os.path.exists(part) and os.path.getsize(part):
+                r.close()                          # an earlier try's, under the name the server gives: carry on with it
+                return http_file(url, folder, session=s, name=named)
+            name = named
         if have and r.status_code != 206:          # the server ignored the range: start again
             open(part, "wb").close()
         _stream(r, part)

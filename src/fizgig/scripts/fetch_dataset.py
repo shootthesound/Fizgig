@@ -1,5 +1,5 @@
 """Download a training folder onto this machine (a pod), from a link (to-do #13, @girzai #308): a Hugging Face dataset
-(the repo, or a sub-folder of it; a private one with HF_TOKEN), a Google Drive share link to a file (a zip), or a direct
+(the repo, or a sub-folder or file of it; a private one with HF_TOKEN), a Google Drive share link to a file (a zip), or a direct
 link to a zip / tar. Archives are unpacked and removed. Picks up where it left off when run again on the same folder.
     python -m fizgig.scripts.fetch_dataset LINK DEST_FOLDER
 Prints one line per stage; the web server shows progress from the folder's size (web/pod_dataset.py)."""
@@ -9,6 +9,8 @@ import shutil
 import sys
 import tarfile
 import zipfile
+from glob import escape
+from urllib.parse import unquote
 
 ARCHIVES = (".zip", ".tar", ".tar.gz", ".tgz", ".tar.bz2", ".tar.xz")
 
@@ -16,10 +18,10 @@ ARCHIVES = (".zip", ".tar", ".tar.gz", ".tgz", ".tar.bz2", ".tar.xz")
 def parse(link):
     """(kind, target) for a link: ("hf", (repo, sub)) | ("drive", file_id) | ("url", url). ValueError otherwise."""
     s = str(link or "").strip()
-    m = re.match(r"^(?:https?://)?(?:www\.)?huggingface\.co/datasets/([^/\s]+/[^/\s?#]+)(?:/(?:tree|resolve)/[^/\s]+/?"
-                 r"([^?#\s]*))?", s)
-    if m:
-        return "hf", (m.group(1), (m.group(2) or "").strip("/"))
+    m = re.match(r"^(?:https?://)?(?:www\.)?huggingface\.co/datasets/([^/\s]+/[^/\s?#]+)(?:/(?:tree|resolve|blob)/"
+                 r"[^/\s?#]+/?([^?#\s]*))?", s)
+    if m:                                          # the address bar's spelling of a name ("my%20photos") is undone
+        return "hf", (m.group(1), unquote(m.group(2) or "").strip("/"))
     m = re.match(r"^hf:([^/\s]+/[^/\s]+)(?:/(.*))?$", s)
     if m:
         return "hf", (m.group(1), (m.group(2) or "").strip("/"))
@@ -133,12 +135,20 @@ def drive_file(file_id, folder):
 def hf_dataset(repo, sub, folder):
     from huggingface_hub import snapshot_download
     snapshot_download(repo_id=repo, repo_type="dataset", local_dir=folder,
-                      allow_patterns=[f"{sub}/**"] if sub else None, token=os.environ.get("HF_TOKEN") or None)
-    if sub:                                        # the sub-folder's contents become the folder
-        inner = os.path.join(folder, sub)
-        for n in os.listdir(inner):
-            shutil.move(os.path.join(inner, n), os.path.join(folder, n))
-        shutil.rmtree(os.path.join(folder, sub.split("/")[0]), ignore_errors=True)
+                      allow_patterns=[escape(sub), f"{escape(sub)}/**"] if sub else None,
+                      token=os.environ.get("HF_TOKEN") or None)
+    if sub:
+        inner = os.path.join(folder, *sub.split("/"))
+        if not os.path.exists(inner):
+            raise RuntimeError(f"The dataset {repo} has no {sub}.")
+        if "/" in sub:                             # up to the top, and the folders it was in go
+            top = os.path.join(folder, ".fizgig_sub")
+            os.rename(inner, top)
+            shutil.rmtree(os.path.join(folder, sub.split("/")[0]), ignore_errors=True)
+            inner = os.path.join(folder, sub.split("/")[-1])
+            os.rename(top, inner)
+        if os.path.isdir(inner):                   # the sub-folder's contents become the folder (a file stays as it is)
+            _lift(folder, inner)
     shutil.rmtree(os.path.join(folder, ".cache"), ignore_errors=True)
 
 

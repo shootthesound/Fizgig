@@ -111,3 +111,40 @@ def test_an_archives_pictures_end_up_in_the_folder(tmp_path, names, want):
     fetch_dataset.unpack(str(tmp_path))
     assert _tree(tmp_path) == want
     assert all((tmp_path / w).read_text().endswith(w) for w in want)
+
+
+@pytest.mark.parametrize("link,sub,want", [
+    ("resolve/main/photos.zip?download=true", "photos.zip", ["photos.zip"]),         # Copy download link: found nothing
+    ("blob/main/zips/photos.zip", "zips/photos.zip", ["photos.zip"]),                # the file's page: got the whole repo
+    ("tree/main/my%20photos", "my photos", ["a.jpg", "red/b.jpg"]),                  # the address bar's: found nothing
+    ("tree/main/sets/red", "sets/red", ["c.jpg", "red/d.jpg"]),
+    ("tree/main/set%20%5B1%5D", "set [1]", ["e.jpg"]),
+    ("tree/main", "", ["README.md", "my photos/a.jpg", "my photos/red/b.jpg", "photos.zip", "set [1]/e.jpg",
+                       "sets/red/c.jpg", "sets/red/red/d.jpg", "zips/photos.zip"]),
+])
+def test_a_hugging_face_link_to_a_file_or_folder(tmp_path, monkeypatch, link, sub, want):
+    import huggingface_hub
+    from huggingface_hub.utils import filter_repo_objects
+    from types import SimpleNamespace
+    from fizgig.web import pod_dataset
+    repo = ["README.md", "photos.zip", "zips/photos.zip", "my photos/a.jpg", "my photos/red/b.jpg", "sets/red/c.jpg",
+            "sets/red/red/d.jpg", "set [1]/e.jpg"]
+
+    def snapshot(repo_id, repo_type, local_dir, allow_patterns=None, token=None):
+        for f in filter_repo_objects(repo, allow_patterns=allow_patterns):
+            os.makedirs(os.path.dirname(os.path.join(local_dir, f)), exist_ok=True)
+            open(os.path.join(local_dir, f), "w").write(f)
+
+    class Api:
+        def dataset_info(self, *a, **k):
+            return SimpleNamespace(siblings=[SimpleNamespace(rfilename=f, size=1) for f in repo])
+
+    monkeypatch.setattr(huggingface_hub, "snapshot_download", snapshot)
+    monkeypatch.setattr(huggingface_hub, "HfApi", Api)
+    link = "https://huggingface.co/datasets/org/set/" + link
+    assert parse(link) == ("hf", ("org/set", sub))
+    fetch_dataset.hf_dataset("org/set", sub, str(tmp_path))
+    assert _tree(tmp_path) == want and pod_dataset.size_of(link)[0] == len(want)
+    if sub:
+        with pytest.raises(RuntimeError, match="has no gone"):
+            fetch_dataset.hf_dataset("org/set", "gone", str(tmp_path / "x"))

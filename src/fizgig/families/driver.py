@@ -91,6 +91,11 @@ def release_memory():
         import torch
         if torch.cuda.is_available():
             torch.cuda.empty_cache()
+            # page-locked system memory is kept for reuse too, by an allocator of its own: H3's streamed encoder left
+            # 15 GB held for the whole run
+            host = getattr(torch._C, "_host_emptyCache", None)
+            if host is not None:
+                host()
     except ImportError:
         pass
 

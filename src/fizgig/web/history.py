@@ -62,7 +62,13 @@ def _write(runs):
     tmp = HISTORY_FILE + ".tmp"
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(runs[-KEEP:], f, default=str)
-    os.replace(tmp, HISTORY_FILE)
+    for wait in (0.01, 0.02, 0.05, 0.1, 0.2, 0.4, 0.8, 0):
+        try:
+            return os.replace(tmp, HISTORY_FILE)
+        except PermissionError:             # Windows: the page is reading the file this moment - try again shortly
+            if not wait:
+                raise
+            time.sleep(wait)
 
 
 def _same_run(r, lora, output_dir):

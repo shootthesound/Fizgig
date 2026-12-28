@@ -459,6 +459,10 @@ def _prompt_texts(prompts):
     return [str(x).strip() for x in prompts] if prompts else prompts
 
 
+class _RamShort(Exception):
+    """The text encoder can't load beside the parked model: too little system memory, in plain words."""
+
+
 def _encode_override(driver, te_path, prompts, dit, device, parkable=True, references=None, ref_pictures=None):
     """Encode the override's prompts mid-run. The text encoder loads beside the training DiT when it fits; otherwise the
     DiT waits on CPU for the encode (a block-swapped DiT is small enough to stay, and the driver picks a smaller
@@ -472,6 +476,9 @@ def _encode_override(driver, te_path, prompts, dit, device, parkable=True, refer
         torch.cuda.empty_cache()
     try:
         if references or ref_pictures:
+            short = driver.encoder_ram_short(te_path, device, references=True)
+            if short:                   # loading it anyway gets the run killed on a pod
+                raise _RamShort(short)
             te = driver.load_reference_text_encoder(te_path, device)
         else:
             te = driver.load_text_encoder(te_path, device)
@@ -2517,6 +2524,9 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
                     w, h = ov["width"], ov["height"]
                     if canvas_cap and max(w, h) > canvas_cap:
                         w, h = _cap_canvas(w, h, canvas_cap)
+            except _RamShort as e:
+                logger.warning(f"[sample override] previews keep the prompts the run started with: {e}.")
+                conds = encoded
             except Exception:
                 logger.exception("[sample override] could not encode the override prompt - using the configured ones")
                 conds = encoded

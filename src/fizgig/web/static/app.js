@@ -10106,7 +10106,8 @@ function wireStudio() {
       catch (e) { $("stStatus").textContent = e.message; return; }
     }
     if (!p) return;
-    $("stUpDen").value = p.den;                                // the size is yours: no preset sets it $("stUpSteps").value = p.steps; $("stUpSec").value = p.sec || ""; $("stUpBias").value = p.bias || 0;
+    // the size is yours: no preset sets it
+    $("stUpDen").value = p.den; $("stUpSteps").value = p.steps; $("stUpSec").value = p.sec || ""; $("stUpBias").value = p.bias || 0;
     $("stUpAdv").checked = !!p.adv; S.st.upLow = Number(p.low) || 0; $("stUpRangeRow").hidden = !p.adv;
     $("stUpFirst").checked = p.first !== false; $("stUpLast").checked = p.last !== false;
     for (const [id, g] of [["stUpGuide", p.guide], ["stUpGuideL", p.guideL]])                       // a preset of yours

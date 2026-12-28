@@ -148,3 +148,29 @@ def test_a_hugging_face_link_to_a_file_or_folder(tmp_path, monkeypatch, link, su
     if sub:
         with pytest.raises(RuntimeError, match="has no gone"):
             fetch_dataset.hf_dataset("org/set", "gone", str(tmp_path / "x"))
+
+
+def test_two_links_with_one_name_get_a_folder_each(tmp_path, monkeypatch):
+    """Both went into datasets/images, and the run trained on the two mixed together."""
+    from types import SimpleNamespace
+    from fizgig.web import pod_dataset as pd
+    monkeypatch.setattr(pd, "root", lambda: str(tmp_path))
+    monkeypatch.setattr(pd, "size_of", lambda link: (10, False))
+    monkeypatch.setattr(pd.subprocess, "Popen", lambda *a, **k: SimpleNamespace(poll=lambda: 0, returncode=0))
+    monkeypatch.setattr(pd, "_job", dict(pd._job))
+    hf = "https://huggingface.co/datasets/"
+
+    def go(link, name=""):
+        folder = pd.start(link, name)["folder"]
+        open(os.path.join(folder, "a.jpg"), "w").close()
+        return os.path.basename(folder)
+    assert go(hf + "ann/people/tree/main/images") == "images"
+    assert go(hf + "bob/cars/tree/main/images") == "images_2"
+    assert go(hf + "ann/people/tree/main/images") == "images" and go(hf + "bob/cars/tree/main/images") == "images_2"
+    assert go(hf + "ann/people/tree/main/images", "people") == "people"                # your own name, as you typed it
+    assert go(hf + "ann/a", "\u4eba\u7269") == "\u4eba\u7269" and go(hf + "ann/b", "\u670d") == "\u670d"
+    (tmp_path / "cars").mkdir()
+    assert go(hf + "bob/cars") == "cars"                                                # empty: nothing to mix with
+    (tmp_path / "set").mkdir()
+    (tmp_path / "set" / "mine.jpg").write_text("x")
+    assert go(hf + "org/set") == "set_2"                                                 # a folder you put there

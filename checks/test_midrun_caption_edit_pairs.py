@@ -13,12 +13,13 @@ torch = pytest.importorskip("torch")
 from PIL import Image
 
 from fizgig.dataset.image_dataset import ImageDirectoryDatasource
-from fizgig.families import cache, loss_watch
+from fizgig.families import cache, loss_watch, quant
+from fizgig.families.driver import FamilyDriver
 
 DESC = types.SimpleNamespace(key="qwen_image21", arch_id="qwen_image21")
 
 
-class Driver:
+class Driver(FamilyDriver):
     """The text side of an edit driver: with references the conditioning marks one token per 32 x 32 of them."""
     description = DESC
 
@@ -69,13 +70,18 @@ def _pairs(tmp_path, *, sizes="64x96"):
                                  datasource=src, batch_manager=types.SimpleNamespace(buckets={"b": items})), items
 
 
-def _boundary(tmp_path, ds, updates, driver):
+def _watch(tmp_path, ds, updates, driver):
     out = tmp_path / "run"
     w = loss_watch.Watch(str(out), types.SimpleNamespace(datasets=[ds]), {}, driver, te_path="te.safetensors")
     os.makedirs(out / "loss_log", exist_ok=True)
     (out / "loss_log" / "caption_updates.json").write_text(json.dumps(updates), encoding="utf-8")
-    w.boundary(1, None, "cpu", parkable=False)
-    return out / "loss_log"
+    return w, out / "loss_log"
+
+
+def _boundary(tmp_path, ds, updates, driver, dit=None, parkable=False):
+    w, log = _watch(tmp_path, ds, updates, driver)
+    w.boundary(1, dit, "cpu", parkable=parkable)
+    return log
 
 
 def _cached(item):
@@ -118,3 +124,116 @@ def test_a_slider_pairs_caption_is_encoded_on_its_own(tmp_path):
     d = Driver()
     _boundary(tmp_path, ds, {"a": "a street"}, d)
     assert d.loaded == ["text"] and d.seen == [("a street", None)]
+
+
+# ---- the training model while a caption is encoded -------------------------------------------------------------------
+class H3Like(Driver):
+    """A family that parks its own model (H3) and whose encoder waits in system memory when the card is short."""
+    def __init__(self, short="", fail=0):
+        super().__init__()
+        self.short, self.fail, self.moves = short, fail, []
+
+    def park_for(self, dit, device, need_gb, purpose):
+        self.moves.append(("park", need_gb))
+        return True
+
+    def unpark(self, dit, device, token):
+        self.moves.append("unpark")
+
+    def encoder_room_gb(self, path, references=False):
+        return 28.0 if references else 16.0
+
+    def encoder_ram_short(self, path, device, references=False):
+        return self.short
+
+    def encode_text_with_references(self, te, captions, references):
+        if self.fail:
+            self.fail -= 1
+            raise RuntimeError("CUDA out of memory")
+        return super().encode_text_with_references(te, captions, references)
+
+
+def test_the_familys_own_park_makes_the_room(tmp_path, monkeypatch):
+    monkeypatch.setattr(quant, "move", lambda *a: pytest.fail("the plain move frees almost nothing on H3"))
+    ds, (a, _b) = _pairs(tmp_path)
+    for parkable in (True, False):               # a block-swapped model too: the encoder has to see the picture
+        d = H3Like()
+        _boundary(tmp_path, ds, {"a": f"night, {parkable}"}, d, parkable=parkable)
+        assert d.moves == [("park", 28.0), "unpark"] and _cached(a)[0]["caption1"] == f"night, {parkable}"
+
+
+def test_a_family_without_its_own_park_moves_the_model_as_before(tmp_path, monkeypatch):
+    moves = []
+    monkeypatch.setattr(quant, "move", lambda dit, device: moves.append(str(device)))
+    ds, _ = _pairs(tmp_path)
+    _boundary(tmp_path, ds, {"a": "make it a rainy night"}, Driver(), parkable=True)
+    assert moves == ["cpu", "cpu"]                                    # aside, then back to the run's device
+
+
+def test_too_little_system_memory_keeps_the_caption_and_the_run_goes_on(tmp_path):
+    ds, (a, _b) = _pairs(tmp_path)
+    d = H3Like(short="the text encoder needs about 22 GB")
+    log = _boundary(tmp_path, ds, {"a": "make it a rainy night"}, d, parkable=True)
+    assert d.loaded == [] and d.moves[-1] == "unpark" and _cached(a)[0]["caption1"] == "make it night"
+    assert not list(log.glob("caption_updates.json*"))                # not shown as waiting for ever
+
+
+def test_a_failed_encode_puts_the_model_back_and_is_tried_once_more(tmp_path):
+    ds, (a, _b) = _pairs(tmp_path)
+    d = H3Like(fail=1)
+    w, log = _watch(tmp_path, ds, {"a": "make it a rainy night"}, d)
+    w.boundary(1, None, "cpu")
+    assert d.moves == [("park", 28.0), "unpark"] and a.caption == "make it night"
+    assert json.loads((log / "caption_updates.json").read_text(encoding="utf-8")) == {"a": "make it a rainy night"}
+    w.boundary(2, None, "cpu")
+    assert _cached(a)[0]["caption1"] == "make it a rainy night" and not list(log.glob("caption_updates.json*"))
+    d.fail = 5
+    (log / "caption_updates.json").write_text(json.dumps({"a": "fog"}), encoding="utf-8")
+    for epoch in (3, 4, 5):
+        w.boundary(epoch, None, "cpu")
+    assert d.fail == 3 and not list(log.glob("caption_updates.json*"))         # twice, then the run leaves it
+
+
+def test_a_failed_encode_lets_go_of_the_encoder_before_the_model_comes_back(tmp_path):
+    """The error's traceback held the encoder on the card, so the model had no room to come back and the run died."""
+    import weakref
+
+    class Encoder:
+        pass
+
+    class D(H3Like):
+        def load_reference_text_encoder(self, *a):
+            te = Encoder()
+            self.te = weakref.ref(te)
+            return te
+
+        def encode_text_with_references(self, te, captions, references):
+            raise RuntimeError("CUDA out of memory")
+
+        def unpark(self, dit, device, token):
+            self.gone = self.te() is None
+
+    ds, _ = _pairs(tmp_path)
+    d = D()
+    _boundary(tmp_path, ds, {"a": "x"}, d, parkable=True)
+    assert d.gone
+
+
+@pytest.mark.parametrize("free,ram,packed,short", [(14.4, 18, True, True), (14.4, 40, True, False),
+                                                    (28.5, 18, True, False), (14.4, 18, False, False)])
+def test_h3_reads_the_room_its_encoder_needs(tmp_path, monkeypatch, free, ram, packed, short):
+    import psutil
+    from safetensors.torch import save_file
+    from fizgig.families.registry import get
+    from fizgig.utils import device as dev
+    f = tmp_path / "te.safetensors"
+    save_file({"model.w" + (".comfy_quant" if packed else ""): torch.zeros(1)}, str(f))
+    monkeypatch.delenv("FIZGIG_TE_RAM_OK", raising=False)
+    monkeypatch.delenv("FIZGIG_NO_TE_H2D", raising=False)
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(dev, "plannable_free_vram", lambda *a: free)
+    monkeypatch.setattr(psutil, "virtual_memory", lambda: types.SimpleNamespace(available=ram * 1e9, total=64e9))
+    for key in ("minimax_image", "minimax"):
+        drv = get(key).load_driver()
+        assert bool(drv.encoder_ram_short(str(f), "cuda", references=True)) is short
+        assert drv.encoder_ram_short(str(f), "cuda") == ""            # text only falls back to the card by itself

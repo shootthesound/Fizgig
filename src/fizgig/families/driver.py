@@ -564,6 +564,16 @@ class FamilyDriver:
     def unpark(self, dit, device, token) -> None:
         """Undo park_for."""
 
+    def encoder_room_gb(self, path, references=False) -> float:
+        """Free VRAM to ask park_for for before the text encoder loads during a run (references: the build that sees
+        an edit's pictures)."""
+        return (os.path.getsize(path) / 1024 ** 3 if path and os.path.exists(path) else 0.0) + 2.0
+
+    def encoder_ram_short(self, path, device, references=False) -> str:
+        """Why this machine's system memory can't hold the text encoder beside the parked training model, or "" when
+        it can. Asked with the model already parked; a family whose encoder waits in system memory answers it."""
+        return ""
+
     # ---- training previews on the preview checkpoint (descriptions with train_preview_checkpoint) ----------------
     def park_for_preview(self, dit, device):
         """Free VRAM on the training model for the preview checkpoint; returns a token for unpark_after_preview."""

@@ -923,6 +923,7 @@ _TEXT_RESIDENT_NEED_GB = 15.0
 # degrades gracefully (#94) but a machine that can't even HOLD it would page-storm,
 # which is worse than the slow resident path. @mabseyuk's own caveat on his streamer.
 _TE_STREAM_RAM_NEED_GB = 22.0
+_VISION_RESIDENT_NEED_GB = 27.0                           # measured 25.8 peak + margin
 
 
 def plan_text_te_build(free_gb, avail_ram_gb, is_nvfp4=True, kill_switch=False,
@@ -947,6 +948,37 @@ def plan_text_te_build(free_gb, avail_ram_gb, is_nvfp4=True, kill_switch=False,
             and avail_ram_gb < _TE_STREAM_RAM_NEED_GB):
         return "resident-ram-short"
     return "stream"
+
+
+def mid_run_room_gb(references: bool) -> float:
+    """Free VRAM that lets the encoder load whole during a run: streamed it waits in system memory instead, where the
+    parked training model already is."""
+    return 28.0 if references else _TEXT_RESIDENT_NEED_GB + 1.0
+
+
+def mid_run_ram_short(path: str, device="cuda") -> str:
+    """Why the encoder that sees pictures can't load beside a parked training model, or "". Below 27 GB free it is
+    streamed from ~19 GB of system memory; without that much, a container is killed outright (H3 Image, a 16 GB card
+    on a 31 GB pod, 27 Dec 2026) and Windows pages. The text-only build falls back to the card by itself."""
+    if os.environ.get("FIZGIG_TE_RAM_OK") == "1" or os.environ.get("FIZGIG_NO_TE_H2D") == "1":
+        return ""
+    if not torch.cuda.is_available() or str(device) == "cpu":
+        return ""
+    try:
+        import psutil
+        from fizgig.utils.device import plannable_free_vram
+        if plannable_free_vram(device) >= _VISION_RESIDENT_NEED_GB:
+            return ""
+        with MemoryEfficientSafeOpen(path) as f:
+            if not any(k.endswith(".comfy_quant") for k in f.keys()):
+                return ""                       # only the packed file is streamed
+        avail = psutil.virtual_memory().available / 1e9
+    except Exception:
+        return ""
+    if avail >= _TE_STREAM_RAM_NEED_GB:
+        return ""
+    return (f"the text encoder needs about {_TE_STREAM_RAM_NEED_GB:.0f} GB of free system memory beside the training "
+            f"model, and {avail:.0f} GB is free")
 
 
 def load_minimax_h3_te_planned(path: str, device="cuda", **kw):
@@ -999,7 +1031,7 @@ def load_minimax_h3_te_planned(path: str, device="cuda", **kw):
                   "it to be slow or to run out of memory. Freeing RAM helps, or set "
                   "FIZGIG_TE_RAM_OK=1 to stream regardless.", flush=True)
         return load_minimax_h3_te(path, device=device, **kw)
-    need_gb = 27.0                                        # measured 25.8 peak + margin
+    need_gb = _VISION_RESIDENT_NEED_GB
     free_gb = None
     if torch.cuda.is_available() and str(device) != "cpu":
         try:

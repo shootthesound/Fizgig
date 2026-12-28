@@ -36,8 +36,28 @@ def parse(link):
     raise ValueError("Paste a Hugging Face dataset link, a Google Drive share link, or a direct link to a zip or tar.")
 
 
+def _lift(folder, inner):
+    """The contents of a sub-folder become the folder's own. Out of the way first: it may hold a folder of its own name."""
+    out = os.path.join(folder, ".fizgig_lift")
+    os.rename(inner, out)
+    for n in os.listdir(out):
+        shutil.move(os.path.join(out, n), os.path.join(folder, n))
+    os.rmdir(out)
+
+
+def _drop_mac_files(folder):
+    """A Mac's archives carry a second "._name" file for each one (zips in __MACOSX): not pictures, whatever they're
+    called, and they hid that the archive holds a single folder."""
+    shutil.rmtree(os.path.join(folder, "__MACOSX"), ignore_errors=True)
+    for dp, _dn, fn in os.walk(folder):
+        for n in fn:
+            if n.startswith("._"):
+                os.remove(os.path.join(dp, n))
+
+
 def unpack(folder):
     """Unpack every archive in the folder into it, then delete the archive. A single top folder inside is lifted out."""
+    unpacked = False
     for name in sorted(os.listdir(folder)):
         p = os.path.join(folder, name)
         if not name.lower().endswith(ARCHIVES) or not os.path.isfile(p):
@@ -50,12 +70,14 @@ def unpack(folder):
             with tarfile.open(p) as t:
                 t.extractall(folder, filter="data")
         os.remove(p)
-    items = [n for n in os.listdir(folder) if not n.startswith(".")]
-    if len(items) == 1 and os.path.isdir(os.path.join(folder, items[0])):    # zip of one folder: its contents
-        inner = os.path.join(folder, items[0])
-        for n in os.listdir(inner):
-            shutil.move(os.path.join(inner, n), os.path.join(folder, n))
-        os.rmdir(inner)
+        unpacked = True
+    if unpacked:
+        _drop_mac_files(folder)
+    while True:                                    # zip of one folder (or of a folder in a folder): its contents
+        items = [n for n in os.listdir(folder) if not n.startswith(".")]
+        if len(items) != 1 or not os.path.isdir(os.path.join(folder, items[0])):
+            break
+        _lift(folder, os.path.join(folder, items[0]))
 
 
 def _stream(resp, path):

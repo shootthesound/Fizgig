@@ -90,3 +90,24 @@ def test_a_file_the_server_names_carries_on_where_it_stopped(tmp_path):
         assert os.listdir(tmp_path) == ["set.tar.gz"]
     finally:
         srv.shutdown()
+
+
+def _tree(d):
+    return sorted(os.path.relpath(os.path.join(a, f), d).replace(os.sep, "/") for a, _, fs in os.walk(d) for f in fs)
+
+
+@pytest.mark.parametrize("names,want", [
+    (["photos/a.jpg", "photos/a.txt", "__MACOSX/photos/._a.jpg", "__MACOSX/._photos"], ["a.jpg", "a.txt"]),    # a Mac's
+    (["a.jpg", "._a.jpg"], ["a.jpg"]),                                                           # a Mac's tar, unpacked
+    (["photos/photos/a.jpg"], ["a.jpg"]),                             # failed: "Destination path ... already exists"
+    (["my set/photos/a.jpg"], ["a.jpg"]),
+    (["photos/a.jpg", "photos/red/b.jpg"], ["a.jpg", "red/b.jpg"]),
+    (["one/a.jpg", "two/b.jpg"], ["one/a.jpg", "two/b.jpg"]),
+])
+def test_an_archives_pictures_end_up_in_the_folder(tmp_path, names, want):
+    with zipfile.ZipFile(tmp_path / "x.zip", "w") as z:
+        for n in names:
+            z.writestr(n, n)
+    fetch_dataset.unpack(str(tmp_path))
+    assert _tree(tmp_path) == want
+    assert all((tmp_path / w).read_text().endswith(w) for w in want)

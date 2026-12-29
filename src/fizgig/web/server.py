@@ -5196,8 +5196,11 @@ class Handler(BaseHTTPRequestHandler):
                 side = os.path.join(out, ".sample_override.json")
                 prompts = [ln.strip() for ln in str(b.get("prompts") or "").splitlines() if ln.strip()]
                 from fizgig.families.sample_prompts import with_trigger
-                with _lock:                      # {trigger}: the running run's trigger word (#455)
-                    _trig = str((_run.get("values") or {}).get("CAPTION_TRIGGER_WORD") or "")
+                with _lock:                      # {trigger}: the running run's trigger word, found as Start finds it (#455)
+                    _vals, _folder = dict(_run.get("values") or {}), _run.get("image_folder") or ""
+                _trig = folder_trigger(_folder).rstrip(",").strip() or str(_vals.get("CAPTION_TRIGGER_WORD") or "").strip()
+                if not _trig or _trig.lower() == "trigger_word":
+                    _trig = subject_trigger(_folder, str(_vals.get("DATASET_CAPTION_EXT") or ".txt").strip() or ".txt")
                 prompts = [p for p in (with_trigger(ln, _trig) for ln in prompts) if p]
                 if not b.get("on") or not prompts:
                     try:

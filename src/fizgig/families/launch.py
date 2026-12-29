@@ -1163,6 +1163,8 @@ def cache_command(desc, inputs, stage, config=""):
     cmd = [inputs["python"], os.path.join(inputs["repo_dir"], desc.cache_script), "--family", desc.key,
            "--stage", stage, "--dataset_config", config or inputs["DATASET_CONFIG"], "--model", model]
     cmd += option_tokens(desc, inputs)[1]
+    if stage == "text" and desc.text_follows_checkpoint:
+        cmd += ["--aux", f"checkpoint={_model(inputs, desc, 'dit')}"]
     if stage == "latents":
         cmd.append("--skip_existing")   # validated against the current bucket
     if slider_on(desc, inputs, "pairs"):

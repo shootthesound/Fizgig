@@ -1262,6 +1262,7 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
                            "itself, so the two don't combine. Drop --context_lora_path.")
     driver = desc.load_driver()
     driver.set_options(dict(family_options or {}))      # before the data: an option may shape the dataset
+    driver.set_checkpoint(dit_path)                     # before the prompts: they are encoded for this model
     if train_blocks:
         train_blocks = driver.expand_train_blocks(train_blocks)
     arch = desc.arch_id
@@ -2781,8 +2782,10 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
         if look and preview_lora:
             rows.append(["Look LoRA", f"{os.path.basename(str(preview_lora))} at {preview_lora_strength:g}"])
         if s is not None:
-            rows += [["Sampler", s.sampler], ["Scheduler", s.scheduler]]
-            rows += [[str(k).replace("_", " ").capitalize(), str(v)] for k, v in (s.options or ())]
+            sampler, scheduler = driver.preview_sampler(s, dit_path)
+            rows += [["Sampler", sampler], ["Scheduler", scheduler]]
+            rows += [[str(k).replace("_", " ").capitalize(), str(v)] for k, v in (s.options or ()) if k != "sampler"
+                     or sampler == s.sampler]
         rows += [["Steps", str(mode.get("steps"))], ["CFG", f"{float(mode.get('cfg') or 1):g}"]]
         fo = {k: v for k, v in (family_options or {}).items()
               if k.startswith("preview_") or "sampler" in k or "slg" in k or k in ("noise", "shift")}

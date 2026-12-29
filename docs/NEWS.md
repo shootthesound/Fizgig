@@ -1,5 +1,13 @@
 # Fizgig news
 
+## 29 Dec 2026: New AMD installs work again
+
+**The AMD installer finishes again, on Linux and Windows.** Since 17 December it stopped with an error about `amdclang++`. If yours did, run `git pull` in the Fizgig folder and then the AMD installer again. An AMD install that already works isn't affected.
+
+**Also:** the fixes made since Fizgig 10. Captions changed during a run work on MiniMax H3 with a 16 GB card and on edit LoRAs, LoRA Isolation keeps its trigger words when you change the previews, and training folder downloads on a pod carry on after a stop.
+
+[Fizgig v10.0.1 release notes](https://github.com/shootthesound/Fizgig/releases/tag/v10.0.1)
+
 ## 24 Dec 2026: Fizgig 10
 
 **Your Stream Deck, a spare screen or your phone as Fizgig's controls.** Watch a run, steer it and work Studio's sliders from any of them. Switch them on in Preferences.

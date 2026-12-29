@@ -155,6 +155,10 @@ longer hangs ([#197](https://github.com/shootthesound/Fizgig/pull/197)), and Ctr
 
 [rafa-br34](https://github.com/rafa-br34) fixed **previews on torch builds without `set_stance`** ([#464](https://github.com/shootthesound/Fizgig/pull/464), v9.9.7): the first preview raised an error there and previews stayed off for the run.
 
+## monlex13
+
+[monlex13](https://github.com/monlex13) fixed **downloads with a name outside the Latin alphabet** ([#479](https://github.com/shootthesound/Fizgig/pull/479), v10.0.1): a dataset zip or a Studio picture with a Japanese or Russian name never reached the browser.
+
 ## vishnuteja7054
 
 [vishnuteja7054](https://github.com/vishnuteja7054) built the first **web UI for headless cloud
@@ -275,7 +279,9 @@ Since November:
 - [ClausMueller](https://github.com/ClausMueller): the picture viewer's double-click ([#467](https://github.com/shootthesound/Fizgig/issues/467))
 - [b550mZ](https://github.com/b550mZ): clips in the per-image loss window ([#468](https://github.com/shootthesound/Fizgig/issues/468))
 - [8-lab1627](https://github.com/8-lab1627): what long bilingual captions cost Krea 2 in memory ([#472](https://github.com/shootthesound/Fizgig/issues/472))
-- [hansolocambo](https://github.com/hansolocambo): downloads that failed on an expired Hugging Face login ([#474](https://github.com/shootthesound/Fizgig/issues/474))
+- [hansolocambo](https://github.com/hansolocambo): downloads and captioning models that failed on an expired Hugging Face login ([#474](https://github.com/shootthesound/Fizgig/issues/474))
+- [CognitiveDiffusion](https://github.com/CognitiveDiffusion): captions saved in another subject's folder during a run ([#477](https://github.com/shootthesound/Fizgig/issues/477))
+- [shuiAImo](https://github.com/shuiAImo): the AMD installer stopped by a new uv ([#482](https://github.com/shootthesound/Fizgig/issues/482))
 - WiseDuck (by email): Gizmo's **Prepare a folder** and clips at any audio sample rate
 - u/Obvious-Bad7548 on r/StableDiffusion: the LCM sampler recipe for H3 Image
 

@@ -7,6 +7,19 @@ _ARTICLE = "https://github.com/shootthesound/Fizgig/blob/master/docs/NEWS.md"
 
 NEWS = [
     {
+        "date": "29 Dec 2026",
+        "title": "New AMD installs work again",
+        "body": (
+            "The AMD installer finishes again on Linux and Windows. Since 17 December it stopped with an error about "
+            "amdclang++. An AMD install that already works isn't affected.\n\n"
+            "Also: captions changed during a run work on MiniMax H3 with a 16 GB card and on edit LoRAs, LoRA Isolation "
+            "keeps its trigger words when you change the previews, and training folder downloads on a pod carry on after "
+            "a stop."
+        ),
+        "links": [{"text": "Read more", "href": _ARTICLE + "#29-dec-2026-new-amd-installs-work-again"},
+                  {"text": "Release notes", "href": "https://github.com/shootthesound/Fizgig/releases/tag/v10.0.1"}],
+    },
+    {
         "date": "24 Dec 2026",
         "title": "Fizgig 10",
         "body": (

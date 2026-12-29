@@ -7,12 +7,20 @@ Pony, RealVis, base SDXL ...), loaded from its single .safetensors file.
   pooled projection -> {"pooled": (1280,)}; SDXL's size conditioning (time_ids) is built from the image size
 * latents: 4 channels at 1/8, scaled by the VAE's 0.13025
 * training: the DDPM schedule SDXL was trained on (scaled-linear betas 0.00085-0.012, 1000 steps), uniform timesteps,
-  epsilon prediction (or v-prediction for v-pred checkpoints, the "prediction" family option)
+  epsilon prediction - or v-prediction, with the schedule rescaled to zero terminal SNR where the checkpoint was
+  trained that way (NoobAI V-Pred). Read from the checkpoint (read_prediction); the "prediction" family option
+  (auto / epsilon / v / v_zsnr) overrides it
 * sampling: DPM++ 2M SDE with Karras sigmas by default (the community's Juggernaut choice; its noise comes from the
-  seed), or Euler with trailing spacing (option sampler=euler), both on SDXL's training schedule
+  seed), or Euler with trailing spacing (option sampler=euler), both on SDXL's training schedule. A zero-terminal-SNR
+  checkpoint always takes Euler
 * LoRA: the Linears of the 11 attention modules, named IN04 ... OUT05 as SDXL block-weight tools name them; kohya keys
   on diffusers module names (lora_unet_down_blocks_1_attentions_0_...), which ComfyUI maps
 """
+import logging
+import os
+import re
+import struct
+
 import numpy as np
 import torch
 import torch.nn.functional as F
@@ -22,6 +30,12 @@ from fizgig.utils.hf_cache import single_file_cache_first
 
 CONFIG_REPO = "stabilityai/stable-diffusion-xl-base-1.0"
 DTYPE = torch.bfloat16
+logger = logging.getLogger(__name__)
+
+# the "prediction" family option: (v-prediction, zero terminal SNR). "auto" reads the checkpoint (read_prediction)
+PREDICTIONS = {"epsilon": (False, False), "v": (True, False), "v_zsnr": (True, True)}
+PREDICTION_NAMES = {(False, False): "epsilon prediction", (True, False): "v-prediction",
+                    (True, True): "v-prediction with zero terminal SNR"}
 
 # the 11 attention modules, in run order, with SDXL block-weight names (input / middle / output)
 ATTENTIONS = (
@@ -52,6 +66,25 @@ _LDM = {"input_blocks_4_1": "down_blocks_1_attentions_0", "input_blocks_5_1": "d
         "output_blocks_4_1": "up_blocks_1_attentions_1", "output_blocks_5_1": "up_blocks_1_attentions_2"}
 
 
+def read_prediction(path):
+    """((v-prediction, zero terminal SNR), where it says so) of an SDXL checkpoint, from its header alone. A v-pred
+    checkpoint carries an empty "v_pred" tensor, and "ztsnr" beside it when its schedule ends at zero SNR - the markers
+    ComfyUI goes by, so a preview here matches its render there. sd-scripts writes modelspec.prediction_type and
+    ss_zero_terminal_snr instead, and so does a fine-tune made here (checkpoint_metadata). Neither: epsilon, as SDXL base."""
+    from fizgig.utils.st_meta import read_header
+    try:
+        header = read_header(path)
+    except (OSError, ValueError, struct.error):      # not readable as one: the loader says what is wrong with it
+        return PREDICTIONS["epsilon"], ""
+    meta = header.get("__metadata__") or {}
+    zsnr = "ztsnr" in header or str(meta.get("ss_zero_terminal_snr") or "").strip().lower() == "true"
+    if "v_pred" in header:
+        return (True, zsnr), "the checkpoint's v_pred marker"
+    if str(meta.get("modelspec.prediction_type") or "").strip().lower() in ("v", "v_prediction"):
+        return (True, zsnr), "the checkpoint's metadata"
+    return PREDICTIONS["epsilon"], ""
+
+
 def _batched(key, v):
     """A conditioning tensor with its leading batch dim (hidden_states (77, 2048) -> (1, 77, 2048), pooled (1280,) ->
     (1, 1280))."""
@@ -69,8 +102,10 @@ def _attention_modules(prefix):
 class _TextEncoders:
     """SDXL's two CLIPs and their tokenizers, read from the checkpoint."""
 
-    def __init__(self, path, device):
+    def __init__(self, path, device, encode_empty=False):
+        """encode_empty: an empty prompt goes through the CLIPs like any other, instead of being all zeros."""
         from diffusers import StableDiffusionXLPipeline
+        self.encode_empty = encode_empty
         # the pipeline's single-file loader reads the CLIPs out of the checkpoint. It cannot be built without its UNet
         # and VAE, so those load on the CPU too and are dropped at once (about 10 s at the cache stage)
         pipe = single_file_cache_first(StableDiffusionXLPipeline, path, CONFIG_REPO, torch_dtype=DTYPE)
@@ -95,7 +130,7 @@ class _TextEncoders:
     def encode(self, captions):
         out = []
         for cap in captions:
-            if not cap.strip():
+            if not cap.strip() and not self.encode_empty:
                 # an empty prompt is all zeros (SDXL base's force_zeros_for_empty_prompt): an empty negative = none
                 out.append({"hidden_states": torch.zeros(77, 2048, dtype=DTYPE),
                             "pooled": torch.zeros(1280, dtype=DTYPE)})
@@ -141,9 +176,21 @@ class _ProbeProcessor:
 
 class SDXLDriver(FamilyDriver):
 
+    _file_prediction = None      # what the checkpoint says, once it is named (set_checkpoint) or loaded (load_dit)
+
     # ---- models ---------------------------------------------------------------------------------
     def load_dit(self, path, device):
         from diffusers import UNet2DConditionModel
+        self._file_prediction, where = read_prediction(path)
+        used = self._prediction()
+        if str(self.options.get("prediction") or "auto") != "auto":
+            where = "the Prediction Type setting"
+        where = where or "SDXL's default"
+        logger.info(f"[sdxl] {os.path.basename(str(path))}: {PREDICTION_NAMES[used]} (from {where})")
+        if not used[0] and re.search(r"v[-_ ]?pred", os.path.basename(str(path)), re.I):
+            logger.warning("[sdxl] the file's name says v-pred, but nothing inside it does, so it is used as an epsilon "
+                           "model. If the previews are noise or washed out, set Prediction Type (Training tab, Base "
+                           "Model) to V-prediction.")
         unet = single_file_cache_first(UNet2DConditionModel, path, CONFIG_REPO, subfolder="unet", torch_dtype=DTYPE)
         return unet.to(device).eval().requires_grad_(False)
 
@@ -157,8 +204,26 @@ class SDXLDriver(FamilyDriver):
             vae.set_attn_processor(rocm_vae_processor())
         return vae.to(device).eval().requires_grad_(False)
 
+    def set_checkpoint(self, dit_path):
+        self._file_prediction = read_prediction(dit_path)[0]
+
     def load_text_encoder(self, path, device):
-        return _TextEncoders(path, device)
+        """Both CLIPs. A V-Pred checkpoint gets a real encoding of an empty prompt: with SDXL base's zeros as the
+        negative, NoobAI V-Pred renders streaks and dull colour (same seed, encoded: clean), and ComfyUI encodes it
+        too. Epsilon keeps the zeros. With no checkpoint named yet, the encoders' own file says which it is."""
+        return _TextEncoders(path, device, encode_empty=self._prediction(path)[0])
+
+    def text_cache_key(self):
+        return ("empty prompt encoded",) if self._v_pred() else ()
+
+    def cache_stage(self, stage, datasets, args, device, aux):
+        """The shared caching, told first what the model predicts (--aux prediction=... or checkpoint=FILE): the text
+        encoders can come from another file, and a picture without a caption is an empty prompt."""
+        if aux.get("prediction"):
+            self.set_options({**self.options, "prediction": aux["prediction"]})
+        if aux.get("checkpoint"):
+            self.set_checkpoint(aux["checkpoint"])
+        return False
 
     def unload_text_encoder(self, te):
         te.unload()
@@ -182,15 +247,44 @@ class SDXLDriver(FamilyDriver):
         return te.encode(captions)
 
     # ---- the schedule ---------------------------------------------------------------------------
-    def _alphas(self, device):
-        a = getattr(self, "_ac", None)
-        if a is None or a.device != torch.device(device):
-            betas = torch.linspace(0.00085 ** 0.5, 0.012 ** 0.5, 1000, dtype=torch.float64) ** 2
-            a = self._ac = torch.cumprod(1.0 - betas, dim=0).float().to(device)
-        return a
+    def _prediction(self, path=None):
+        """(v-prediction, zero terminal SNR): the "prediction" option, or on auto what the checkpoint says (`path`: the
+        file to ask when none has been named or loaded yet)."""
+        said = str(self.options.get("prediction") or "auto")
+        if said == "auto":
+            return self._file_prediction or (read_prediction(path)[0] if path else PREDICTIONS["epsilon"])
+        if said not in PREDICTIONS:              # a typo would train the wrong target without a word
+            raise ValueError(f"prediction={said}: use auto, {', '.join(PREDICTIONS)}")
+        return PREDICTIONS[said]
 
     def _v_pred(self):
-        return str(self.options.get("prediction", "epsilon")) == "v"
+        return self._prediction()[0]
+
+    def _zsnr(self):
+        return self._prediction()[1]
+
+    def _alphas(self, device):
+        zsnr = self._zsnr()
+        kept, a = getattr(self, "_ac", (None, None))
+        if a is None or kept != zsnr or a.device != torch.device(device):
+            betas = torch.linspace(0.00085 ** 0.5, 0.012 ** 0.5, 1000, dtype=torch.float64) ** 2
+            a = torch.cumprod(1.0 - betas, dim=0)
+            if zsnr:
+                # Lin et al. 2023, algorithm 1: sqrt(alpha-bar) shifted so the last step is pure noise and scaled so
+                # the first keeps its value (diffusers' rescale_zero_terminal_snr, the sampler's side of this)
+                r = a.sqrt()
+                a = ((r - r[-1]) * r[0] / (r[0] - r[-1])) ** 2
+            a = a.float().to(device)
+            self._ac = (zsnr, a)
+        return a
+
+    def run_metadata(self):
+        """What the LoRA (or fine-tune) was trained as, under the names sd-scripts writes."""
+        v, zsnr = self._prediction()
+        return {"modelspec.prediction_type": "v" if v else "epsilon", "ss_zero_terminal_snr": str(zsnr)}
+
+    def checkpoint_metadata(self):
+        return self.run_metadata()           # read back by read_prediction: a merge may have no markers to keep
 
     @staticmethod
     def _time_ids(height, width, device, n=1):
@@ -329,11 +423,23 @@ class SDXLDriver(FamilyDriver):
         g = torch.Generator("cpu").manual_seed(int(seed))
         return torch.randn((1, 4, height // 8, width // 8), generator=g, dtype=torch.float32)
 
+    def preview_sampler(self, settings, dit_path):
+        """Euler for a zero-terminal-SNR checkpoint (_scheduler), whatever the recipe names. Asked before the model
+        loads too, so it reads the file itself."""
+        if str(self.options.get("prediction") or "auto") == "auto":
+            zsnr = read_prediction(dit_path)[0][1]
+        else:
+            zsnr = self._zsnr()
+        return ("euler", "normal, trailing") if zsnr else super().preview_sampler(settings, dit_path)
+
     def _scheduler(self, sampler="dpmpp_2m_sde_karras"):
         from diffusers import DPMSolverMultistepScheduler, EulerDiscreteScheduler
+        zsnr = self._zsnr()
         common = dict(beta_start=0.00085, beta_end=0.012, beta_schedule="scaled_linear", num_train_timesteps=1000,
-                      prediction_type="v_prediction" if self._v_pred() else "epsilon")
-        if sampler == "euler":
+                      prediction_type="v_prediction" if self._v_pred() else "epsilon", rescale_betas_zero_snr=zsnr)
+        # zero terminal SNR: Euler only (NoobAI V-Pred's model card: "other samplers will not work properly"). The first
+        # sigma is ~4096 there, not 14.6, and Karras spacing puts most of the steps far above any picture content
+        if sampler == "euler" or zsnr:
             return EulerDiscreteScheduler(timestep_spacing="trailing", **common)
         return DPMSolverMultistepScheduler(algorithm_type="sde-dpmsolver++", solver_order=2, use_karras_sigmas=True,
                                            **common)
@@ -348,7 +454,8 @@ class SDXLDriver(FamilyDriver):
         x = (self.initial_noise(seed, width, height) if noise is None else noise).to(device) * sch.init_noise_sigma
         use_cfg = cfg > 1.0
         if use_cfg:
-            # SDXL's empty-prompt negative is zeros (the base pipeline's force_zeros_for_empty_prompt)
+            # no negative given: zeros (the base pipeline's force_zeros_for_empty_prompt). An empty one is encoded by
+            # the caller, as the checkpoint needs it (load_text_encoder)
             neg = neg_cond if neg_cond is not None else {k: torch.zeros_like(v) for k, v in cond.items()}
             n_c, c_c = self.pad_conditioning([{k: _batched(k, v) for k, v in neg.items()},
                                               {k: _batched(k, v) for k, v in cond.items()}])

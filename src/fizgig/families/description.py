@@ -645,6 +645,9 @@ class FamilyDescription:
     # caption dropout (families/train.py): a share of steps trains on the empty caption's encoding, made once at the
     # start with the family's own text encoder; off for a family with its own (H3) or no pictures (ACE-Step)
     caption_dropout: bool = True
+    # how text is encoded depends on the checkpoint, not only on the text encoder: the text cache stage gets its path
+    # as --aux checkpoint=FILE, for the driver's cache_stage, when the text encoder comes from another file
+    text_follows_checkpoint: bool = False
     # Batch Size above 1 (Other Options): the driver's training_loss_batch trains several pictures of one bucket in
     # one forward. Opt in only when it is exact - each picture's loss as its own step would give - for captions of
     # one shape (families/train.py runs each caption shape's pictures as their own group, never padding them)

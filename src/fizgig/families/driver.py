@@ -241,6 +241,10 @@ class FamilyDriver:
         """The run's --family_option KEY=VALUE pairs, before the dataset is built (an option may shape it)."""
         self.options = dict(options)
 
+    def set_checkpoint(self, dit_path: str) -> None:
+        """The run's DiT file, named before anything loads: captions and preview prompts are encoded first, and what
+        the model is can shape that (SDXL's empty prompt). Default: nothing."""
+
     def prepare_training(self, dit, group, net=None) -> None:
         """After the DiT and the LoRA (`net`, the FamilyLoRA) are built, before the first step: install model-side
         training state (H3: TREAD, the caption-dropout embed, the preview Turbo). Default: nothing."""
@@ -266,6 +270,15 @@ class FamilyDriver:
     def run_metadata(self) -> dict:
         """Extra ss_* keys this run's family options put in every saved LoRA. Default: none."""
         return {}
+
+    def checkpoint_metadata(self) -> dict:
+        """What a saved fine-tune says about itself so that it loads as it was trained. Default: nothing."""
+        return {}
+
+    def preview_sampler(self, settings, dit_path) -> tuple:
+        """(sampler, scheduler) as the previews' settings list names them. Default: the recipe's. A driver whose
+        sampler follows the checkpoint (SDXL's zero-terminal-SNR ones) says which it uses."""
+        return settings.sampler, settings.scheduler
 
     def step_policy(self, batch: dict, epoch: int) -> tuple:
         """(skip, lr_multiplier) for this item's step in 1-based `epoch`: skip = no forward, no loss, no record

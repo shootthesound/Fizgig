@@ -840,6 +840,8 @@ python src/fizgig/families/train.py \
 
 Without a separate VAE file, pass the checkpoint to the latent cache as well.
 
+A V-Pred checkpoint (NoobAI V-Pred) is recognised from its own `v_pred` / `ztsnr` markers. For one without them, add `--family_option prediction=v_zsnr` (v-prediction with zero terminal SNR), `prediction=v` (without) or `prediction=epsilon`. Give the text cache stage the same as `--aux prediction=v_zsnr`: it decides how a picture without a caption is encoded. If `--model` there is another checkpoint's text encoders, add `--aux checkpoint=FILE` with the one you train on.
+
 ---
 
 ## Anima training

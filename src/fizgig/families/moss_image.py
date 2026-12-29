@@ -194,7 +194,12 @@ MOSS_IMAGE = FamilyDescription(
     # / NF4). Training alone: bf16 9.2 GB at 0.25 MP with 10 blocks swapped (7.97 resident -> 1.2 GB overhead,
     # ~11.3 GB unswapped), 13.4 at 1 MP; INT8 8.8 and NF4 7.3 at 1 MP. Per swapped block: 0.211 GB bf16 (10 blocks
     # cut the preview peak 2.1 GB), 0.105 INT8.
-    train_memory={"bf16": (((0.25, 15.1), (1.0, 15.1)), 0.211), "int8": (((0.25, 10.5), (1.0, 10.5)), 0.105),
+    # INT8 above 1 MP: 96 GB card - rank 16, adamw8bit, EMA 0.98, compiled with checkpointing
+    # inside the graph, masked training on. The preview render sets the peak (14.5 GB at a fixed 1024x1024), not
+    # the training step (8-10 GB); higher of previews on/off at 1.05 MP: 14.49 vs 7.8 GB. Consistent with the
+    # rank-256 rae-ortho-v36 run's 15.6 GB once its adapter is counted. The old flat 10.5 row predates masked
+    # training - re-measure 0.25/1.0 MP on this card for a consistent row.
+    train_memory={"bf16": (((0.25, 15.1), (1.0, 15.1)), 0.211), "int8": (((0.25, 10.5), (1.0, 10.5), (1.05, 14.49), (1.5, 14.50), (2.0, 14.50)), 0.105),
                   "nf4": (((0.25, 8.5), (1.0, 8.5)), 0.0)},
     # without gradient checkpointing: reserved peaks, compiled, ranks 8-16, previews on, RTX PRO 6000 (24 Oct 2026 night; the 2.0 points on real 2 MP photos)
     train_memory_nogc={"int8": ((0.25, 13.3), (0.5, 20.2), (0.75, 26.8), (1.0, 33.1), (1.05, 34.9), (1.5, 46.2), (2.0, 59.3)),

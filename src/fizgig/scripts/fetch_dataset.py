@@ -15,13 +15,23 @@ from urllib.parse import unquote
 ARCHIVES = (".zip", ".tar", ".tar.gz", ".tgz", ".tar.bz2", ".tar.xz")
 
 
+_HF = re.compile(r"^(?:https?://)?(?:www\.)?huggingface\.co/datasets/([^/\s]+/[^/\s?#]+)(?:/(?:tree|resolve|blob)/"
+                 r"([^/\s?#]+)/?([^?#\s]*))?")
+
+
+def hf_revision(link):
+    """The version a Hugging Face link names (".../tree/v2/photos" -> "v2"; "refs%2Fpr%2F3" is a pull request's), or
+    None: the main one."""
+    m = _HF.match(str(link or "").strip())
+    return unquote(m.group(2)) if m and m.group(2) else None
+
+
 def parse(link):
     """(kind, target) for a link: ("hf", (repo, sub)) | ("drive", file_id) | ("url", url). ValueError otherwise."""
     s = str(link or "").strip()
-    m = re.match(r"^(?:https?://)?(?:www\.)?huggingface\.co/datasets/([^/\s]+/[^/\s?#]+)(?:/(?:tree|resolve|blob)/"
-                 r"[^/\s?#]+/?([^?#\s]*))?", s)
+    m = _HF.match(s)
     if m:                                          # the address bar's spelling of a name ("my%20photos") is undone
-        return "hf", (m.group(1), unquote(m.group(2) or "").strip("/"))
+        return "hf", (m.group(1), unquote(m.group(3) or "").strip("/"))
     m = re.match(r"^hf:([^/\s]+/[^/\s]+)(?:/(.*))?$", s)
     if m:
         return "hf", (m.group(1), (m.group(2) or "").strip("/"))
@@ -132,9 +142,9 @@ def drive_file(file_id, folder):
     return http_file(url, folder, session=s, name=f"drive_{file_id}.zip")
 
 
-def hf_dataset(repo, sub, folder):
+def hf_dataset(repo, sub, folder, revision=None):
     from huggingface_hub import snapshot_download
-    snapshot_download(repo_id=repo, repo_type="dataset", local_dir=folder,
+    snapshot_download(repo_id=repo, repo_type="dataset", revision=revision, local_dir=folder,
                       allow_patterns=[escape(sub), f"{escape(sub)}/**"] if sub else None,
                       token=os.environ.get("HF_TOKEN") or None)
     if sub:
@@ -158,7 +168,7 @@ def main():
     kind, target = parse(link)
     print(f"downloading ({kind})", flush=True)
     if kind == "hf":
-        hf_dataset(target[0], target[1], folder)
+        hf_dataset(target[0], target[1], folder, hf_revision(link))
     elif kind == "drive":
         drive_file(target, folder)
     else:

@@ -130,7 +130,7 @@ def test_a_hugging_face_link_to_a_file_or_folder(tmp_path, monkeypatch, link, su
     repo = ["README.md", "photos.zip", "zips/photos.zip", "my photos/a.jpg", "my photos/red/b.jpg", "sets/red/c.jpg",
             "sets/red/red/d.jpg", "set [1]/e.jpg"]
 
-    def snapshot(repo_id, repo_type, local_dir, allow_patterns=None, token=None):
+    def snapshot(repo_id, repo_type, local_dir, allow_patterns=None, token=None, revision=None):
         for f in filter_repo_objects(repo, allow_patterns=allow_patterns):
             os.makedirs(os.path.dirname(os.path.join(local_dir, f)), exist_ok=True)
             open(os.path.join(local_dir, f), "w").write(f)
@@ -148,6 +148,39 @@ def test_a_hugging_face_link_to_a_file_or_folder(tmp_path, monkeypatch, link, su
     if sub:
         with pytest.raises(RuntimeError, match="has no gone"):
             fetch_dataset.hf_dataset("org/set", "gone", str(tmp_path / "x"))
+
+
+@pytest.mark.parametrize("link,want", [
+    ("tree/v2/photos", "v2"), ("resolve/v2/photos.zip?download=true", "v2"), ("blob/refs%2Fpr%2F3/a.jpg", "refs/pr/3"),
+    ("tree/main/photos", "main"), ("", None),
+])
+def test_a_link_to_another_version_downloads_that_version(tmp_path, monkeypatch, link, want):
+    """huggingface.co/datasets/org/set/tree/v2/photos fetched the main version's photos, and measured the main
+    version's size."""
+    import huggingface_hub
+    from types import SimpleNamespace
+    from fizgig.web import pod_dataset
+    asked = []
+
+    def snapshot(repo_id, repo_type, local_dir, allow_patterns=None, token=None, revision=None):
+        asked.append(revision)
+        for n in ("photos/a.jpg", "photos.zip", "a.jpg"):
+            os.makedirs(os.path.dirname(os.path.join(local_dir, n)), exist_ok=True)
+            open(os.path.join(local_dir, n), "w").close()
+
+    class Api:
+        def dataset_info(self, repo, revision=None, **k):
+            asked.append(revision)
+            return SimpleNamespace(siblings=[])
+
+    monkeypatch.setattr(huggingface_hub, "snapshot_download", snapshot)
+    monkeypatch.setattr(huggingface_hub, "HfApi", Api)
+    monkeypatch.setattr(fetch_dataset, "unpack", lambda folder: None)
+    link = "https://huggingface.co/datasets/org/set/" + link
+    monkeypatch.setattr(sys, "argv", ["fetch_dataset", link, str(tmp_path / "out")])
+    fetch_dataset.main()
+    pod_dataset.size_of(link)
+    assert asked == [want, want]
 
 
 def test_two_links_with_one_name_get_a_folder_each(tmp_path, monkeypatch):

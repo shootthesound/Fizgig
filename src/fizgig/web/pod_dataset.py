@@ -10,7 +10,7 @@ import sys
 import threading
 import time
 
-from fizgig.scripts.fetch_dataset import ARCHIVES, parse
+from fizgig.scripts.fetch_dataset import ARCHIVES, hf_revision, parse
 
 _lock = threading.Lock()
 FROM = ".fizgig_download_from"            # in a downloaded folder: which link it came from
@@ -30,7 +30,8 @@ def size_of(link):
     if kind == "hf":
         from huggingface_hub import HfApi
         repo, sub = target
-        info = HfApi().dataset_info(repo, files_metadata=True, token=os.environ.get("HF_TOKEN") or None)
+        info = HfApi().dataset_info(repo, revision=hf_revision(link), files_metadata=True,
+                                    token=os.environ.get("HF_TOKEN") or None)
         files = [f for f in info.siblings if not sub or f.rfilename == sub or f.rfilename.startswith(sub + "/")]
         return sum(int(f.size or 0) for f in files), any(f.rfilename.lower().endswith(ARCHIVES) for f in files)
     if kind == "url":

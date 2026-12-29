@@ -299,11 +299,20 @@ def _record_round(sample_dir, output_name, epoch, prompts):
         logger.warning(f"[sample] could not record the preview prompts ({e})")
 
 
-def _read_sample_override(output_dir):
+def _joined_words(group):
+    """[(pattern, joined word)] over the run's datasets, in order: how Fizgig LoRA Isolation reads "zwxem, a woman" as
+    "zwxemwoman" (each dataset's caption_replace). Launch reads the Samples prompts with them; a prompt changed during
+    the run is read with them here."""
+    return [r for ds in getattr(group, "datasets", ())
+            for r in getattr(getattr(ds, "datasource", None), "caption_replace", None) or ()]
+
+
+def _read_sample_override(output_dir, words=()):
     """The live sample override (<output_dir>/.sample_override.json, written by the desktop's status-bar panel or the
     web UI's Samples tab): {prompts, prompt (the first), seed, width, height, steps, cfg, turbo, every, until, after}
     while a prompt is set, else None (every / until / after: the preview cadence, see preview_due). A "prompts" list (the web's, every line of its box) or a single "prompt"; the reference image field
-    is ignored. steps / cfg / turbo (the Turbo LoRA's strength) are None when the override doesn't set them."""
+    is ignored. steps / cfg / turbo (the Turbo LoRA's strength) are None when the override doesn't set them.
+    words: the run's joined trigger words (_joined_words), so a prompt asks for the word the run trains."""
     path = os.path.join(output_dir, ".sample_override.json")
     try:
         with open(path, encoding="utf-8") as f:
@@ -313,6 +322,8 @@ def _read_sample_override(output_dir):
         lines = [split_line(p) for p in prompts]          # inline flags off the text; a --seed N kept (#420)
         prompts = [t for t, _s in lines if t]
         own = [s for t, s in lines if t]
+        for pat, to in words:
+            prompts = [pat.sub(lambda _m, w=to: w, t) for t in prompts]
         if prompts:
             def num(k, kind):            # one bad value drops only itself, never the prompts
                 try:
@@ -2496,7 +2507,7 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
         base_strength = (speed_desc.strength if speed_lora_strength is None else speed_lora_strength) \
             if speed_now is not None else 0
         strength_now = base_strength
-        ov = _read_sample_override(output_dir)
+        ov = _read_sample_override(output_dir, _joined_words(group))
         if ov and slider:       # a slider preview is its own prompt across strengths: an override never applies
             logger.info("[sample override] ignored - slider previews always show the slider's own prompt")
             ov = None

@@ -233,10 +233,11 @@ def subject(folder, trigger, cls="", ext=".txt", kind="auto"):
     if not phrase:
         # the trigger, then "a" / "an", up to three describing words, then a known class word: "zwxem, a young woman"
         # gives "a woman" (never "a young")
-        pat = re.compile(r"^\s*" + re.escape(trigger) + r"\s*,?\s*(an?)\s+(?:[A-Za-z'-]+\s+){0,3}?(" +
+        pat = re.compile(r"^\s*" + re.escape(trigger) + r"\s*,?\s*(?:an?)\s+(?:[A-Za-z'-]+\s+){0,3}?(" +
                          "|".join(CLASS_WORDS) + r")\b", re.I)
         caps = _captions(folder, ext)
-        found = collections.Counter(f"{m.group(1).lower()} {m.group(2).lower()}" for c in caps if (m := pat.match(c)))
+        # the class word's own article: "an old man" is "a man"
+        found = collections.Counter(class_phrase(m.group(1).lower()) for c in caps if (m := pat.match(c)))
         if not found:        # no "<trigger>, a woman" opening: the class word the trigger's captions use most
             anywhere = re.compile(r"(?<!\w)(" + "|".join(CLASS_WORDS) + r")(?!\w)", re.I)
             trig = re.compile(r"(?<!\w)" + re.escape(trigger) + r"(?!\w)", re.I)

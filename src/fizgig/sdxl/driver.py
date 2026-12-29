@@ -69,18 +69,19 @@ _LDM = {"input_blocks_4_1": "down_blocks_1_attentions_0", "input_blocks_5_1": "d
 def read_prediction(path):
     """((v-prediction, zero terminal SNR), where it says so) of an SDXL checkpoint, from its header alone. A v-pred
     checkpoint carries an empty "v_pred" tensor, and "ztsnr" beside it when its schedule ends at zero SNR - the markers
-    ComfyUI goes by, so a preview here matches its render there. sd-scripts writes modelspec.prediction_type instead.
-    Neither: epsilon, as SDXL base."""
+    ComfyUI goes by, so a preview here matches its render there. sd-scripts writes modelspec.prediction_type and
+    ss_zero_terminal_snr instead, and so does a fine-tune made here (run_metadata). Neither: epsilon, as SDXL base."""
     from fizgig.utils.st_meta import read_header
     try:
         header = read_header(path)
     except (OSError, ValueError, struct.error):      # not readable as one: the loader says what is wrong with it
         return PREDICTIONS["epsilon"], ""
+    meta = header.get("__metadata__") or {}
+    zsnr = "ztsnr" in header or str(meta.get("ss_zero_terminal_snr") or "").strip().lower() == "true"
     if "v_pred" in header:
-        return (True, "ztsnr" in header), "the checkpoint's v_pred marker"
-    said = str((header.get("__metadata__") or {}).get("modelspec.prediction_type") or "").strip().lower()
-    if said in ("v", "v_prediction"):
-        return (True, "ztsnr" in header), "the checkpoint's metadata"
+        return (True, zsnr), "the checkpoint's v_pred marker"
+    if str(meta.get("modelspec.prediction_type") or "").strip().lower() in ("v", "v_prediction"):
+        return (True, zsnr), "the checkpoint's metadata"
     return PREDICTIONS["epsilon"], ""
 
 

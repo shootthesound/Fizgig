@@ -148,6 +148,16 @@ def test_the_saved_lora_says_what_it_was_trained_as():
     assert _driver().run_metadata() == {"modelspec.prediction_type": "epsilon", "ss_zero_terminal_snr": "False"}
 
 
+@pytest.mark.parametrize("prediction", ["epsilon", "v", "v_zsnr"])
+def test_a_fine_tune_of_an_unmarked_merge_loads_as_it_was_trained(prediction, tmp_path):
+    """Prediction Type set by hand on a merge with no markers: the saved model says it in its metadata."""
+    from fizgig.families import ft
+    src, out = _file(tmp_path / "merge.safetensors"), str(tmp_path / "out.safetensors")
+    ft.save_checkpoint({"model.diffusion_model.x": torch.ones(1)}, src, out, _driver(prediction).run_metadata())
+    assert sdxl.read_prediction(src)[0] == EPS
+    assert sdxl.read_prediction(out)[0] == sdxl.PREDICTIONS[prediction]
+
+
 def test_a_fine_tune_keeps_the_markers(tmp_path):
     """The markers are empty tensors: a V-Pred fine-tune without them would load as epsilon everywhere."""
     from fizgig.families import ft
@@ -224,6 +234,11 @@ def test_the_cache_stage_is_told_what_the_model_predicts(tmp_path):
             "sdxl_checkpoint": ck, "sdxl_text_encoder": "te.safetensors"}, "FAMILY_OPTIONS": {opt.key: label}}, "text")
         assert cmd[cmd.index("--model") + 1] == "te.safetensors"
         return [cmd[i + 1] for i, t in enumerate(cmd) if t == "--aux"]
+    # the text encoders inside the checkpoint: the file says it, and no path of this computer's goes in the command
+    # (web/helpers.py sends a helper the whole cache when one does)
+    cmd = launch.cache_command(desc, {"python": "py", "repo_dir": "r", "DATASET_CONFIG": "d.toml",
+                                      "models": {"sdxl_checkpoint": ck}}, "text")
+    assert cmd[cmd.index("--model") + 1] == ck and "--aux" not in cmd
     said = f"checkpoint={ck}"
     assert [aux(lab) for lab in opt.choice_labels()] == [[said], ["prediction=epsilon", said],
                                                          ["prediction=v_zsnr", said], ["prediction=v", said]]

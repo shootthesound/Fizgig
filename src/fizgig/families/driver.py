@@ -271,6 +271,10 @@ class FamilyDriver:
         """Extra ss_* keys this run's family options put in every saved LoRA. Default: none."""
         return {}
 
+    def checkpoint_metadata(self) -> dict:
+        """What a saved fine-tune says about itself so that it loads as it was trained. Default: nothing."""
+        return {}
+
     def preview_sampler(self, settings, dit_path) -> tuple:
         """(sampler, scheduler) as the previews' settings list names them. Default: the recipe's. A driver whose
         sampler follows the checkpoint (SDXL's zero-terminal-SNR ones) says which it uses."""

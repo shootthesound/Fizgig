@@ -1164,7 +1164,8 @@ class _FineTune:
 
     def save(self, path, epoch):
         n_ep = epoch + self.epochs_done
-        meta = {"fizgig_finetune": f"{self.desc.key}-rotation", "fizgig_source_base": os.path.basename(self.src),
+        meta = {**self.driver.checkpoint_metadata(),
+                "fizgig_finetune": f"{self.desc.key}-rotation", "fizgig_source_base": os.path.basename(self.src),
                 "fizgig_next_start_window": str(self.sched.window_at(epoch)), "fizgig_ft_n_windows":
                 str(self.sched.n_windows), "fizgig_ft_epochs_done": str(n_ep), "modelspec.architecture":
                 self.desc.modelspec_arch if hasattr(self.desc, "modelspec_arch") else self.desc.key}

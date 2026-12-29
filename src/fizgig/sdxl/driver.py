@@ -70,7 +70,7 @@ def read_prediction(path):
     """((v-prediction, zero terminal SNR), where it says so) of an SDXL checkpoint, from its header alone. A v-pred
     checkpoint carries an empty "v_pred" tensor, and "ztsnr" beside it when its schedule ends at zero SNR - the markers
     ComfyUI goes by, so a preview here matches its render there. sd-scripts writes modelspec.prediction_type and
-    ss_zero_terminal_snr instead, and so does a fine-tune made here (run_metadata). Neither: epsilon, as SDXL base."""
+    ss_zero_terminal_snr instead, and so does a fine-tune made here (checkpoint_metadata). Neither: epsilon, as SDXL base."""
     from fizgig.utils.st_meta import read_header
     try:
         header = read_header(path)
@@ -282,6 +282,9 @@ class SDXLDriver(FamilyDriver):
         """What the LoRA (or fine-tune) was trained as, under the names sd-scripts writes."""
         v, zsnr = self._prediction()
         return {"modelspec.prediction_type": "v" if v else "epsilon", "ss_zero_terminal_snr": str(zsnr)}
+
+    def checkpoint_metadata(self):
+        return self.run_metadata()           # read back by read_prediction: a merge may have no markers to keep
 
     @staticmethod
     def _time_ids(height, width, device, n=1):

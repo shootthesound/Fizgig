@@ -150,10 +150,17 @@ def test_the_saved_lora_says_what_it_was_trained_as():
 
 @pytest.mark.parametrize("prediction", ["epsilon", "v", "v_zsnr"])
 def test_a_fine_tune_of_an_unmarked_merge_loads_as_it_was_trained(prediction, tmp_path):
-    """Prediction Type set by hand on a merge with no markers: the saved model says it in its metadata."""
+    """Prediction Type set by hand on a merge with no markers: the fine-tune's own save says it in the metadata."""
+    from types import SimpleNamespace as NS
+
     from fizgig.families import ft
+    from fizgig.families.train import _FineTune
     src, out = _file(tmp_path / "merge.safetensors"), str(tmp_path / "out.safetensors")
-    ft.save_checkpoint({"model.diffusion_model.x": torch.ones(1)}, src, out, _driver(prediction).run_metadata())
+    run = _FineTune.__new__(_FineTune)
+    run.desc, run.driver, run.src, run.epochs_done = get("sdxl"), _driver(prediction), src, 0
+    run.sched = NS(window_at=lambda epoch: 0, n_windows=1)
+    run.be = NS(save=lambda path, meta: ft.save_checkpoint({"model.diffusion_model.x": torch.ones(1)}, src, path, meta))
+    run.save(out, 1)
     assert sdxl.read_prediction(src)[0] == EPS
     assert sdxl.read_prediction(out)[0] == sdxl.PREDICTIONS[prediction]
 

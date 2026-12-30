@@ -40,9 +40,9 @@ Choose the folder before the preset: a new folder resets the Subjects card.
 - **The bearded man between them** looks like neither.
 - **"A woman" with no trigger word** looks like neither.
 
-Two women take about 1.6 times the epochs of a man and a woman, so don't judge it early. If the previews are still improving at the end, press **Continue** on the run's card in Runs & outputs and train on.
+Two women take about 1.6 times the epochs of a man and a woman, so don't judge it early. In our run on MiniMax H3 (0.25 megapixels, 80 epochs, about 35 minutes of training on an RTX PRO 6000), the blonde woman was herself by epoch 50 and the dark-haired one only by epoch 60. If one person isn't there yet at the end, press **Continue** on the run's card in Runs & outputs and train on.
 
-Every photo has a plain white background, so previews can lean towards plain, bright scenes. The masks reduce that. Your own photos in different places won't have this problem.
+Every photo has a plain white background. The masks keep that out of the LoRA: without them, previews can drift towards plain white scenes.
 
 ## Where the pictures come from
 

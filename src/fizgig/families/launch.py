@@ -385,17 +385,19 @@ def _training_items(desc, st):
     folder = _s(st.get("image_folder"))
     if not folder or not os.path.isdir(folder):
         return 0
-    n = _media_count(folder)
+    photos_only = photos_only_on(desc, st)
+    n = _media_count(folder, desc, photos_only)
     if repeats_on(desc, st):             # Repeats from folder names: an epoch's real length
-        n = sum(c * r for _l, _f, c, r in repeat_rows(desc, st))
+        n = sum(c * r for _l, _f, c, r in repeat_rows(desc, st, photos_only=photos_only))
     elif subfolders_on(desc, st):
-        n += sum(_media_count(f) for _r, f in subfolders(folder, (_s(st.get("LORA_OUTPUT_DIR")),
-                                                                   _s(st.get("cache_root")), reg_folder(desc, st))))
+        n += sum(_media_count(f, desc, photos_only) for _r, f in subfolders(
+            folder, (_s(st.get("LORA_OUTPUT_DIR")), _s(st.get("cache_root")), reg_folder(desc, st)),
+            desc=desc, photos_only=photos_only))
     if detail_crops_on(desc, st):
         from fizgig.dataset import detail_crops
         try:
             d = detail_crops.size_dir(folder, float(st.get("megapixels") or st.get("DATASET_MEGAPIXELS") or 0))
-            n += _media_count(d) if os.path.isdir(d) else 0
+            n += _media_count(d, desc, photos_only) if os.path.isdir(d) else 0
         except (TypeError, ValueError):
             pass
     return n
@@ -407,7 +409,8 @@ def lora_reg_budget(desc, st):
     fewer); a share = that share of the folder (at least 1). The one figure the form shows and the trainer is given
     (--reg_per_epoch), a different handful each epoch."""
     folder = lora_reg_dir(desc, st)
-    have = _media_count(folder) if folder and os.path.isdir(folder) else 0
+    photos_only = photos_only_on(desc, st)
+    have = _media_count(folder, desc, photos_only) if folder and os.path.isdir(folder) else 0
     train = _training_items(desc, st)
     m = re.match(r"\s*(\d+)\s*%", _s(st.get("FAMILY_REG_USE")))
     if m:
@@ -511,15 +514,21 @@ def multi_caption_on(desc, st):
             and not edit_on(desc, st) and not slider_on(desc, st))
 
 
-def caption_line_counts(folder, ext=".txt"):
-    """{caption file name: its non-blank lines} for each picture in a folder (top level), 0 when it has no caption.
-    A caption file with no picture beside it (notes, a deleted picture's) isn't counted."""
-    from fizgig.dataset.image_dataset import AUDIO_EXTENSIONS, IMAGE_EXTENSIONS, VIDEO_EXTENSIONS
+def _media_extensions(desc=None, photos_only=False):
+    """Lower-case extensions accepted by a family, or all media for generic folder listings."""
+    from fizgig.dataset.image_dataset import media_extensions
+    media = None if desc is None else getattr(desc, "media", ())
+    return {e.lower() for e in media_extensions(media, photos_only)}
+
+
+def caption_line_counts(folder, ext=".txt", desc=None, photos_only=False):
+    """{caption file name: its non-blank lines} for each accepted picture in a folder (top level).
+    A caption file with no accepted picture beside it (notes, a deleted picture's, an unsupported video) isn't counted."""
     out = {}
     if not folder or not os.path.isdir(folder):
         return out
     ext = ext if ext.startswith(".") else "." + ext
-    exts = {e.lower() for e in (*IMAGE_EXTENSIONS, *VIDEO_EXTENSIONS, *AUDIO_EXTENSIONS)}
+    exts = _media_extensions(desc, photos_only)
     for f in sorted(os.listdir(folder)):
         if os.path.splitext(f)[1].lower() not in exts or is_mask_file(f):
             continue
@@ -537,8 +546,7 @@ def start_checks(desc, st, image_folder):
     out = []
     folder = str(image_folder or "").strip()
     if folder and os.path.isdir(folder) and not slider_on(desc, st, "prompts"):
-        from fizgig.dataset.image_dataset import AUDIO_EXTENSIONS, IMAGE_EXTENSIONS, VIDEO_EXTENSIONS
-        exts = {e.lower() for e in (*IMAGE_EXTENSIONS, *VIDEO_EXTENSIONS, *AUDIO_EXTENSIONS)}
+        exts = _media_extensions(desc, photos_only_on(desc, st))
         cap = _s(st.get("DATASET_CAPTION_EXT")) or ".txt"
         cap = cap if cap.startswith(".") else "." + cap
         items = sorted(f for f in os.listdir(folder) if os.path.splitext(f)[1].lower() in exts and not is_mask_file(f))
@@ -844,10 +852,9 @@ def problems(desc, inputs):
 
 
 # ---------------------------------------------------------------------------------------------------- commands
-def _media_count(folder):
-    """Training items (photos, clips, songs) in a folder."""
-    from fizgig.dataset.image_dataset import AUDIO_EXTENSIONS, IMAGE_EXTENSIONS, VIDEO_EXTENSIONS
-    exts = {e.lower() for e in (*IMAGE_EXTENSIONS, *VIDEO_EXTENSIONS, *AUDIO_EXTENSIONS)}
+def _media_count(folder, desc=None, photos_only=False):
+    """Training items accepted by *desc* in a folder, or all media when it is omitted."""
+    exts = _media_extensions(desc, photos_only)
     try:
         return sum(1 for n in os.listdir(folder) if os.path.splitext(n)[1].lower() in exts and not is_mask_file(n))
     except OSError:
@@ -875,7 +882,7 @@ def subfolders_on(desc, st):
                                                or edit_on(desc, st) or slider_on(desc, st))
 
 
-def subfolders(folder, skip=(), skipped=None):
+def subfolders(folder, skip=(), skipped=None, desc=None, photos_only=False):
     """[(relative path with "/", folder)] of every sub-folder at any depth holding training items (photos, clips,
     songs), sorted: Fizgig's own (originals, originals_2..., excluded_by_look, removed), hidden ones, and any folder in
     `skip` (the output, cache or regularisation folder when it sits inside), with everything under them, are left out.
@@ -891,7 +898,7 @@ def subfolders(folder, skip=(), skipped=None):
                               for d in dirs if not d.startswith(".") and is_own_subfolder(d))
         dirs[:] = sorted(d for d in dirs if not d.startswith(".") and not is_own_subfolder(d)
                          and norm(os.path.join(root, d)) not in skip)
-        if norm(root) != norm(folder) and _media_count(root):
+        if norm(root) != norm(folder) and _media_count(root, desc, photos_only):
             out.append((os.path.relpath(root, folder).replace("\\", "/"), root))
     return out
 
@@ -900,8 +907,10 @@ def run_subfolders(desc, st, skipped=None):
     """The run's sub-folders (subfolders, when the tick is on and applies), then its detail crops folder for the size
     it trains at (detail_crops_on): each its own dataset block, item prefix and cache folder, so the per-image loss,
     auto-recaption, a move and a training share treat a crop like a sub-folder's picture."""
+    photos_only = photos_only_on(desc, st)
     subs = subfolders(_s(st.get("image_folder")), (_s(st.get("LORA_OUTPUT_DIR")), _s(st.get("cache_root")),
-                                                   reg_folder(desc, st)), skipped) if subfolders_on(desc, st) else []
+                                                   reg_folder(desc, st)), skipped,
+                      desc=desc, photos_only=photos_only) if subfolders_on(desc, st) else []
     return subs + detail_crop_folders(desc, st)
 
 
@@ -938,15 +947,23 @@ def repeats_on(desc, st):
     return subfolders_on(desc, st) and bool(st.get("subfolder_repeats"))
 
 
-def repeat_rows(desc, st, subs=None):
+def repeat_rows(desc, st, subs=None, photos_only=None):
     """[(label, folder, items, repeats)] of the run's own folders with repeats from their names: the training folder
     (once, when it holds items) and each sub-folder. Detail crops aren't sub-folders here (they train once)."""
     folder = _s(st.get("image_folder"))
+    if photos_only is None:
+        photos_only = photos_only_on(desc, st)
     if subs is None:
-        subs = subfolders(folder, (_s(st.get("LORA_OUTPUT_DIR")), _s(st.get("cache_root")), reg_folder(desc, st)))
-    own = _media_count(folder) if folder and os.path.isdir(folder) else 0
+        subs = subfolders(folder, (_s(st.get("LORA_OUTPUT_DIR")), _s(st.get("cache_root")), reg_folder(desc, st)),
+                          desc=desc, photos_only=photos_only)
+    own = _media_count(folder, desc, photos_only) if folder and os.path.isdir(folder) else 0
     rows = [("the training folder", folder, own, 1)] if own else []
-    return rows + [(rel, f, _media_count(f), folder_repeats(rel)[0]) for rel, f in subs]
+    extra = []
+    for rel, f in subs:
+        n = _media_count(f, desc, photos_only)
+        if n:
+            extra.append((rel, f, n, folder_repeats(rel)[0]))
+    return rows + extra
 
 
 def repeats_line(desc, st):
@@ -1032,14 +1049,14 @@ def own_skipped_line(desc, st):
         f" and {len(skipped) - 6} more" if len(skipped) > 6 else "")
 
 
-def _balance_repeats(folders):
+def _balance_repeats(folders, desc=None, photos_only=False):
     """Multi Concept's balance: each folder repeated so its items come to about the largest folder's."""
-    counts = {f: _media_count(f) for f in folders}
+    counts = {f: _media_count(f, desc, photos_only) for f in folders}
     top = max(counts.values() or [0])
     return {f: max(1, round(top / c)) for f, c in counts.items() if c}
 
 
-def dataset_media(folder, include_subfolders=False):
+def dataset_media(folder, include_subfolders=False, desc=None, photos_only=False):
     """The media kinds in a training folder: {"photo", "clip", "voice"} (the dataset layer's extensions).
 
     With `include_subfolders`: the media kinds in the sub-folders the dataset trains on (the TRAIN_SUBFOLDERS tick),
@@ -1052,14 +1069,15 @@ def dataset_media(folder, include_subfolders=False):
     except OSError:
         names = []
     img, vid, aud = ({e.lower() for e in x} for x in (IMAGE_EXTENSIONS, VIDEO_EXTENSIONS, AUDIO_EXTENSIONS))
+    exts = _media_extensions(desc, photos_only)
     for n in names:
         ext = os.path.splitext(n)[1].lower()
-        if is_mask_file(n):
+        if ext not in exts or is_mask_file(n):
             continue
         kinds |= {"photo"} if ext in img else {"clip"} if ext in vid else {"voice"} if ext in aud else set()
     if include_subfolders:
-        for _rel, f in subfolders(folder):
-            kinds |= dataset_media(f)                 # subfolders() already goes to every depth
+        for _rel, f in subfolders(folder, desc=desc, photos_only=photos_only):
+            kinds |= dataset_media(f, desc=desc, photos_only=photos_only)  # subfolders() already goes to every depth
     return kinds
 
 
@@ -1119,7 +1137,8 @@ def option_tokens(desc, inputs, missing=None):
 
     train, aux = [], []
     cur = [None]                        # the option being resolved (for `missing`)
-    media = dataset_media(_s(inputs.get("image_folder")))
+    photos_only = photos_only_on(desc, inputs)
+    media = dataset_media(_s(inputs.get("image_folder")), desc=desc, photos_only=photos_only)
     for opt in desc.options:
         if not option_applies(opt, media, vals, desc.options, finetune=ft_on(desc, inputs)):
             continue
@@ -1769,10 +1788,13 @@ def dataset_toml(desc, inputs, cache_suffix=""):
         cmp_ = 0.0
     # the clips counted wherever the dataset trains on them: a folder whose clips sit only in a sub-folder (the
     # TRAIN_SUBFOLDERS tick) still gets its clip size - without it the sub-folder inherits the pictures' resolution
+    photos_only = photos_only_on(desc, inputs)
     subs = run_subfolders(desc, inputs)
-    if cmp_ > 0 and "clip" in desc.media and any("clip" in dataset_media(f) for f in [folder] + extra + [f for _r, f in subs]):
+    if cmp_ > 0 and "clip" in desc.media and any(
+            "clip" in dataset_media(f, desc=desc, photos_only=photos_only)
+            for f in [folder] + extra + [f for _r, f in subs]):
         lines.append(f"clip_megapixels = {cmp_:g}")      # clips cache and train at their own size
-    reps = _balance_repeats([folder] + extra) if extra and inputs.get("concept_balance") else {}
+    reps = _balance_repeats([folder] + extra, desc, photos_only) if extra and inputs.get("concept_balance") else {}
     mp = {f: (s, w) for f, s, _why, w in multi_person_subjects(desc, inputs) if s} \
         if multi_person_on(desc, inputs) else {}
 
@@ -1797,7 +1819,7 @@ def dataset_toml(desc, inputs, cache_suffix=""):
     root = _s(inputs.get("cache_root"))
     if root and folder:
         lines.append(f'cache_directory = "{(cache_dir_for(root, folder) + cache_suffix).replace(chr(92), "/")}"')
-    if subs and not _media_count(folder):     # everything is in the sub-folders: the training folder has no block
+    if subs and not _media_count(folder, desc, photos_only):  # everything is in the sub-folders: the training folder has no block
         del lines[head:]
     for rel, f in subs:                  # Also train on its sub-folders: each its own block and cache folder
         lines += ["", "[[datasets]]", f'image_directory = "{f.replace(chr(92), "/")}"',
@@ -2060,6 +2082,11 @@ def multi_person_on(desc, st):
     """Fizgig LoRA Isolation (multi-person mode, families/multi_person.py): a standard LoRA run with the tick on, on a
     family that offers it."""
     return bool(st.get("FAMILY_MULTI_PERSON")) and desc.subject_isolation and         not (slider_on(desc, st) or edit_on(desc, st) or ft_on(desc, st) or lora_reg_on(desc, st))
+
+
+def photos_only_on(desc, st):
+    """Whether this run's Isolation mode trains only stills from a clip/voice family."""
+    return isolation_photos_only(desc) and multi_person_on(desc, st)
 
 
 def isolation_photos_only(desc):

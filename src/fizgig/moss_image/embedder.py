@@ -324,18 +324,22 @@ def read_text_state_dict(path, dtype=torch.bfloat16, want=None) -> dict:
 
 def _decode_w4a8(sd, base, conf, dtype):
     """ComfyUI's 4-bit GPTQ repack (qwen3.5_9b_w4a8_gptq): packed int4 codes [N, K/2], an fp8 scale per 16 weights,
-    an fp32 scale per row and a 16-level codebook, ConvRot-rotated. Decoded by comfy-kitchen's own plain-PyTorch
-    decoder (the one ComfyUI falls back to), in pieces of rows so a big layer doesn't spike fp32 copies."""
-    from comfy_kitchen.backends.eager.w4a8_int8 import dequantize_w4a8_int8_weight
+    an fp32 scale per row and a 16-level codebook, ConvRot-rotated. Decoded here, in pieces of rows so a big layer doesn't spike fp32 copies: the same
+    maths as comfy-kitchen's plain-PyTorch decoder, bit for bit, without the package (AMD installs leave it out, #485)."""
+    from fizgig.minimax.convrot import rotate
     q, s_rel = sd.pop(base + ".weight"), sd.pop(base + ".weight_s_rel")
     s_ch, book = sd.pop(base + ".weight_s_channel"), sd.pop(base + ".weight_codebook", None)
     if s_rel.dtype == torch.uint8:
         s_rel = s_rel.view(torch.float8_e4m3fn)
     group, rot = int(conf.get("group_size", 16)), int(conf.get("convrot_groupsize", 256))
+    levels = torch.arange(16, dtype=torch.float32) - 8.0 if book is None else book.float()
     w = torch.empty((q.shape[0], q.shape[1] * 2), dtype=dtype)
     for i in range(0, q.shape[0], 4096):
-        w[i:i + 4096] = dequantize_w4a8_int8_weight(q[i:i + 4096], s_rel[i:i + 4096], s_ch[i:i + 4096], codebook=book,
-                                                    group_size=group, convrot_groupsize=rot, output_dtype=dtype)
+        packed = q[i:i + 4096].to(torch.int32) & 0xFF
+        codes = torch.stack((packed & 0xF, packed >> 4), dim=-1)              # low nibble first
+        x = levels[codes].view(packed.shape[0], -1, group) * s_rel[i:i + 4096].float().unsqueeze(-1)
+        x = x.view(packed.shape[0], -1).round().clamp_(-127, 127) * s_ch[i:i + 4096].float().view(-1, 1)
+        w[i:i + 4096] = rotate(x.to(dtype), rot)              # cast before the rotation, as comfy-kitchen does
     return w
 
 

@@ -162,6 +162,8 @@ class Watch:
         self.reg = _reg_keys(group)         # the regularisation set's pictures: never recorded or judged
         if not resume:
             _cleanup(output_dir)
+        elif start_epoch > 0:
+            _rewind(output_dir, start_epoch)
         if auto_recaption and not (captioner_path and os.path.isfile(captioner_path)):
             logger.warning("[auto-recaption] needs the captioner (--captioner: the Krea 2 Qwen3-VL-4B text encoder "
                            "file) - off")
@@ -612,6 +614,50 @@ def _cleanup(output_dir):
             os.replace(jl, jl + "." + time.strftime("%Y%m%d%H%M%S") + ".bak")
         except OSError:
             pass
+
+
+def _rewind(output_dir, epoch):
+    """A run continued from a state older than its log's end (stopped or crashed after its last save) trains those
+    epochs again: their lines leave the per-image log, as they leave the loss graph's (training/step_log.py), or every
+    later resume and the per-image charts would count both. A caption fixed after that state is still the picture's
+    caption, so its fix moves back to the state's epoch and the resume starts that picture's history afresh there."""
+    ll = os.path.join(output_dir, "loss_log")
+    log = os.path.join(ll, "per_image_loss.jsonl")
+    try:
+        kept, dropped = [], 0
+        with open(log, encoding="utf-8") as f:
+            for line in f:
+                try:
+                    keep = int(json.loads(line)["epoch"]) <= epoch
+                except (ValueError, KeyError, TypeError):
+                    keep = False                         # cut short by the crash
+                if keep:
+                    kept.append(line if line.endswith("\n") else line + "\n")
+                else:
+                    dropped += 1
+        if dropped:
+            with open(log + ".tmp", "w", encoding="utf-8") as f:
+                f.writelines(kept)
+            os.replace(log + ".tmp", log)
+    except FileNotFoundError:
+        pass
+    except OSError as e:
+        logger.warning(f"[loss-watch] could not drop the epochs this run trains again from the per-image log ({e})")
+    ledger = os.path.join(ll, "caption_updates_applied.json")
+    try:
+        with open(ledger, encoding="utf-8") as f:
+            fixes = {k: (v if isinstance(v, list) else [v]) for k, v in json.load(f).items()}
+        late = [e for v in fixes.values() for e in v if int(e.get("epoch", 0) or 0) > epoch]
+        for e in late:
+            e["epoch"] = epoch
+        if late:
+            with open(ledger + ".tmp", "w", encoding="utf-8") as f:
+                json.dump(fixes, f, indent=2)
+            os.replace(ledger + ".tmp", ledger)
+    except FileNotFoundError:
+        pass
+    except (OSError, ValueError, AttributeError, TypeError) as e:
+        logger.warning(f"[loss-watch] could not read this run's caption fixes ({e})")
 
 
 def _remove(path):

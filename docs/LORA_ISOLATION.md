@@ -95,7 +95,7 @@ Training time is about 1.5× a normal LoRA.
 
 On the Training tab, the **Subjects** card: choose how many subjects, pick each one's folder and what it is, and set **Your subject and other people** to **Fizgig LoRA Isolation**. Under each subject the card shows exactly what training will use. Captioning guide: [MULTI_PERSON.md](MULTI_PERSON.md). Command-line flags: [CLI.md](CLI.md#keeping-a-subject-to-its-trigger-dop).
 
-To try it on photos that are known to work, [make the test set](ISOLATION_TEST_SET.md): one command builds a dataset of two women with captions and masks, and a preset to train it with.
+To try it on photos that are known to work, open **Try it with a ready-made test set** on the Subjects card: one button makes a dataset of two women with captions and masks, and fills in the settings to train it. [What to look for in the results](ISOLATION_TEST_SET.md).
 
 ## Credits
 

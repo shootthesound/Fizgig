@@ -3852,6 +3852,9 @@ class Handler(BaseHTTPRequestHandler):
             return self.json({"name": folder_lora_name((qs.get("folder") or [""])[0])})
         if path == "/api/fetch":
             return self.json(_fetch_status())
+        if path == "/api/isolation_test":             # Subjects card: the ready-made test set
+            from fizgig.web import test_set
+            return self.json(test_set.status())
         if path == "/api/pod/dataset":                # Start tab, on a pod: the training-folder download (#308)
             from fizgig.web import pod_dataset
             return self.json(pod_dataset.status())
@@ -5270,6 +5273,16 @@ class Handler(BaseHTTPRequestHandler):
                 return self.json({"ok": True})
             if path == "/api/fetch/cancel":
                 return self.json({"ok": _cancel_fetch()})
+            if path in ("/api/isolation_test/make", "/api/isolation_test/stop", "/api/isolation_test/use"):
+                from fizgig.web import test_set
+                try:
+                    if path.endswith("/stop"):
+                        return self.json(test_set.stop())
+                    if path.endswith("/make"):
+                        return self.json(test_set.start(str(b.get("family") or "")))
+                    return self.json(test_set.use(str(b.get("family") or ""), b.get("values") or {}))
+                except ValueError as e:
+                    return self.json({"error": str(e)}, 400)
             if path in ("/api/pod/dataset/fetch", "/api/pod/dataset/stop"):   # a training folder from a link (#308)
                 from fizgig.web import pod_dataset
                 if path.endswith("/stop"):

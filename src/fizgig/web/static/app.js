@@ -291,6 +291,100 @@ function triggerCheckBlock() {
   return d;
 }
 
+// ---- the ready-made test set (web/test_set.py): made and loaded from the Subjects card, for a model that trains with
+// Isolation and masks. S.ts outlives the card's re-draws; undo: the setup it replaced
+S.ts = {open: false, st: null, note: "", undo: null, want: null};
+const testSetMark = () => JSON.stringify([S.family, S.imageFolder,
+  Object.entries(S.values).filter(([k]) => !k.startsWith("__"))]);
+
+function testSetBlock() {
+  const d = el("details", {class: "tc-box", id: "testSet"});
+  d.open = S.ts.open;
+  d.addEventListener("toggle", () => {
+    S.ts.open = d.open;
+    if (d.open && !S.ts.polling) testSetPoll();
+  });
+  testSetDraw(d);
+  return d;
+}
+
+function testSetDraw(d = $("testSet")) {
+  if (!d) return;
+  const name = (S.fam && (S.fam.gui_label || S.fam.display_name)) || "this model";
+  const st = S.ts.st || {}, run = st.state === "running";
+  const say = run ? (st.photos < st.total ? `Making photos: ${st.photos} of ${st.total}.` : "Finishing the masks.") :
+    S.ts.note || (st.state === "failed" ? `It stopped: ${st.message}. Press Make the test set to carry on from there.` :
+    st.state === "stopped" ? "Stopped. Press Make the test set to carry on from there." : "");
+  d.replaceChildren(
+    el("summary", {text: "Try it with a ready-made test set (optional)"}),
+    el("div", {class: "field-hint", text: "Two women, 24 photos each, already captioned and masked. Train it to see " +
+      "what Fizgig LoRA Isolation should give you. If it comes out well and your own LoRA doesn't, look at your " +
+      "photos, captions and settings."}),
+    el("div", {class: "field-hint"}, "Fizgig cuts the photos from clips of the RAVDESS set on Zenodo: about 100 MB to " +
+      "download and about 2 minutes, without the GPU. The licence is for non-commercial use, and these are real " +
+      "people, so don't publish pictures or LoRAs of them. ",
+      el("a", {href: "https://github.com/shootthesound/Fizgig/blob/master/docs/ISOLATION_TEST_SET.md",
+        target: "_blank", rel: "noopener", text: "What to look for in the results"})),
+    el("div", {class: "field-hint", text: `It then fills in the training folder, the Training settings for ${name} ` +
+      "and the sample prompts, in place of what's there now. Training starts only when you press Start."}),
+    el("div", {class: "field-row"},
+      run ? el("button", {class: "btn", text: "Stop", onclick: testSetStop}) :
+        el("button", {class: "btn btn-primary", text: st.made ? "Load the test set" : "Make the test set",
+          disabled: !S.ts.st, onclick: st.made ? testSetUse : testSetMake}),
+      S.ts.undo && !run ? el("button", {class: "btn", text: "Put my settings back", onclick: testSetUndo}) : null),
+    el("div", {class: "field-hint", role: "status", text: say}));
+}
+
+async function testSetPoll() {
+  S.ts.polling = true;
+  try { S.ts.st = await api("/api/isolation_test"); }
+  catch (e) { S.ts.note = e.message; }
+  S.ts.polling = false;
+  testSetDraw();
+  if (S.ts.st && S.ts.st.state === "running") { S.ts.polling = true; setTimeout(testSetPoll, 1500); return; }
+  const want = S.ts.want;
+  S.ts.want = null;
+  if (!want || !S.ts.st || S.ts.st.state !== "done") return;
+  // loaded by itself only when nothing on the form changed while it was made; else the button does it
+  if (want === testSetMark() && ctxKind() === "draft") await testSetUse();
+  else { S.ts.note = "The test set is ready. Press Load the test set to use it."; testSetDraw(); }
+}
+
+async function testSetMake() {
+  S.ts.note = "";
+  try { S.ts.st = await api("/api/isolation_test/make", {family: S.family}); S.ts.want = testSetMark(); }
+  catch (e) { S.ts.note = e.message; }
+  testSetDraw();
+  if (S.ts.want && !S.ts.polling) testSetPoll();
+}
+
+async function testSetStop() {
+  S.ts.want = null;
+  try { S.ts.st = await api("/api/isolation_test/stop", {}); } catch (e) { S.ts.note = e.message; }
+  testSetDraw();
+}
+
+async function testSetUse() {
+  try {
+    if (ctxKind() !== "draft") await ctxSwitch({kind: "draft"});
+    const was = {family: S.family, values: {...defaults(), ...S.values}, image_folder: S.imageFolder};
+    const r = await api("/api/isolation_test/use", {family: S.family, values: S.values});
+    if (S.values.__preset !== r.values.__preset) S.ts.undo = was;        // loaded twice: still your own settings
+    S.ts.note = "Loaded: the training folder, these settings and the sample prompts. Press Start when you're ready.";
+    await loadIntoForm(r);
+    await renderPresets();
+  } catch (e) { S.ts.note = e.message; testSetDraw(); }
+}
+
+async function testSetUndo() {
+  const was = S.ts.undo;
+  S.ts.undo = null;
+  S.ts.note = "Your own settings are back.";
+  await loadIntoForm(was);
+  if (!was.image_folder) { $("imageFolder").value = ""; $("imageFolder").dispatchEvent(new Event("change")); }
+  await renderPresets();
+}
+
 function renderSections(tab, host) {
   host.innerHTML = "";
   if (!S.secShut) S.secShut = {};
@@ -350,7 +444,9 @@ function renderSections(tab, host) {
     // Check a trigger word: after the card's rows, above any fold of its own (the Regularisation dataset)
     if (sec.id === "subjects" && !S.family.startsWith("acestep")) {
       const fold = body.querySelector(":scope > .form-fold");
-      if (fold) body.insertBefore(triggerCheckBlock(), fold); else body.append(triggerCheckBlock());
+      const extra = [triggerCheckBlock()], have = defaults();
+      if ("MASKED_TRAINING" in have && "FAMILY_PEOPLE_MODE" in have) extra.push(testSetBlock());
+      for (const x of extra) if (fold) body.insertBefore(x, fold); else body.append(x);
     }
     const card = el("div", {class: "section-card", id: "sec-" + sec.id, "data-section": sec.id}, head, body);
     show();

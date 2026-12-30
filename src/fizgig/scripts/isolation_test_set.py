@@ -181,6 +181,29 @@ def preset(desc, second_folder):
     return v
 
 
+def offered():
+    """The models that train with LoRA Isolation and masks."""
+    from fizgig.families.registry import training_families
+    return [d.key for d in training_families() if d.subject_isolation and d.multi_concept and d.masked_training]
+
+
+def _photos(folder):
+    return [os.path.join(folder, t, f"{t}_{n:02d}") for t in PEOPLE for n in range(1, 2 * len(CLIPS) + 1)]
+
+
+def photos_made(folder):
+    """(photos with their caption, photos in the whole set)."""
+    stems = _photos(folder)
+    return sum(os.path.isfile(p + ".png") and os.path.isfile(p + ".txt") for p in stems), len(stems)
+
+
+def is_made(folder):
+    """Every photo is there with its caption and its mask."""
+    from fizgig.dataset.masks import mask_for
+    done, total = photos_made(folder)
+    return done == total and all(mask_for(p + ".png") for p in _photos(folder))
+
+
 def save_settings(desc, folder, presets_dir):
     """The Training preset and the Samples prompts, where the page keeps the ones you save."""
     d = os.path.join(presets_dir, desc.gui_label)
@@ -195,11 +218,10 @@ def save_settings(desc, folder, presets_dir):
 
 def main(argv=None):
     from fizgig import user_data
-    from fizgig.families.registry import get, training_families
-    offered = [d.key for d in training_families() if d.subject_isolation and d.multi_concept and d.masked_training]
+    from fizgig.families.registry import get
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("folder", help="a new folder for the set: it gets a sub-folder per person")
-    ap.add_argument("--model", choices=offered, default="krea2", help="the model to save the Training preset for")
+    ap.add_argument("--model", choices=offered(), default="krea2", help="the model to save the Training preset for")
     ap.add_argument("--clips", action="store_true", help="add 12 short clips per person (a model that trains video)")
     a = ap.parse_args(argv)
     desc, folder = get(a.model), os.path.abspath(a.folder)

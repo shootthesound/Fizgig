@@ -27,6 +27,21 @@ python -m fizgig.scripts.fetch_models --family sdxl
 
 A LoRA works best on the checkpoint it was trained on: train on the one you generate with.
 
+## V-Pred checkpoints (NoobAI V-Pred)
+
+Point the **SDXL checkpoint** row at the V-Pred file and train as usual. Fizgig reads from the file that it's a v-prediction model, so there is nothing to switch on. The Log says what it found:
+
+```
+[sdxl] noobai-xl-vpred-v1.0.safetensors: v-prediction with zero terminal SNR (from the checkpoint's v_pred marker)
+```
+
+Training then uses the v-prediction target on a noise schedule rescaled to zero terminal SNR, as the model was made. Previews, Studio and the other workbench tools render it with Euler, the only sampler NoobAI's makers say works. They suggest CFG 4 to 5 and 28 to 35 steps. Leave **Noise offset** at 0.
+
+- **An epsilon LoRA and a V-Pred LoRA aren't the same thing.** Train on V-Pred for V-Pred, and on NoobAI 1.1 (epsilon) for epsilon.
+- **A merge that lost its marker** is read as epsilon, and its previews come out as noise or washed out. Set **Prediction Type** (Training tab, Base Model card) to **V-prediction + zero terminal SNR**. That setting covers training and its previews; Studio goes by the file alone.
+- **An empty negative prompt is fine.** SDXL normally uses all zeros for an empty prompt, which gives NoobAI V-Pred streaks and dull colours, so for a V-Pred checkpoint Fizgig encodes it with the text encoders, as ComfyUI does. Pictures without a caption and **Caption dropout** steps train on that same encoding.
+- **Switching a dataset between NoobAI 1.1 and V-Pred 1.0 is safe.** Their VAE and text encoders are identical, so the cached latents still fit, and captions are encoded again at every start anyway.
+
 ## Presets
 
 Every preset trains at 1 MP with Muon (Style with CAME), EMA 0.98, a flat learning rate and the per-image loss watch, saving every epoch. Strong, Standard and Style also have per-image learning rates and auto-recaption on:
@@ -44,7 +59,7 @@ Auto-recaption rewrites the captions of images that keep failing to train, with 
 
 ## What it trains
 
-SDXL trains as it was made: epsilon prediction on its scaled-linear noise schedule, uniform timesteps, plain MSE, and size conditioning from each bucket's size. The LoRA covers the UNet's attention and feed-forward layers: input blocks 4, 5, 7 and 8, the middle block and output blocks 0-5 (the outer blocks have no attention). The VAE runs in fp32, since SDXL's VAE overflows in half precision.
+SDXL trains as it was made: epsilon prediction (v-prediction for a [V-Pred checkpoint](#v-pred-checkpoints-noobai-v-pred)) on its scaled-linear noise schedule, uniform timesteps, plain MSE, and size conditioning from each bucket's size. The LoRA covers the UNet's attention and feed-forward layers: input blocks 4, 5, 7 and 8, the middle block and output blocks 0-5 (the outer blocks have no attention). The VAE runs in fp32, since SDXL's VAE overflows in half precision.
 
 Two family options on the Training tab:
 
@@ -63,7 +78,7 @@ A **full fine-tune** trains the UNet's attention and feed-forward layers with th
 
 ## Previews
 
-Previews render at 30 steps with DPM++ 2M SDE on the Karras schedule (in ComfyUI: `dpmpp_2m_sde` / `karras`) at CFG 3, with a default negative prompt. SDXL needs CFG: 3 to 5 is the usual range, and Juggernaut's skin turns waxy above 6 or 7. Plain Euler gives a softer look with less pore detail. Studio has its own negative prompt box, saved separately from the Samples tab's, and starts at 1024.
+Previews render at 30 steps with DPM++ 2M SDE on the Karras schedule (in ComfyUI: `dpmpp_2m_sde` / `karras`) at CFG 3, with a default negative prompt. SDXL needs CFG: 3 to 5 is the usual range, and Juggernaut's skin turns waxy above 6 or 7. Plain Euler gives a softer look with less pore detail. A V-Pred checkpoint with zero terminal SNR renders with Euler instead. Studio has its own negative prompt box, saved separately from the Samples tab's, and starts at 1024.
 
 ## Community LoRAs in the workbench
 

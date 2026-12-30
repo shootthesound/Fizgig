@@ -560,7 +560,8 @@ class Qwen3VLConditioner(torch.nn.Module):
                     # processor for every caption. (A local qwen3vl_tokenizer/ dir can't
                     # self-heal this way — there's nowhere else on disk to look — so that
                     # case falls straight through to the error below.)
-                    proc = AutoProcessor.from_pretrained(repo)
+                    from fizgig.utils import hf_public
+                    proc = hf_public.pretrained(AutoProcessor, repo)
                 if not _has_template(proc):
                     raise ValueError("processor has no chat_template")
             except Exception as e:

@@ -1,0 +1,20 @@
+{
+  "name": "Status (wide screen)",
+  "for": "A landscape screen: the run, its latest preview, and the buttons along the bottom.",
+  "grid": [16, 9],
+  "controls": [
+    {"control": "title",      "at": [0, 0, 12, 1]},
+    {"control": "clock",      "at": [12, 0, 4, 2]},
+    {"control": "preview",    "at": [0, 1, 8, 6]},
+    {"control": "progress",   "at": [8, 1, 4, 3]},
+    {"control": "gpu",        "at": [12, 2, 4, 2]},
+    {"control": "loss",       "at": [8, 4, 8, 3]},
+    {"do": "start",           "at": [0, 7, 2, 2]},
+    {"do": "pause",           "at": [2, 7, 2, 2]},
+    {"do": "stop",            "at": [4, 7, 2, 2]},
+    {"do": "sample_now",      "at": [6, 7, 2, 2]},
+    {"do": "save_now",        "at": [8, 7, 2, 2]},
+    {"control": "time_left",  "at": [10, 7, 3, 2]},
+    {"control": "speed",      "at": [13, 7, 3, 2]}
+  ]
+}

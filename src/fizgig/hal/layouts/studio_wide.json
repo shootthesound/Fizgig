@@ -1,0 +1,17 @@
+{
+  "name": "Studio (wide screen)",
+  "for": "Studio on a second screen: the two renders, sliders to drag, and its buttons.",
+  "grid": [16, 9],
+  "controls": [
+    {"control": "studio_pair",    "at": [0, 0, 11, 7]},
+    {"control": "studio_sliders", "at": [11, 0, 5, 7]},
+    {"do": "undo",                "at": [0, 7, 2, 2]},
+    {"do": "redo",                "at": [2, 7, 2, 2]},
+    {"do": "lucky",               "at": [4, 7, 2, 2]},
+    {"do": "freeze",              "at": [6, 7, 2, 2]},
+    {"do": "slider_mode",         "at": [8, 7, 2, 2]},
+    {"do": "studio_reset",        "at": [10, 7, 2, 2]},
+    {"do": "studio_save",         "at": [12, 7, 2, 2]},
+    {"do": "gpu",                 "at": [14, 7, 2, 2]}
+  ]
+}

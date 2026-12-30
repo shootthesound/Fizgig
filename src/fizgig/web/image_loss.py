@@ -6,6 +6,7 @@ the dataset at that noise level, falling = being learned. A family whose descrip
 writes the log, so it never has charts."""
 
 import json
+import math
 import os
 import re
 
@@ -41,6 +42,8 @@ def residuals(output_dir):
                 t, loss = float(r["t"]), float(r["loss"])
             except (ValueError, KeyError, TypeError):
                 continue                             # a line cut short by a crash / a write in progress
+            if not math.isfinite(loss):
+                continue                             # the watch leaves it out too; NaN isn't valid JSON for the page
             b = min(int(min(max(t, 0.0), 0.999999) * N_BUCKETS), N_BUCKETS - 1)
             bsum[b] += loss
             bcnt[b] += 1
@@ -202,18 +205,45 @@ def _same(a, b):
     return bool(a) and bool(b) and os.path.normcase(os.path.abspath(a)) == os.path.normcase(os.path.abspath(b))
 
 
-def folder_key(run, folder, name):
-    """The training key of a picture the Captions tab shows (its folder, its file name), in this run - the run's
-    training folder ("a") or one of its detail crop folders ("fizgig_detail_crops/a") - or None when the run doesn't
-    train that folder."""
-    stem = os.path.splitext(os.path.basename(str(name)))[0]
+def _folder_prefix(run, folder):
+    """What this run puts before a picture's name to key it, for the pictures of this folder: "" its training folder,
+    "fizgig_detail_crops/" one of its detail crop folders, "s2:" subject 2's folder, "outfits/red/" a sub-folder it
+    also trains (the dataset blocks launch.dataset_toml writes). None when the run doesn't train the folder."""
     image_folder = run.get("image_folder") or ""
     if _same(folder, image_folder):
-        return stem
+        return ""
     parent = os.path.dirname(os.path.abspath(folder or "."))
     if os.path.basename(parent) == "fizgig_detail_crops" and _same(os.path.dirname(parent), image_folder):
-        return f"fizgig_detail_crops/{stem}"
-    return None
+        return "fizgig_detail_crops/"
+    from fizgig.families import form, launch
+    from fizgig.families.registry import get
+    v, desc = run.get("values") or {}, get(run.get("family") or "")
+    if desc is None or not folder or not image_folder:
+        return None
+    reg = form.reg_ticked(desc, v)                # a regularisation dataset sets the rest of the Subjects card aside
+    if v.get("FAMILY_MULTICONCEPT") and desc.multi_concept and not reg:
+        for n, row in enumerate(form.CONCEPT_ROWS[:form.concept_count(v) - 1], start=2):
+            if _same(folder, str(v.get(row[0]) or "")):
+                return f"s{n}:"
+        return None
+    if (not v.get("TRAIN_SUBFOLDERS") or form._kind(desc, v) in ("edit", "slider")
+            or (not reg and (v.get("FAMILY_DOP") or v.get("FAMILY_MULTI_PERSON")))):
+        return None
+    try:
+        rel = os.path.relpath(os.path.abspath(folder), os.path.abspath(image_folder)).replace("\\", "/")
+    except ValueError:                            # another drive
+        return None
+    parts = rel.split("/")
+    if parts[0] == ".." or any(x.startswith(".") or launch.is_own_subfolder(x) for x in parts):
+        return None
+    return launch.item_prefix(rel)
+
+
+def folder_key(run, folder, name):
+    """The training key of a picture the Captions tab shows (its folder, its file name), in this run ("a",
+    "fizgig_detail_crops/a", "s2:a", "outfits/red/a"), or None when the run doesn't train that folder."""
+    prefix = _folder_prefix(run, folder)
+    return None if prefix is None else prefix + os.path.splitext(os.path.basename(str(name)))[0]
 
 
 def live_run_on(runs, folder):
@@ -236,13 +266,17 @@ def folder_verdicts(runs, folder, has_watch):
     if not res:
         return None
     queued, _applied = caption_state(run.get("output_dir"))
-    items = {}
+    items, own = {}, _folder_prefix(run, folder)
     for im in res["images"]:
-        k = im["key"]
-        if ":" in k or ("/" in k and not k.startswith("fizgig_detail_crops/")):
-            continue                     # another subject's or a sub-folder's picture: not on this folder's tab
-        items[k] = {"verdict": im.get("verdict"), "multiplier": im.get("multiplier"), "queued": k in queued,
-                    "recent": im.get("recent")}
+        k = card = im["key"]
+        if own and own != "fizgig_detail_crops/":        # another subject's folder or a sub-folder: its own pictures
+            if not k.startswith(own):
+                continue
+            card = k[len(own):]
+        if ":" in card or ("/" in card and not card.startswith("fizgig_detail_crops/")):
+            continue                     # another folder's picture: not on this folder's tab
+        items[card] = {"verdict": im.get("verdict"), "multiplier": im.get("multiplier"), "queued": k in queued,
+                       "recent": im.get("recent")}
     return {"run": {"id": run.get("id"), "lora": run.get("lora"), "live": run.get("result") in ("running", "paused"),
                     "epoch": (res.get("report") or {}).get("epoch")}, "items": items}
 

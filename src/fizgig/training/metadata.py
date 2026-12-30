@@ -446,6 +446,7 @@ def dataset_dirs(datasets) -> Tuple[dict, dict, dict]:
             "extra_reference_data": bool(getattr(ds, "extra_reference_directory", None)),
             "mask_directory_enabled": bool(getattr(ds, "mask_directory", None)),
             "photos_only": bool(getattr(ds, "photos_only", False)),
+            "no_voice": bool(getattr(ds, "no_voice", False)),
         }
         resolution = getattr(ds, "resolution", None)
         if isinstance(resolution, (list, tuple)) and len(resolution) >= 2:

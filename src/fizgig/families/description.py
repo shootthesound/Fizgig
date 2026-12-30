@@ -556,6 +556,11 @@ class FamilyDescription:
     # {} = Auto just takes the first precision
     train_memory: dict = field(default_factory=dict)
     own_plan: bool = False            # no train_memory: the driver plans precision + swap itself (plan_run, plan_pictures)
+    # A model whose caption tokens sit in the picture's own sequence: a longer caption costs memory at every step,
+    # though the text is cached. (tokens train_memory's figures already cover, GB per 100 tokens past that for a
+    # LoRA, the same for a LoKR). Auto counts the dataset's longest cached caption (quant.caption_extra_gb). () =
+    # not counted (unmeasured, or the captions don't share the sequence).
+    caption_memory: tuple = ()
     # Block swap through an H2D ring (MiniMax H3 Image): the ring's card slots, each holding a streamed block, so the
     # first this-many swapped blocks free no card memory; train_memory's GB per swapped block is then per block past
     # them (quant.swap_saved_gb). 0: every swapped block frees its share (the exchange offloaders)
@@ -640,6 +645,9 @@ class FamilyDescription:
     # caption dropout (families/train.py): a share of steps trains on the empty caption's encoding, made once at the
     # start with the family's own text encoder; off for a family with its own (H3) or no pictures (ACE-Step)
     caption_dropout: bool = True
+    # how text is encoded depends on the checkpoint, not only on the text encoder: the text cache stage gets its path
+    # as --aux checkpoint=FILE, for the driver's cache_stage, when the text encoder comes from another file
+    text_follows_checkpoint: bool = False
     # Batch Size above 1 (Other Options): the driver's training_loss_batch trains several pictures of one bucket in
     # one forward. Opt in only when it is exact - each picture's loss as its own step would give - for captions of
     # one shape (families/train.py runs each caption shape's pictures as their own group, never padding them)

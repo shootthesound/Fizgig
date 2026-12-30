@@ -295,7 +295,8 @@ Field notes:
 - **`cache_directory`** — where latents and text embeddings are stored. **Give every dataset its own cache directory.** The training set is built from the cache, and a shared cache directory can mix a previous dataset's images into your run. (Fizgig cross-checks the cache against `image_directory` and skips orphans with a warning, but a dedicated directory per dataset is the clean way.)
 - **Multiple `[[datasets]]` blocks** are supported — each with its own `image_directory`, `cache_directory`, and optional per-dataset overrides of any `[general]` key (e.g. a different `num_repeats` to weight one folder more heavily).
 - **`caption_replace = [["zwxem, a woman", "zwxemwoman"]]`** — rewrites captions as they're read (whole words, any case, in order); your `.txt` files aren't changed. Fizgig LoRA Isolation uses it to join each trigger to its class.
-- **`photos_only = true`** — a family that trains clips or voice (MiniMax H3) reads only the pictures in this folder. Fizgig LoRA Isolation sets it on H3, which trains people from their photos.
+- **`photos_only = true`** — a family that trains clips or voice (MiniMax H3) reads only the pictures in this folder.
+- **`no_voice = true`** — the same, but only voice recordings are left out. Fizgig LoRA Isolation sets it on H3, which trains people from their photos and clips.
 - **`default_caption = "a woman"`** — the caption for the block's pictures without a caption file (or with an empty one); the others keep their own. The Training tab sets it on a LoRA's regularisation set from **Caption for pictures without one**.
 - **`is_reg = true`** — marks a regularisation set, a fine-tune's or a LoRA's: those images train at `--reg_lr_multiplier` (default 0.2 on the command line; the Training tab's LoRA regularisation dataset sends 1.0 unless you pick another) times the learning rate, as an anchor on the kind of thing your subject is. `--reg_per_epoch N` trains on N of them an epoch, a different N each epoch (0, the default, trains every one). The per-image loss watch, masks, Boost the face and training maps leave the set alone.
 
@@ -840,6 +841,8 @@ python src/fizgig/families/train.py \
 
 Without a separate VAE file, pass the checkpoint to the latent cache as well.
 
+A V-Pred checkpoint (NoobAI V-Pred) is recognised from its own `v_pred` / `ztsnr` markers. For one without them, add `--family_option prediction=v_zsnr` (v-prediction with zero terminal SNR), `prediction=v` (without) or `prediction=epsilon`. Give the text cache stage the same as `--aux prediction=v_zsnr`: it decides how a picture without a caption is encoded. If `--model` there is another checkpoint's text encoders, add `--aux checkpoint=FILE` with the one you train on.
+
 ---
 
 ## Anima training
@@ -909,10 +912,10 @@ To train on the SFT model, pass its DiT as `--dit` with `--family_option base=sf
 `--family sensenova_u16` trains a LoRA over the generation expert of the 8B MoT checkpoint. It is the one
 family here with no VAE and no separate text encoder: its "latents" are pixel images on a merged 32-patch
 token grid, and the understanding copy that conditions every step lives inside the same file. Both cache
-stages therefore take the checkpoint as `--model`, and the trainer takes it as `--dit`. The GUI's preset is
-rank 32 / alpha 32 on Muon with Adaptive LR over 5e-5 to 2e-4, starting at 1e-4, for 30 epochs at 0.25 MP,
-every one saved. Muon matches AdamW's step size, so the usual rates apply and the Learning Rate box holds
-the value the band starts from; per-image LR and the loss watch ride with it.
+stages therefore take the checkpoint as `--model`, and the trainer takes it as `--dit`. The GUI's default
+preset, Fast, is rank 8 / alpha 8 on Muon with Adaptive LR over 2e-4 to 4e-4, starting at about 2.8e-4, for 30
+epochs at 0.5 MP, every one saved. Muon matches AdamW's step size, so the usual rates apply; per-image LR and the
+loss watch ride with it.
 
 ```bash
 python src/fizgig/families/cache.py --family sensenova_u16 --stage latents --dataset_config my_dataset.toml --model /models/sensenova_u1.6_8b_mot_int8_convrot.safetensors
@@ -924,16 +927,16 @@ python src/fizgig/families/train.py \
   --dit /models/sensenova_u1.6_8b_mot_int8_convrot.safetensors \
   --output_dir ./output_loras/my_subject \
   --output_name my_subject \
-  --network_dim 32 --network_alpha 32 \
+  --network_dim 8 --network_alpha 8 \
   --optimizer_type muon --learning_rate 1e-4 \
-  --adaptive_lr --adaptive_lr_min 5e-5 --adaptive_lr_max 2e-4 \
+  --adaptive_lr --adaptive_lr_min 2e-4 --adaptive_lr_max 4e-4 \
   --max_train_epochs 30 --save_every_n_epochs 1 --seed 42 \
   --per_image_lr --log_per_image_loss \
   --ema_decay 0.98 --max_grad_norm 1.0 \
   --save_state --save_state_on_train_end --keep_last_n_states 2 \
   --precision int8 \
   --sample_prompts sample_prompts.txt --sample_every_n_epochs 1 \
-  --sample_width 1024 --sample_height 1024 --sample_seed 1234
+  --sample_width 2048 --sample_height 2048 --sample_seed 1234
 ```
 
 `--precision int8` is the build the released checkpoint ships, and the family offers `nf4` beside it
@@ -945,8 +948,8 @@ is the floor and it is measured: the caption-cache stage that sets it needs 11,2
 12 GiB card covers only **with about 11 GB of it free** — under Windows a 12 GB card leaves about 10, and the
 caption-cache stage stops there with a sentence saying so rather than failing part-way; see
 [VRAM guidance](#vram-guidance-block-swap).
-torch.compile is off for this family (never measured), and so are sliders, edit LoRAs, masked training and
-fine-tuning; each has its reason in [the guide](SENSENOVA_U16.md).
+torch.compile is off for this family (never measured), and so is fine-tuning. Sliders, edit LoRAs and masked
+training all work; see [the guide](SENSENOVA_U16.md).
 
 ---
 

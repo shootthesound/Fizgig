@@ -74,6 +74,8 @@ def test_clip_family_and_photos_only_share_the_extension_rule(tmp_path):
     assert ids.media_extensions(("photo", "clip", "voice")) == (
         tuple(ids.IMAGE_EXTENSIONS) + ids.VIDEO_EXTENSIONS + ids.AUDIO_EXTENSIONS)
     assert ids.media_extensions(("photo", "clip", "voice"), photos_only=True) == tuple(ids.IMAGE_EXTENSIONS)
+    assert ids.media_extensions(("photo", "clip", "voice"), no_voice=True) == (
+        tuple(ids.IMAGE_EXTENSIONS) + ids.VIDEO_EXTENSIONS)
     assert launch._media_count(str(d), desc) == 3
-    assert launch._media_count(str(d), desc, photos_only=True) == 1
+    assert launch._media_count(str(d), desc, no_voice=True) == 2      # LoRA Isolation: photos and clips, no voice
     assert launch._media_count(str(d)) == 3

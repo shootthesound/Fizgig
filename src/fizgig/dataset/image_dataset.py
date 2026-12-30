@@ -112,11 +112,11 @@ def is_audio_path(path: str) -> bool:
     return os.path.splitext(path)[1].lower() in {e.lower() for e in AUDIO_EXTENSIONS}
 
 
-def media_extensions(media=None, photos_only=False):
+def media_extensions(media=None, photos_only=False, no_voice=False):
     """Extensions accepted for *media*, or every media type for a generic folder listing."""
     media = ("photo", "clip", "voice") if media is None else tuple(media or ())
     extra = () if photos_only else ((VIDEO_EXTENSIONS if "clip" in media else ()) +
-                                    (AUDIO_EXTENSIONS if "voice" in media else ()))
+                                    (AUDIO_EXTENSIONS if "voice" in media and not no_voice else ()))
     return tuple(IMAGE_EXTENSIONS) + extra
 
 
@@ -1027,6 +1027,7 @@ class ImageDataset(torch.utils.data.Dataset):
         clip_megapixels: Optional[float] = None,
         caption_replace: Optional[list] = None,
         photos_only: bool = False,
+        no_voice: bool = False,
         mask_directory: Optional[str] = None,
         item_prefix: str = "",
         multi_caption: bool = False,
@@ -1076,13 +1077,15 @@ class ImageDataset(torch.utils.data.Dataset):
         # orphan and the run trains on nothing.
         self.family = _described_family(architecture)
         _media = tuple(getattr(self.family, "media", ()) or ())
-        self.extra_extensions = media_extensions(_media, photos_only)[len(IMAGE_EXTENSIONS):]
-        if photos_only and os.path.isdir(image_directory):
+        self.extra_extensions = media_extensions(_media, photos_only, no_voice)[len(IMAGE_EXTENSIONS):]
+        if (photos_only or no_voice) and os.path.isdir(image_directory):
+            _out = AUDIO_EXTENSIONS + (VIDEO_EXTENSIONS if photos_only else ())
             _left = [f for f in os.listdir(image_directory)
-                     if os.path.splitext(f)[1].lower() in {e.lower() for e in VIDEO_EXTENSIONS + AUDIO_EXTENSIONS}]
+                     if os.path.splitext(f)[1].lower() in {e.lower() for e in _out}]
             if _left:
-                logger.info(f"[isolation] {len(_left)} clip/voice file(s) in {image_directory} left out: "
-                            f"Fizgig LoRA Isolation trains people from their photos")
+                logger.info(f"[dataset] {len(_left)} {'clip/voice file' if photos_only else 'voice recording'}(s) in "
+                            f"{image_directory} left out" +
+                            ("" if photos_only else ": Fizgig LoRA Isolation trains people from their photos and clips"))
         self.datasource = ImageDirectoryDatasource(image_directory, caption_extension,
                                                    control_directory, extra_extensions=self.extra_extensions,
                                                    family=self.family, caption_replace=caption_replace,

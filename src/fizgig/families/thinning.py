@@ -24,12 +24,15 @@ def keep_share(value):
     return f if 0.0 <= f < 1.0 else None
 
 
-def thin_tokens(mw, text_len, generator, keep_frac, ring=RING, round_to=None, avoid=None):
+def thin_tokens(mw, text_len, generator, keep_frac, ring=RING, round_to=None, avoid=None, block=1):
     """mw: the step's mask weights on the token grid, (h, w) or (1, h, w). Returns (keep, subject share, kept count):
     keep = the sorted image-token indices (LongTensor on mw's device) to run, or None when nothing would be left out.
     The subject is any token above halfway between the floor (the lowest weight) and 1. avoid: an optional (lo, hi)
     band of total token counts (image + caption) to step out of - an AMD GPU's slow matmul sizes. round_to: None =
-    ROUND, or ROUND_SMALL for a picture under SMALL tokens."""
+    ROUND, or ROUND_SMALL for a picture under SMALL tokens. block: the background is drawn in patches this many
+    tokens a side (on a grid that starts somewhere new each step) instead of token by token, for a model whose output
+    layers mix neighbouring tokens (SenseNova): only a token with its neighbours beside it predicts as it would in
+    the whole picture."""
     w = mw.reshape(mw.shape[-2], mw.shape[-1]).float()
     h, wd = w.shape
     n = h * wd
@@ -52,19 +55,35 @@ def thin_tokens(mw, text_len, generator, keep_frac, ring=RING, round_to=None, av
     share = float(subj.float().mean())
     if n_keep >= n:
         return None, share, n
-    perm = torch.randperm(n_bg, generator=generator)[: n_keep - n_core].to(bg_idx.device)
+    if block > 1:
+        oy, ox = torch.randint(0, block, (2,), generator=generator).tolist()
+        at, across = bg_idx.cpu(), (wd + ox - 1) // block + 1
+        patch = (at // wd + oy) // block * across + (at % wd + ox) // block
+        order = torch.randperm(((h + oy - 1) // block + 1) * across, generator=generator)
+        perm = torch.argsort(order[patch], stable=True)[: n_keep - n_core].to(bg_idx.device)
+    else:
+        perm = torch.randperm(n_bg, generator=generator)[: n_keep - n_core].to(bg_idx.device)
     keep = torch.cat((core_idx, bg_idx[perm])).sort().values
     return keep, share, int(keep.numel())
 
 
-def kept_tokens(driver, logger, mw, patch, text_len, generator, frac):
+def kept_tokens(driver, logger, mw, patch, text_len, generator, frac, **how):
     """A driver's first step: this step's kept token indices (row-major over the token grid, on mw's device), or None
     when nothing would be left out (the driver runs its ordinary loss). mw: the mask's weights at latent size,
-    (1, 1, h, w); patch: latent pixels per token side (1 when a token is one latent position)."""
+    (1, 1, h, w); patch: latent pixels per token side (1 when a token is one latent position); how: thin_tokens'
+    own options."""
     tok = F.avg_pool2d(mw[:, 0], patch) if patch > 1 else mw[:, 0]
-    keep, share, kept = thin_tokens(tok, text_len, generator, frac)
+    keep, share, kept = thin_tokens(tok, text_len, generator, frac, **how)
     log_step(driver, logger, frac, kept, tok[0].numel(), text_len, share)
     return None if keep is None else keep.to(mw.device)
+
+
+def whole_neighbours(keep, h, w):
+    """(h, w) bool on the token grid: the kept tokens whose every neighbour was kept too (past the picture's edge
+    counts as kept) - where an output layer that reaches one token sideways sees what it sees in the whole picture."""
+    out = torch.ones(h * w, device=keep.device)
+    out[keep] = 0.0
+    return F.max_pool2d(out.view(1, 1, h, w), 3, stride=1, padding=1)[0, 0] == 0
 
 
 def wanted(driver, loss_mask, refs, diff_ref, batch):

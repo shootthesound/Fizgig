@@ -755,3 +755,104 @@ def test_generation_attention_falls_back_to_sdpa(driver, pair, monkeypatch):
     monkeypatch.setattr(dit_tree.F, "scaled_dot_product_attention", sdpa)
     driver.generate(dit, cond, 48, 64, steps=1, seed=4, cfg=1.0)
     assert calls == len(dit.layers)
+
+
+# ---- Background kept: masked training with part of the background left out ------------------------
+
+def _masked_step(driver, pair, th=12, tw=12):
+    dit, branch = pair
+    te = SenseNovaPrefixEncoder(_Tokenizer(), branch, "cpu")
+    (cond,) = driver.encode_text(te, ["a red fox"])
+    latents = torch.rand(1, 3, th * 32, tw * 32, generator=torch.Generator().manual_seed(1)) * 2 - 1
+    mask = torch.full((1, 1, th * 32, tw * 32), 0.1)
+    mask[..., 5 * 32:7 * 32, 5 * 32:7 * 32] = 1.0
+    return dit, cond, latents, mask
+
+
+class _Prior:
+    weight = 0.5
+
+    @staticmethod
+    def base(forward):
+        with torch.no_grad():
+            return forward() + 0.01
+
+
+@pytest.mark.parametrize("prior", [None, _Prior()])
+def test_background_kept_with_every_token_is_the_ordinary_masked_loss(driver, pair, monkeypatch, prior):
+    from fizgig.families import thinning
+    dit, cond, latents, mask = _masked_step(driver, pair)
+
+    def step():
+        with torch.no_grad():
+            return driver.training_loss(dit, latents, cond, torch.Generator().manual_seed(3), loss_mask=mask,
+                                        prior=prior)
+    off, info = step()
+    driver.background_kept = 0.25
+    monkeypatch.setattr(thinning, "thin_tokens",
+                        lambda mw, *a, **k: (torch.arange(mw.numel()), 0.5, mw.numel()))
+    on, kept_info = step()
+    assert torch.allclose(off, on, rtol=1e-5) and info == kept_info
+
+
+def test_background_kept_runs_fewer_tokens_at_their_own_positions(driver, pair, monkeypatch):
+    from fizgig.families import thinning
+    dit, cond, latents, mask = _masked_step(driver, pair)
+    driver.background_kept = 0.25
+    keeps, lengths = [], []
+    real = thinning.thin_tokens
+    monkeypatch.setattr(thinning, "thin_tokens", lambda *a, **k: keeps.append(real(*a, **k)) or keeps[-1])
+    layer = dit.layers[0]
+    hook = layer.register_forward_hook(lambda m, args, out: lengths.append(args[0].shape[1]))
+    loss, _ = driver.training_loss(dit, latents, cond, torch.Generator().manual_seed(3), loss_mask=mask)
+    loss.backward()
+    hook.remove()
+    keep, _, n = keeps[0]
+    assert torch.isfinite(loss) and n < 144 and lengths == [n]
+    assert layer.self_attn.q_proj.weight.grad.abs().sum() > 0
+    # a token's position travels with it: the same number of tokens from elsewhere predict something else
+    state = driver.noise_latents(latents, torch.Generator().manual_seed(3))
+    flat = {**state, "xt": torch.zeros_like(latents)}
+    with torch.no_grad():
+        a = driver._velocity(dit, flat["xt"], 0.5, cond, token_keep=torch.arange(0, 20))[..., :32, :32]
+        b = driver._velocity(dit, flat["xt"], 0.5, cond, token_keep=torch.arange(100, 120))[..., 8 * 32:9 * 32, 4 * 32:5 * 32]
+    assert a.shape == b.shape and not torch.allclose(a, b)
+
+
+def test_the_pixel_head_is_exact_wherever_the_loss_is_taken():
+    """The real head on a grid with holes: a kept token with all its neighbours comes out as in the whole picture,
+    to the bit, and one beside a hole doesn't - which is why the loss leaves those out."""
+    from fizgig.families import thinning
+    torch.manual_seed(0)
+    head = dit_tree.ConvDecoder().eval()
+    full = torch.randn(1, 4096, 8, 9)
+    keep = torch.tensor([r * 9 + c for r in range(8) for c in range(9) if r < 4 or c > 5])
+    holed = torch.zeros_like(full).flatten(2).index_copy(2, keep, full.flatten(2)[:, :, keep]).view_as(full)
+    at = thinning.whole_neighbours(keep, 8, 9)
+    kept = torch.zeros(72, dtype=torch.bool).index_fill(0, keep, True).view(8, 9)
+    assert at.any() and (kept & ~at).any() and not (at & ~kept).any()
+    with torch.no_grad():
+        off = (head(full) - head(holed)).abs().amax(1)[0]
+    off = off.view(8, 32, 9, 32).amax(dim=(1, 3))
+    assert float(off[at].max()) <= 1e-5
+    assert float(off[kept & ~at].min()) > 1e-3
+
+
+def test_the_background_still_counts_in_the_loss():
+    """Drawn in patches, some background always has its neighbours beside it; the subject always does."""
+    from fizgig.families import thinning
+    mw = torch.full((1, 22, 22), 0.1)
+    mw[0, 8:15, 9:14] = 1.0
+    subject = mw[0] > 0.5
+    near = torch.nn.functional.max_pool2d(subject[None, None].float(), 3, 1, 1)[0, 0] > 0
+    seen = torch.zeros(22, 22, dtype=torch.bool)
+    for frac in (0.25, 0.5):
+        for seed in range(40):
+            g = torch.Generator().manual_seed(seed)
+            keep, _, n = thinning.thin_tokens(mw, 60, g, frac, block=4)
+            assert keep.unique().numel() == n and torch.equal(keep, keep.sort().values)
+            at = thinning.whole_neighbours(keep, 22, 22)
+            assert at[near].all()
+            assert (at & ~near).sum() >= 4, (frac, seed)
+            seen |= at
+    assert seen.all()                                   # over a run every part of the background gets its turn

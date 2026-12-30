@@ -85,9 +85,10 @@ class ImageDatasetParams(BaseDatasetParams):
     # Caption rewrites applied as each caption is read, the user's .txt files untouched: [[from, to], ...], whole
     # words, case-insensitive, in order (multi-person mode fuses "zwxem, a woman" into "zwxemwoman")
     caption_replace: Optional[list] = None
-    # Photos only: a family that trains clips or voice globs neither from this folder (Fizgig LoRA Isolation on
-    # MiniMax H3 trains people from their stills)
+    # Photos only: a family that trains clips or voice globs neither from this folder
     photos_only: bool = False
+    # Voice recordings left out, photos and clips kept (Fizgig LoRA Isolation on MiniMax H3)
+    no_voice: bool = False
     # Masked training: where the pictures' masks are when not beside them (a training share's helper, sent the cache)
     mask_directory: Optional[str] = None
     # The pictures' training-key prefix (ImageDataset.item_prefix): a sub-folder's path, or another folder's tag
@@ -160,6 +161,7 @@ class ConfigSanitizer:
         "is_reg": bool,
         "caption_replace": [[str]],
         "photos_only": bool,
+        "no_voice": bool,
         "mask_directory": str,
         "item_prefix": str,
         "default_caption": str,

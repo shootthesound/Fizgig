@@ -170,6 +170,7 @@ VIMOO = FamilyDescription(
                           "away from plain attention) for ~2 s a render",
         "detail_crops": "a crop of a clip's frame isn't a clip",
         "resolution_stages": "clips train at their own size: not measured with stages",
+        "background_thinning": "a video model: only a still can have a mask, and its driver has no kept-token path",
     },
     masked_training=True,
     slider_training=True,             # photo / clip pairs (training_loss diff weighting) or prompts (noise_latents / predict)

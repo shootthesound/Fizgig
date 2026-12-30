@@ -1141,11 +1141,15 @@ class H3RepairEngine(ClipContract):
                 self._turbo_net.to(device=self.device, dtype=self.dtype)
         elif token == "unload":
             self._status("Reloading the base…")
+            state = self._last_state                  # the sliders in force before the base went
             self._load_dit_and_turbo()
             if self.primary_path is not None:
                 self._wire_primary(self.primary_path)
             if self.donor_path:
                 self._wire_donor(self.donor_path)
+            if state is not None:                     # onto the re-wired LoRAs: a fresh donor is wired switched off
+                self._last_state = None               # and a fresh primary at 1.0, whatever was dialled
+                self.apply_state(state)
         gc.collect()
         if torch.cuda.is_available():
             torch.cuda.empty_cache()

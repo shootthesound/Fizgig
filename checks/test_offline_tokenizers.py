@@ -63,6 +63,22 @@ def test_anima_tokenizers_load_offline(cache, no_network):
     assert not no_network, "asked the Hub with every file cached"
 
 
+def test_a_pinned_download_loads_from_its_folder(cache, no_network):
+    """A captioner's files are downloaded by their pinned commit, which leaves no "main" in the cache: they still load
+    from their folder, with nothing asked of the Hub (#474)."""
+    import shutil
+    from transformers import AutoTokenizer
+    snap = _snapshot(cache, "some/captioner")
+    _tiny_tokenizer(snap)
+    commit = "0123abcd" * 5
+    snap.rename(snap.parent / commit)
+    shutil.rmtree(cache / "models--some--captioner" / "refs")
+    assert os.path.basename(hf_cache.cached_snapshot_dir("some/captioner", commit)) == commit
+    tok = hf_cache.from_pretrained_cache_first(AutoTokenizer, "some/captioner", revision=commit)
+    assert tok("a cat").input_ids == [3, 4] and os.path.isdir(tok.name_or_path)
+    assert not no_network, "asked the Hub with every file cached"
+
+
 def test_acestep_tokenizer_and_silence_file_load_offline(cache, no_network):
     snap = _snapshot(cache, ACE)
     _tiny_tokenizer(snap / "Qwen3-Embedding-0.6B")

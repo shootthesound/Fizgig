@@ -261,6 +261,7 @@ class FaceInfo(NamedTuple):
     center: Tuple[int, int]  # Center point (x, y)
     score: float = 1.0  # detection confidence
     source: str = "insightface"  # which backend found it
+    kps: Optional[Tuple[Tuple[float, float], ...]] = None  # eyes, nose, mouth corners (InsightFace only)
 
 
 def _face_info(x1, y1, x2, y2, gender="unknown", score=1.0, source="insightface") -> FaceInfo:
@@ -403,6 +404,8 @@ class InsightFaceBackend:
             score = float(getattr(f, "det_score", 1.0))
             gender = "unknown" if g is None else ("male" if int(g) == 1 else "female")
             info = _face_info(x1, y1, x2, y2, gender, score, self.name)
+            if getattr(f, "kps", None) is not None:
+                info = info._replace(kps=tuple((float(x) - px, float(y) - py) for x, y in np.asarray(f.kps)))
             out.append(info if g is not None else info._replace(gender_score=0.0))
         return out
 
@@ -1000,7 +1003,8 @@ def _hf_pretrained(cls, model_id, revision):
     try:
         return cls.from_pretrained(model_id, revision=revision, local_files_only=True)
     except Exception:
-        return cls.from_pretrained(model_id, revision=revision)
+        from fizgig.utils import hf_public          # survives an expired Hugging Face login (#474)
+        return hf_public.pretrained(cls, model_id, revision=revision)
 
 
 class _DinoV2(_CropEmbedder):

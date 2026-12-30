@@ -299,11 +299,20 @@ def _record_round(sample_dir, output_name, epoch, prompts):
         logger.warning(f"[sample] could not record the preview prompts ({e})")
 
 
-def _read_sample_override(output_dir):
+def _joined_words(group):
+    """[(pattern, joined word)] over the run's datasets, in order: how Fizgig LoRA Isolation reads "zwxem, a woman" as
+    "zwxemwoman" (each dataset's caption_replace). Launch reads the Samples prompts with them; a prompt changed during
+    the run is read with them here."""
+    return [r for ds in getattr(group, "datasets", ())
+            for r in getattr(getattr(ds, "datasource", None), "caption_replace", None) or ()]
+
+
+def _read_sample_override(output_dir, words=()):
     """The live sample override (<output_dir>/.sample_override.json, written by the desktop's status-bar panel or the
     web UI's Samples tab): {prompts, prompt (the first), seed, width, height, steps, cfg, turbo, every, until, after}
     while a prompt is set, else None (every / until / after: the preview cadence, see preview_due). A "prompts" list (the web's, every line of its box) or a single "prompt"; the reference image field
-    is ignored. steps / cfg / turbo (the Turbo LoRA's strength) are None when the override doesn't set them."""
+    is ignored. steps / cfg / turbo (the Turbo LoRA's strength) are None when the override doesn't set them.
+    words: the run's joined trigger words (_joined_words), so a prompt asks for the word the run trains."""
     path = os.path.join(output_dir, ".sample_override.json")
     try:
         with open(path, encoding="utf-8") as f:
@@ -313,6 +322,8 @@ def _read_sample_override(output_dir):
         lines = [split_line(p) for p in prompts]          # inline flags off the text; a --seed N kept (#420)
         prompts = [t for t, _s in lines if t]
         own = [s for t, s in lines if t]
+        for pat, to in words:
+            prompts = [pat.sub(lambda _m, w=to: w, t) for t in prompts]
         if prompts:
             def num(k, kind):            # one bad value drops only itself, never the prompts
                 try:
@@ -459,6 +470,10 @@ def _prompt_texts(prompts):
     return [str(x).strip() for x in prompts] if prompts else prompts
 
 
+class _RamShort(Exception):
+    """The text encoder can't load beside the parked model: too little system memory, in plain words."""
+
+
 def _encode_override(driver, te_path, prompts, dit, device, parkable=True, references=None, ref_pictures=None):
     """Encode the override's prompts mid-run. The text encoder loads beside the training DiT when it fits; otherwise the
     DiT waits on CPU for the encode (a block-swapped DiT is small enough to stay, and the driver picks a smaller
@@ -472,6 +487,9 @@ def _encode_override(driver, te_path, prompts, dit, device, parkable=True, refer
         torch.cuda.empty_cache()
     try:
         if references or ref_pictures:
+            short = driver.encoder_ram_short(te_path, device, references=True)
+            if short:                   # loading it anyway gets the run killed on a pod
+                raise _RamShort(short)
             te = driver.load_reference_text_encoder(te_path, device)
         else:
             te = driver.load_text_encoder(te_path, device)
@@ -699,6 +717,19 @@ def _dop_captions(group):
     return out
 
 
+def _text_cache_paths(group):
+    """Every training item's text cache file, once each."""
+    out = {}
+    for ds in getattr(group, "datasets", ()) or ():
+        bm = getattr(ds, "batch_manager", None)
+        for bucket in (bm.buckets.values() if bm is not None else ()):
+            for it in bucket:
+                path = getattr(it, "text_encoder_output_cache_path", None)
+                if path:
+                    out[str(path)] = None
+    return list(out)
+
+
 def _dop_path(te_path):
     """Where an item's trigger-free text encoding is kept: beside its own text cache."""
     root, ext = os.path.splitext(te_path)
@@ -796,7 +827,9 @@ def _render_previews(driver, dit, net, vae, encoded, out_dir, epoch, *, output_n
     these LoRA strengths, same seed, saved beside it as <...>_s<strength x100>.png (_s050 = 0.5)."""
     os.makedirs(out_dir, exist_ok=True)
     ts = datetime.datetime.now().strftime("%Y%m%d%H%M%S")
-    device = next(iter(dit.parameters())).device
+    # the first parameter on the card, not simply the first: a speed LoRA waits on the CPU between previews, and on a
+    # base whose int8 codes aren't parameters it is the first one - a parked model was then "put back" on the CPU
+    device = next((p.device for p in dit.parameters() if p.device.type != "cpu"), torch.device("cpu"))
     if torch.cuda.is_available():
         # the step's activations are freed but still cached (a batch with checkpointing off leaves ~18 GB reserved on
         # SDXL x 8): handed back first, the preview peaks at the larger of training and itself, not their sum
@@ -1131,7 +1164,8 @@ class _FineTune:
 
     def save(self, path, epoch):
         n_ep = epoch + self.epochs_done
-        meta = {"fizgig_finetune": f"{self.desc.key}-rotation", "fizgig_source_base": os.path.basename(self.src),
+        meta = {**self.driver.checkpoint_metadata(),
+                "fizgig_finetune": f"{self.desc.key}-rotation", "fizgig_source_base": os.path.basename(self.src),
                 "fizgig_next_start_window": str(self.sched.window_at(epoch)), "fizgig_ft_n_windows":
                 str(self.sched.n_windows), "fizgig_ft_epochs_done": str(n_ep), "modelspec.architecture":
                 self.desc.modelspec_arch if hasattr(self.desc, "modelspec_arch") else self.desc.key}
@@ -1229,6 +1263,7 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
                            "itself, so the two don't combine. Drop --context_lora_path.")
     driver = desc.load_driver()
     driver.set_options(dict(family_options or {}))      # before the data: an option may shape the dataset
+    driver.set_checkpoint(dit_path)                     # before the prompts: they are encoded for this model
     if train_blocks:
         train_blocks = driver.expand_train_blocks(train_blocks)
     arch = desc.arch_id
@@ -1637,6 +1672,16 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
                 adapter_gb += quant.thinning_extra_gb(bg_kept)
                 logger.info(f"[precision] Background kept on Windows: {quant.THINNING_WINDOWS_GB:g} GB more counted "
                             "for the spare memory a changing token count holds")
+            # a model whose caption shares the picture's sequence: the longest cached caption, past what the
+            # figures cover, is counted too (#472: a bilingual caption of 250-400 tokens filled a 16 GB card)
+            caption_tokens = (quant.longest_caption_tokens(_text_cache_paths(group))
+                              if getattr(desc, "caption_memory", ()) and not finetune else 0)
+            caption_gb = quant.caption_extra_gb(desc, caption_tokens, network_type)
+            _caption_said = (f"the longest caption is {caption_tokens} tokens, ~{caption_gb:.1f} GB more than "
+                             f"one of {desc.caption_memory[0]}" if caption_gb >= 0.1 else "")
+            _adapter_only = adapter_gb
+            if caption_gb >= 0.1:
+                adapter_gb += caption_gb
             _ring_for_plan = (int(block_swap_ring_size or 2)
                               if (getattr(desc, "swap_ring_size", False) and send_only_swap
                                   and getattr(driver, "send_only_block_swap", False)
@@ -1659,11 +1704,13 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
                 ema_on_cpu = bool(quant.adapter_ema(run_plan))
                 logger.warning(
                     f"[precision] tight fit: this run's {'LoKR' if str(network_type).lower() == 'lokr' else 'LoRA'}, "
-                    f"its optimizer{' and EMA' if quant.adapter_ema(run_plan) else ''} take ~{adapter_gb:.1f} GB "
-                    "more than a rank-16 LoRA, so the 4-bit base may not fit this card"
+                    f"its optimizer{' and EMA' if quant.adapter_ema(run_plan) else ''} take ~{_adapter_only:.1f} GB "
+                    "more than a rank-16 LoRA" + (f", and {_caption_said}" if _caption_said else "")
+                    + ", so the 4-bit base may not fit this card"
                     + (" - the EMA's average is kept in system memory to make room" if ema_on_cpu else "")
                     + ". If steps slow down as the run goes (Windows spilling into system memory), or it runs out of "
                     "memory: " + ("" if ema_on_cpu else "turn Weight averaging (EMA) off, ")
+                    + ("shorten the longest captions (Bilingual about doubles them), " if _caption_said else "")
                     + "lower Target Megapixels, or use a standard LoRA")
             from fizgig.utils.gpu_backend import is_rocm
             from fizgig.utils.rocm_alloc import expandable_in_effect
@@ -1677,8 +1724,29 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
                     "start. If steps slow down as the run goes, or it runs out of memory: turn Weight averaging (EMA) "
                     "off, lower Target Megapixels, or use a standard LoRA")
             why += f" at {mp:.2f} MP" + (f" x {bsz} pictures a step" if bsz > 1 else "")
-            if adapter_gb >= 0.1 and not kept:
-                why += (f", counting {adapter_gb:.1f} GB more for the "
+            _fig = ((desc.train_memory_small if quant.small_card_figures(desc) else desc.train_memory) or {}).get(precision)
+            if _caption_said and not kept and _fig and blocks_to_swap == 0:
+                # a base picked by hand that can't swap (4-bit), or one that just fits: nothing in the plan moves,
+                # so say it before the model loads (#472 ran at 3.4 s/it, then 7-10 once Windows spilled over)
+                _need = quant._peak(_fig, mp) + quant.batch_extra(desc, mp, bsz) + adapter_gb
+                _free = quant.free_vram_gb()
+                if _need > _free - quant.TIGHT_MARGIN_GB:
+                    # as the Auto plan's tight 4-bit fit does (#422): the EMA's average moves to system memory.
+                    # Measured on a 16 GB card, LoKR factor 8, 337-token captions: out of memory with it on the
+                    # card, 15.0 GB peak with it in system memory
+                    ema_on_cpu = ema_on_cpu or bool(quant.adapter_ema(run_plan))
+                    logger.warning(
+                        f"[precision] tight fit: {_caption_said}, so this run needs ~{_need:.1f} GB and "
+                        f"{_free:.1f} GB is free"
+                        + (" - the EMA's average is kept in system memory to make room" if ema_on_cpu else "")
+                        + ". If steps slow down as the run goes (Windows spilling into system "
+                        "memory), or it runs out of memory: shorten the longest captions (Bilingual about doubles "
+                        "them), lower Target Megapixels"
+                        + (", or use a standard LoRA" if str(network_type).lower() == "lokr" else ""))
+            if _caption_said and not kept:
+                why += f", counting {caption_gb:.1f} GB for long captions ({_caption_said})"
+            if _adapter_only >= 0.1 and not kept:
+                why += (f", counting {_adapter_only:.1f} GB more for the "
                         f"{'LoKR' if str(network_type).lower() == 'lokr' else 'LoRA'}, its optimizer"
                         + (" and EMA" if quant.adapter_ema(run_plan) else "") + " than a rank-16 LoRA")
             if share_worker is not None:
@@ -2441,7 +2509,7 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
         base_strength = (speed_desc.strength if speed_lora_strength is None else speed_lora_strength) \
             if speed_now is not None else 0
         strength_now = base_strength
-        ov = _read_sample_override(output_dir)
+        ov = _read_sample_override(output_dir, _joined_words(group))
         if ov and slider:       # a slider preview is its own prompt across strengths: an override never applies
             logger.info("[sample override] ignored - slider previews always show the slider's own prompt")
             ov = None
@@ -2469,6 +2537,9 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
                     w, h = ov["width"], ov["height"]
                     if canvas_cap and max(w, h) > canvas_cap:
                         w, h = _cap_canvas(w, h, canvas_cap)
+            except _RamShort as e:
+                logger.warning(f"[sample override] previews keep the prompts the run started with: {e}.")
+                conds = encoded
             except Exception:
                 logger.exception("[sample override] could not encode the override prompt - using the configured ones")
                 conds = encoded
@@ -2712,8 +2783,10 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
         if look and preview_lora:
             rows.append(["Look LoRA", f"{os.path.basename(str(preview_lora))} at {preview_lora_strength:g}"])
         if s is not None:
-            rows += [["Sampler", s.sampler], ["Scheduler", s.scheduler]]
-            rows += [[str(k).replace("_", " ").capitalize(), str(v)] for k, v in (s.options or ())]
+            sampler, scheduler = driver.preview_sampler(s, dit_path)
+            rows += [["Sampler", sampler], ["Scheduler", scheduler]]
+            rows += [[str(k).replace("_", " ").capitalize(), str(v)] for k, v in (s.options or ()) if k != "sampler"
+                     or sampler == s.sampler]
         rows += [["Steps", str(mode.get("steps"))], ["CFG", f"{float(mode.get('cfg') or 1):g}"]]
         fo = {k: v for k, v in (family_options or {}).items()
               if k.startswith("preview_") or "sampler" in k or "slg" in k or k in ("noise", "shift")}
@@ -3442,6 +3515,9 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
             def _rec(lv, per=None, _e=epoch, _i=i, _g=global_step, _keys=batch.get("item_keys"), _ts=_info.get("ts"),
                      _t=_info.get("t", 0.5), _kept=(_kept if not slider and _many and _wb is not None else None),
                      _rate=_log_rate(global_step)):
+                if lv != lv or lv in (float("inf"), float("-inf")):
+                    logger.warning(f"[loss] step {_g}: the loss came out as {lv} - left out of avr_loss. One such "
+                                   "step is harmless; if every step does this, the run has gone wrong")
                 recorder.add(epoch=_e, step=_i, loss=lv)
                 steplog.add(step_off + _g, _e + 1 + (ftr.epochs_done if ftr is not None else 0), lv, _rate,
                             automagic4_braked(optimizer) if _rate is not None else None)

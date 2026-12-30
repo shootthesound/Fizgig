@@ -550,7 +550,8 @@ fi
 source venv/bin/activate
 
 python -m pip install --upgrade pip
-python -m pip install --upgrade uv
+# below 0.14, which refuses AMD's wheels (rocm-sdk-core's amdclang++ command, #482)
+python -m pip install --upgrade "uv<0.14"
 
 echo
 echo "Detecting AMD GPU architecture..."

@@ -31,6 +31,7 @@ class LossRecorder:
         self.loss_list: list[float] = []
         self.loss_total: float = 0.0
         self._empty: set[int] = set()  # slots not currently holding a live loss
+        self._bad: set[int] = set()    # of those, the ones whose last loss was not a finite number
 
     def _grow(self, step: int) -> None:
         while len(self.loss_list) <= step:
@@ -38,6 +39,13 @@ class LossRecorder:
             self.loss_list.append(0.0)
 
     def add(self, *, epoch: int, step: int, loss: float) -> None:
+        if loss != loss or loss in (float("inf"), float("-inf")):
+            # one non-finite loss stayed in the total for the rest of the run: avr_loss read nan from step 968 of
+            # 2,000 on an H3 run whose weights were finite throughout, and the adaptive-LR watcher reads that number
+            self.drop(step=step)
+            self._bad.add(step)
+            return
+        self._bad.discard(step)
         self._grow(step)
         if step not in self._empty:
             self.loss_total -= self.loss_list[step]
@@ -57,7 +65,8 @@ class LossRecorder:
     def moving_average(self) -> float:
         n = len(self.loss_list) - len(self._empty)
         if n <= 0:
-            return 0.0
+            # nothing finite left and something non-finite seen: a run that has blown up says so, not 0
+            return float("nan") if self._bad else 0.0
         return self.loss_total / n
 
 

@@ -22,7 +22,7 @@ import os
 
 from fizgig.families import launch
 
-ADAPTIVE_MIN = ("1e-5", "5e-5", "1e-4", "2e-4", "3e-4")
+ADAPTIVE_MIN = ("1e-5", "5e-5", "1e-4", "1.5e-4", "2e-4", "3e-4")
 ADAPTIVE_MAX = ("1e-4", "2e-4", "3e-4", "4e-4")
 MEGAPIXELS = ("0.25", "0.37", "0.5", "0.75", "1.0", "1.05", "1.5", "2.0", "2.4", "3.0", "4.2")
 SWAP = ("Auto (detect from GPU)", "0  (No swap — 16GB fp8 / 24GB bf16)", "4  (Light — 14GB fp8 / 20GB bf16)",
@@ -254,9 +254,10 @@ CONCEPT_COUNTS = ("2 subjects", "3 subjects", "4 subjects")
 # What belongs to one training's dataset, back to its defaults for every model when a different training folder is
 # picked on Start: the Subjects card (one subject, an ordinary LoRA) and the regularisation sets. A new training
 # doesn't start with the last run's other subjects, Isolation and regularisation folder (Peter, 4 Dec 2026: a run
-# trained two old subject folders and a regularisation set nobody could see on the closed cards). Subject 1's
-# trigger word and class stay: they describe the training folder. web/static/app.js holds the same list.
-FOLDER_KEYS = ("FAMILY_SUBJECTS", "FAMILY_MULTICONCEPT", "FAMILY_CONCEPT_COUNT", "FAMILY_CONCEPT_DIR",
+# trained two old subject folders and a regularisation set nobody could see on the closed cards). Subject 1's typed
+# corrections go too: they described the old folder, and overrule the word read from the new one's captions even
+# with their boxes hidden. web/static/app.js holds the same list.
+FOLDER_KEYS = ("FAMILY_SUBJECT_FIX", "FAMILY_DOP_TRIGGER", "FAMILY_DOP_CLASS", "FAMILY_SUBJECT_KIND", "FAMILY_SUBJECTS", "FAMILY_MULTICONCEPT", "FAMILY_CONCEPT_COUNT", "FAMILY_CONCEPT_DIR",
                 "FAMILY_CONCEPT_DIR3", "FAMILY_CONCEPT_DIR4", "FAMILY_CONCEPT_BALANCE", "FAMILY_SUBJECT_KIND2",
                 "FAMILY_SUBJECT_KIND3", "FAMILY_SUBJECT_KIND4", "FAMILY_DOP_TRIGGER2", "FAMILY_DOP_CLASS2",
                 "FAMILY_DOP_TRIGGER3", "FAMILY_DOP_CLASS3", "FAMILY_DOP_TRIGGER4", "FAMILY_DOP_CLASS4",
@@ -318,7 +319,8 @@ TRIGGER_HINT = ("Write {trigger} where the trigger word goes and each run puts i
 def form(desc):
     opts = [o for o in desc.options if o.kind != "fixed"]
     pictures = bool({"photo", "clip"} & set(desc.media))     # sizes and megapixels only mean something for pictures
-    sizes = SIZES + tuple(str(s) for s in desc.preview_more_sizes)     # a model made for bigger pictures: more (#348)
+    # a model made for bigger pictures: more (#348)
+    sizes = tuple(sorted({*SIZES, *(str(s) for s in desc.preview_more_sizes)}, key=int))
     by_section = lambda tab, section=None, mode=None: [_option_row(o) for o in opts if o.tab == tab and (
         section is None or o.section == section) and (mode is None or (o.mode == "finetune") == (mode == "finetune"))]
     sections = []
@@ -516,7 +518,9 @@ def form(desc):
         _row("FAMILY_MP_FACECROPS_FIRST", "Side-by-side pictures: face crops first", "check",
              "The 16 pictures of your subject beside a stranger use Image Prep's face crops (FaceCrop_ files) "
              "first, then photos where a face is found. Untick to pick from every photo, e.g. for more body "
-             "shape. A face crop is never cropped further; other photos are framed on the face, never zoomed."),
+             "shape. A face crop is never cropped further; other photos are framed on the face, never zoomed." +
+             (" With fewer than 16 photos, sharp, front-facing frames from their clips fill the rest."
+              if "clip" in desc.media else "")),
         _row("FAMILY_SUBJECT_FIX", "Correct a trigger word, or what a subject is", "check",
              "Fizgig reads each subject's trigger word, and what they are, from their captions. Tick this only if "
              "the line under a subject shows the wrong word."),
@@ -1143,15 +1147,15 @@ def multi_caption_note(desc, values, image_folder):
     Ticked: pictures, captions and the caching cost; unticked: how many files have several lines, and what that does
     today."""
     ext = _str(values.get("DATASET_CAPTION_EXT")) or ".txt"
-    photos_only = launch.photos_only_on(desc, values)
+    no_voice = launch.no_voice_on(desc, values)
     folders = [image_folder] if image_folder and os.path.isdir(image_folder) else []
     if folders and values.get("TRAIN_SUBFOLDERS"):
         folders += [f for _r, f in launch.subfolders(image_folder, (_str(values.get("LORA_OUTPUT_DIR")),),
-                                                     desc=desc, photos_only=photos_only)]
+                                                     desc=desc, no_voice=no_voice)]
     counts = {}                     # every accepted picture's caption file: its lines (0 = no caption)
     for f in folders:
         counts.update({os.path.join(f, n): k for n, k in
-                       launch.caption_line_counts(f, ext, desc=desc, photos_only=photos_only).items()})
+                       launch.caption_line_counts(f, ext, desc=desc, no_voice=no_voice).items()})
     many = {p: k for p, k in counts.items() if k > 1}
     on = bool(values.get("MULTI_CAPTION"))
     if not on:
@@ -1205,13 +1209,13 @@ def repeats_note(desc, values, image_folder):
     epoch as a table ("| ... |" lines, the first its header; "|!" marks a folder with a very small share), then what
     the repeats do to the run (its length, previews and saves, steps at a Batch size above 1)."""
     reg = _str(values.get("FAMILY_REG_DIR")) if reg_ticked(desc, values) else ""
-    photos_only = launch.photos_only_on(desc, values)
+    no_voice = launch.no_voice_on(desc, values)
     subs = launch.subfolders(image_folder, (_str(values.get("LORA_OUTPUT_DIR")), reg),
-                             desc=desc, photos_only=photos_only)
+                             desc=desc, no_voice=no_voice)
     if not subs:
         return ""
     st = {"image_folder": image_folder, "LORA_OUTPUT_DIR": values.get("LORA_OUTPUT_DIR")}
-    rows = launch.repeat_rows(desc, st, subs, photos_only=photos_only)
+    rows = launch.repeat_rows(desc, st, subs, no_voice=no_voice)
     total = sum(n * r for _l, _f, n, r in rows)
     pics = sum(n for _l, _f, n, _r in rows)
     if not total:
@@ -1261,16 +1265,16 @@ def subfolders_note(desc, values, image_folder):
     # the form's values name the kind of training (a label), not FAMILY_FT: a fine-tune's regularisation folder
     reg = _str(values.get("FAMILY_FT_REG_DIR")) if desc.finetune and _kind(desc, values) == "finetune" else ""
     reg = reg or (_str(values.get("FAMILY_REG_DIR")) if reg_ticked(desc, values) else "")   # or a LoRA's (#332)
-    photos_only = launch.photos_only_on(desc, values)
+    no_voice = launch.no_voice_on(desc, values)
     subs = launch.subfolders(image_folder, (_str(values.get("LORA_OUTPUT_DIR")), reg),
-                             desc=desc, photos_only=photos_only)
+                             desc=desc, no_voice=no_voice)
     if not subs:
         return ("This training folder has no sub-folders with pictures." if values.get("TRAIN_SUBFOLDERS") else ""), None
     ext = _str(values.get("DATASET_CAPTION_EXT")) or ".txt"
-    counts = [(rel, launch._media_count(f, desc, photos_only), _uncaptioned(f, ext, desc, photos_only))
+    counts = [(rel, launch._media_count(f, desc, no_voice), _uncaptioned(f, ext, desc, no_voice))
               for rel, f in subs]
     more = sum(n for _r, n, _u in counts)
-    own = launch._media_count(image_folder, desc, photos_only)
+    own = launch._media_count(image_folder, desc, no_voice)
     numbered = sorted((rel for rel, _f in subs if launch.looks_like_repeats(rel)),
                       key=lambda rel: -launch.folder_repeats(rel)[0])       # the clearest example first (3_name)
     looks = len(numbered) >= 2 and not values.get("TRAIN_SUBFOLDER_REPEATS")
@@ -1282,14 +1286,14 @@ def subfolders_note(desc, values, image_folder):
                 f"sub-folder{s}, which {'is' if len(subs) == 1 else 'are'} not trained on.")
         if looks:
             st_ = {"image_folder": image_folder, "LORA_OUTPUT_DIR": values.get("LORA_OUTPUT_DIR")}
-            rr = launch.repeat_rows(desc, st_, subs, photos_only=photos_only)
+            rr = launch.repeat_rows(desc, st_, subs, no_voice=no_voice)
             x = sum(n * k for _l, _f, n, k in rr) / max(1, sum(n for _l, _f, n, _k in rr))
             return (line + f" Their names look like repeat counts ({numbered[0]}).",
                     {"label": f"Train them, with repeats ({x:.1f}x longer epochs)" if x > 1.05 else
                      "Train them, with repeats",
                      "values": {"TRAIN_SUBFOLDERS": True, "TRAIN_SUBFOLDER_REPEATS": True}})
         return line + " Tick this to include them.", None
-    rows = ([("the training folder", own, _uncaptioned(image_folder, ext, desc, photos_only))] if own else []) + counts
+    rows = ([("the training folder", own, _uncaptioned(image_folder, ext, desc, no_voice))] if own else []) + counts
     line = f"Training on {len(rows)} folders, {own + more:,} pictures."
     bare = [(rel, u) for rel, _n, u in rows if u]
     if bare:      # Start refuses a run with uncaptioned pictures: these come first
@@ -1311,10 +1315,10 @@ def _str(x):
     return "" if x is None else str(x).strip()
 
 
-def _uncaptioned(folder, ext, desc=None, photos_only=False):
+def _uncaptioned(folder, ext, desc=None, no_voice=False):
     """Training items accepted by *desc* in a folder with no caption beside them."""
     from fizgig.dataset.masks import is_mask_file
-    exts = launch._media_extensions(desc, photos_only)
+    exts = launch._media_extensions(desc, no_voice)
     try:
         names = os.listdir(folder)
     except OSError:
@@ -1366,7 +1370,7 @@ def state(desc, values, image_folder="", captioner="", speed_file=False, checkpo
             actions["TRAIN_SUBFOLDERS"] = act
     if "TRAIN_SUBFOLDERS" in hidden or not values.get("TRAIN_SUBFOLDERS") or not (
             image_folder and launch.subfolders(image_folder, (_str(values.get("LORA_OUTPUT_DIR")),),
-                                               desc=desc, photos_only=launch.photos_only_on(desc, values))):
+                                               desc=desc, no_voice=launch.no_voice_on(desc, values))):
         hidden.add("TRAIN_SUBFOLDER_REPEATS")       # only under the sub-folder tick, on, with sub-folders to read
     elif values.get("TRAIN_SUBFOLDER_REPEATS") and image_folder and os.path.isdir(image_folder):
         notes["TRAIN_SUBFOLDER_REPEATS"] = repeats_note(desc, values, image_folder)
@@ -1625,7 +1629,7 @@ def state(desc, values, image_folder="", captioner="", speed_file=False, checkpo
     # size row doesn't vanish when the clips sit only under a sub-folder
     subs_on = "TRAIN_SUBFOLDERS" not in hidden and bool(values.get("TRAIN_SUBFOLDERS"))
     media = (launch.dataset_media(image_folder, subs_on, desc=desc,
-                                  photos_only=launch.photos_only_on(desc, values)) if image_folder else set())
+                                  no_voice=launch.no_voice_on(desc, values)) if image_folder else set())
     if "clip" not in media:                          # clips' own size only when the folder holds clips
         hidden.add("CLIP_MEGAPIXELS")
     # what the run ignores (launch.plan): a slider or a fine-tune trains its own blocks (Model Area), and a

@@ -7,6 +7,16 @@ import os as _os
 # The Windows builds' own switch is utils.ort_telemetry.off(), called where onnxruntime loads.
 _os.environ.setdefault("ORT_DISABLE_TELEMETRY", "1")
 _os.environ.setdefault("HF_HUB_DISABLE_TELEMETRY", "1")
+# RunPod's stock PyTorch image exports HF_HUB_ENABLE_HF_TRANSFER=1, and without the hf_transfer package in Fizgig's venv
+# huggingface_hub refuses every small file (tokenizers, configs) instead of using its normal downloader. Off when the
+# package isn't there; with it, the choice stands.
+if _os.environ.get("HF_HUB_ENABLE_HF_TRANSFER", "0").strip().lower() not in ("", "0", "false", "no", "off"):
+    import importlib.util as _ilu
+    import sys as _sys
+    if _ilu.find_spec("hf_transfer") is None:
+        _os.environ["HF_HUB_ENABLE_HF_TRANSFER"] = "0"
+        if "huggingface_hub.constants" in _sys.modules:          # read once, when it is imported
+            _sys.modules["huggingface_hub.constants"].HF_HUB_ENABLE_HF_TRANSFER = False
 # torch.compile's on-disk cache (compiled kernels, keyed by GPU, torch version and code) on a pod's persistent volume:
 # its default is /tmp on the container disk, which a restart, Pause / Resume or Move wipes, so every resume compiled
 # from nothing. On a PC the default (%TEMP% / /tmp) already survives between runs. An existing value wins.

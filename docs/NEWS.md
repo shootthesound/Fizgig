@@ -1,5 +1,37 @@
 # Fizgig news
 
+## 29 Dec 2026: New AMD installs work again
+
+**The AMD installer finishes again, on Linux and Windows.** Since 17 December it stopped with an error about `amdclang++`. If yours did, run `git pull` in the Fizgig folder and then the AMD installer again. An AMD install that already works isn't affected.
+
+**Also:** the fixes made since Fizgig 10. Captions changed during a run work on MiniMax H3 with a 16 GB card and on edit LoRAs, LoRA Isolation keeps its trigger words when you change the previews, and training folder downloads on a pod carry on after a stop.
+
+[Fizgig v10.0.1 release notes](https://github.com/shootthesound/Fizgig/releases/tag/v10.0.1)
+
+## 24 Dec 2026: Fizgig 10
+
+**Your Stream Deck, a spare screen or your phone as Fizgig's controls.** Watch a run, steer it and work Studio's sliders from any of them. Switch them on in Preferences.
+
+![Fizgig's own setup on a 15-key deck: Home, Training, Samples and Studio](assets/hardware/deck_pages.png)
+
+**Put anything on any key.** An editor shows your deck: click a key and choose what it does, give it your own label, icon and colour, and add pages. A status screen has its own editor, where you drag the cards into place. Setups can be shared as files.
+
+**Other hardware takes one Python file.** [The hardware guide](HARDWARE_LAYER.md) shows how to add a device Fizgig doesn't know.
+
+**Also:** SenseNova U1.6 trains past its first preview on cards under 20 GB, with quicker presets and previews up to 4096 a side, and 1.5e-4 is a choice for Min LR.
+
+[Fizgig 10 release notes](https://github.com/shootthesound/Fizgig/releases/tag/v10.0.0)
+
+## 23 Dec 2026: SenseNova U1.6
+
+**SenseNova's 8B image model trains in Fizgig.** LoRA, LoKR, sliders, edit LoRAs and masked training, from a 12 GB card with about 11 GB free. It works straight in pixels, so there's no VAE, and its text encoder is inside the one model file. Added by @spaghettified26.
+
+**All four workbench tools work with it:** Studio, LoRA Royale, the Profiler and Extract, with previews in 8 steps on SenseNova's own Turbo LoRA.
+
+**Also:** Krea 2's memory plan allows for very long captions, first-time downloads get past an expired Hugging Face login, and a round of smaller fixes.
+
+[Fizgig v9.9.9 release notes](https://github.com/shootthesound/Fizgig/releases/tag/v9.9.9)
+
 ## 19 Dec 2026: Saved caption instructions, and Revise for captions you already have
 
 **Save your caption instructions under a name.** The Captions tab keeps an AI caption task's instructions under names of your own, to load into any task later.

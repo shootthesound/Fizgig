@@ -114,6 +114,14 @@ KREA2 = FamilyDescription(
     ema_default="0.98",               # the original's default (Peter's A/B, 9 Sep 2026)
     precisions=("int8", "nf4", "bf16"),
     auto_precisions=("int8", "nf4"),
+    # Caption length (#472, measured 20 Dec 2026 on an RTX 4090, NF4, CAME, EMA, Native GQA, 24 pictures whose
+    # captions differ only in length, peak reserved GB at 15 / 125 / 227 / 337 / 477 tokens): LoKR factor 8 at
+    # 0.5 MP 13.7 / 14.2 / 15.0 / 15.8 / 16.5; from 15 to 477 tokens +2.8 GB at 0.25, 0.5 and 1.0 MP alike (0.61 GB
+    # per 100 tokens, whatever the picture size); a rank-16 LoRA +1.9 GB at 0.5 and 1.0 MP (0.41). train_memory
+    # with the adapter's own share is first passed near 310 tokens (LoKR, 0.25 MP: 14.6 planned), so the figures
+    # cover 300. A bilingual caption of 250-400 tokens put a 16 GB card's LoKR run into system memory (3.4 -> 7-10
+    # s/it) with nothing in the plan to say why
+    caption_memory=(300, 0.41, 0.61),
     compiles=True,
     native_gqa=True,
     swap_ring_size=True,
@@ -152,8 +160,11 @@ KREA2 = FamilyDescription(
     # NF4 at 1 MP is 15.0: rank 16 with previews on peaked 14.9 training / 15.2 previewing on a simulated 16 GB card
     # (#185, 11 Oct 2026) - the old 13.4 (rank 8, previews off) put 16 GB cards on NF4 at 1 MP and filled them;
     # INT8 + 16 swapped blocks peaked 12.7 / 12.9 on the same run
+    # bf16 above 1 MP: 96 GB card - rank 16, adamw8bit, EMA 0.98, compiled with checkpointing
+    # inside the graph, masked training on, previews included (higher of previews on/off: 29.7 vs 29.2 GB at
+    # 1.05 MP). The old extrapolation predicted 29.1 / 30.8 / 32.8 GB at these sizes, within 0.6 GB.
     train_memory={"int8": (((0.25, 16.2), (1.0, 19.1)), 0.42), "nf4": (((0.25, 11.4), (1.0, 15.0)), 0.0),
-                  "bf16": (((0.25, 26.0), (1.0, 28.9)), 0.84)},
+                  "bf16": (((0.25, 26.0), (1.0, 28.9), (1.05, 29.7), (1.5, 31.1), (2.0, 32.4)), 0.84)},
     # without gradient checkpointing: reserved peaks, compiled, ranks 8-16, previews on, RTX PRO 6000 (24 Oct 2026 night; the 2.0 points on real 2 MP photos)
     train_memory_nogc={"int8": ((0.25, 23.2), (0.37, 26.8), (0.5, 30.4), (0.75, 37.6), (1.05, 44.9), (1.5, 57.7), (2.0, 69.9)),
                        "bf16": ((0.25, 34.4), (0.37, 38.1), (0.5, 41.8), (0.75, 49.2), (1.05, 56.9), (1.5, 69.8), (2.0, 82.4))},

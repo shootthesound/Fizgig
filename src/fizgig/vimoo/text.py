@@ -136,7 +136,8 @@ def _glyph_asset(name):
     try:
         return hf_hub_download(GLYPH_REPO, name, revision=GLYPH_REVISION, local_files_only=True)
     except Exception:
-        return hf_hub_download(GLYPH_REPO, name, revision=GLYPH_REVISION)
+        from fizgig.utils import hf_public          # survives an expired Hugging Face login (#474)
+        return hf_public.download(repo_id=GLYPH_REPO, filename=name, revision=GLYPH_REVISION)
 
 
 def glyph_added_tokens(colors, fonts):

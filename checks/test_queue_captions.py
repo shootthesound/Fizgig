@@ -69,3 +69,39 @@ def test_stopped_caption_job_holds_the_queue(q):
     captions._ended("stopped")
     st = queue.status()
     assert st["held"] and len(st["items"]) == 1       # the run is still queued, waiting for Start queue
+
+
+def test_stop_while_the_model_loads_holds_the_queue(q):
+    """Stop during the load ends the worker. The queue was never told: it sat there neither held nor waiting, and the
+    next captions made by hand moved it on."""
+    import subprocess
+    import sys
+    import threading
+    import time
+
+    def starter(item):
+        captions.when_done(lambda result: queue.on_run_ended(result, item["lora"], starter))
+        return True, ""
+
+    proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"], stdout=subprocess.PIPE,
+                            stderr=subprocess.STDOUT, stdin=subprocess.PIPE, text=True, bufsize=1)
+    try:
+        with captions._lock:
+            captions._st.update(proc=proc, key=("test",), state="loading", model="x", ready=threading.Event(),
+                                phase="loading", job="captions")
+        reader = threading.Thread(target=captions._reader, args=(proc,), daemon=True)
+        reader.start()
+        queue.add_captions({"folder": q}, q, "Captions: set")
+        queue.add("klein", {}, q, "lora1", q)
+        queue.start_next(starter)
+        time.sleep(0.2)
+        captions.stop()
+        reader.join(10)
+        st = queue.status()
+        assert st["held"] and "Start queue" in st["reason"] and not st["failed"]
+        assert [i["lora"] for i in st["items"]] == ["lora1"]
+        assert captions._on_end[0] is None            # nothing left for a later caption job to set off
+    finally:
+        captions._on_end[0] = None
+        if proc.poll() is None:
+            proc.kill()

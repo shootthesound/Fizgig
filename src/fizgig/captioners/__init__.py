@@ -92,8 +92,11 @@ class Captioner:
         """Download everything load() will need, so it then works offline: by default the pinned snapshot without
         desc.download_skip. A captioner whose first use caches more than its own files - a trust_remote_code model's
         code, which can live in another repo - overrides this to fetch that too (FlorenceCaptioner)."""
-        from huggingface_hub import snapshot_download
-        snapshot_download(files["repo"], revision=files["revision"], ignore_patterns=list(desc.download_skip) or None)
+        # through hf_public, as every other download: a saved Hugging Face login that has expired is sent with the
+        # request even for a public repo and gets a 401, so it is tried once more without the login (#474)
+        from fizgig.utils import hf_public
+        hf_public.snapshot(repo_id=files["repo"], revision=files["revision"],
+                           ignore_patterns=list(desc.download_skip) or None)
 
     def load(self) -> None:
         raise NotImplementedError

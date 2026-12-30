@@ -1,0 +1,16 @@
+{
+  "name": "Status (tall screen)",
+  "for": "A portrait screen: the latest preview on top, the run under it, the buttons at the bottom.",
+  "grid": [6, 12],
+  "controls": [
+    {"control": "title",      "at": [0, 0, 6, 1]},
+    {"control": "preview",    "at": [0, 1, 6, 5]},
+    {"control": "progress",   "at": [0, 6, 3, 2]},
+    {"control": "gpu",        "at": [3, 6, 3, 1]},
+    {"control": "time_left",  "at": [3, 7, 3, 1]},
+    {"control": "loss",       "at": [0, 8, 6, 2]},
+    {"do": "start",           "at": [0, 10, 2, 2]},
+    {"do": "pause",           "at": [2, 10, 2, 2]},
+    {"do": "stop",            "at": [4, 10, 2, 2]}
+  ]
+}

@@ -55,7 +55,8 @@ SDXL = FamilyDescription(
         ModelFile("sdxl_checkpoint", "SDXL checkpoint", True, _JUGG, "Juggernaut-XL_v9_RunDiffusionPhoto_v2.safetensors",
                   7.11, role="dit",
                   hint="Any SDXL checkpoint (.safetensors, the single file ComfyUI loads). Juggernaut XL is a strong "
-                       "photographic base; Illustrious, Pony, RealVis and other SDXL fine-tunes work the same way. "
+                       "photographic base; Illustrious, Pony, NoobAI (Epsilon and V-Pred), RealVis and other SDXL "
+                       "fine-tunes work the same way. "
                        "Train on the checkpoint you will use the LoRA with.",
                   download_label="Download Juggernaut XL v9",
                   download_note="~7.1 GB - RunDiffusion (Juggernaut-XL_v9_RunDiffusionPhoto_v2.safetensors), "
@@ -73,6 +74,7 @@ SDXL = FamilyDescription(
     prefs_title="Model Paths (SDXL)",
     prefs_intro="One SDXL checkpoint is all SDXL needs: its VAE and text encoders come from the same file.",
     text_encoder_label="CLIP-L + CLIP-G",
+    text_follows_checkpoint=True,    # an empty caption: zeros for epsilon, encoded for V-Pred (sdxl/driver)
     vae_label="SDXL VAE",
 
     latent_channels=4,                # unet/config.json in_channels 4
@@ -141,6 +143,7 @@ SDXL = FamilyDescription(
                        "noise (Peter, 5 Oct 2026)",
         "activation_cache": "not built yet (6 Nov 2026 ability audit): the UNet's blocks need the step-1 replay hook",
         "int8_attention": "not built yet (6 Nov 2026 ability audit): SDXL's attention doesn't go through attend()",
+        "background_thinning": "a UNet: its convolutions need the whole picture, so no token can be left out",
     },
     # Slider LoRAs (prompt pairs, or before/after photo pairs): epsilon prediction works as Concept Sliders' SDXL
     # recipe does - the target is built from the UNet's own predictions (families/train.py)
@@ -175,8 +178,9 @@ SDXL = FamilyDescription(
                       "face, disfigured, gross proportions, malformed limbs, missing arms, missing legs, extra arms, "
                       "extra legs, fused fingers, too many fingers, long neck,mask"),
     preview_cfg_note="SDXL needs CFG: 3 is the default, 3 to 5 the usual range (Juggernaut's skin turns waxy above "
-                     "6-7). Above 1 the negative prompt applies.",
-    samples_text=(("sampler", "sampler DPM++ 2M SDE, Karras schedule (in ComfyUI: dpmpp_2m_sde / karras)"),),
+                     "6-7; NoobAI V-Pred's makers say 4 to 5). Above 1 the negative prompt applies.",
+    samples_text=(("sampler", "sampler DPM++ 2M SDE, Karras schedule (in ComfyUI: dpmpp_2m_sde / karras); Euler on a "
+                              "V-Pred checkpoint with zero terminal SNR (NoobAI V-Pred)"),),
     preview_width=1024,
     preview_height=1024,
     repair_size=1024,                 # a 1 MP model; a 1024 render at 30 steps took 3.3 s on a 5090
@@ -207,6 +211,16 @@ SDXL = FamilyDescription(
     ),
 
     options=(
+        # auto = the checkpoint's own markers (sdxl/driver.read_prediction), which Studio and the other tools go by too
+        FamilyOption("SDXL_PREDICTION", "Prediction Type", tab="model", choices=(
+            # aux: the text cache stage encodes an empty caption by it too (sdxl/driver.cache_stage)
+            ("Auto (read from the checkpoint)", ""),
+            ("Epsilon", "prediction=epsilon aux:prediction=epsilon"),
+            ("V-prediction + zero terminal SNR", "prediction=v_zsnr aux:prediction=v_zsnr"),
+            ("V-prediction", "prediction=v aux:prediction=v")),
+            hint="What the checkpoint was trained to predict. Auto is right for Illustrious, Pony, Juggernaut and both "
+                 "NoobAI versions: a V-Pred file says so inside, and the Log names what was found. Set it only for a "
+                 "V-Pred merge that lost its marker (NoobAI V-Pred merges: V-prediction + zero terminal SNR)."),
         # A/B 5 Oct 2026 (Juggernaut v9, 115 photos, 1 MP, rank 16 adaptive, 8 epochs, every checkpoint re-rendered
         # with the same sampler, prompts and seeds): Min-SNR 5 + offset 0.0357 reached the likeness no sooner and
         # wandered at epoch 4; plain MSE locked it from epoch 4. One run each, so off by default, kept as options.
@@ -215,7 +229,8 @@ SDXL = FamilyDescription(
                           "Fizgig's A/B it gave no gain, so it starts off.", section="other"),
         FamilyOption("SDXL_NOISE_OFFSET", "Noise offset", kind="entry", tokens="noise_offset={}", default="0",
                      width=8, hint="0.0357 is the offset SDXL base was trained with; 0 (off) trained as well in "
-                                   "Fizgig's A/B.", section="other"),
+                                   "Fizgig's A/B. Leave it at 0 for NoobAI V-Pred: its schedule already reaches pure "
+                                   "noise, which is what the offset stands in for.", section="other"),
     ),
     notes=(
         ("Captions and prompts longer than CLIP's 77 tokens are encoded in 77-token chunks side by side, as ComfyUI "
@@ -223,6 +238,10 @@ SDXL = FamilyDescription(
         ("Training: DDPM epsilon prediction on SDXL's scaled-linear schedule (betas 0.00085-0.012, 1000 steps), "
          "uniform timesteps, unweighted MSE; size conditioning (time_ids) from the bucket size with no crop.",
          f"{_SDXL} scheduler/scheduler_config.json"),
+        ("V-Pred checkpoints (NoobAI V-Pred): v-prediction, the schedule rescaled to zero terminal SNR when the file "
+         "carries the ztsnr marker, and Euler previews.",
+         "ComfyUI comfy/supported_models.py SDXL.model_type; Laxhar/noobai-XL-Vpred-1.0 card; Lin et al. 2023 "
+         "(arXiv 2305.08891)"),
         ("The VAE runs in fp32: SDXL's VAE overflows in half precision.", "madebyollin/sdxl-vae-fp16-fix card"),
     ),
 )

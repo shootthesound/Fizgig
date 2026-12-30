@@ -12,6 +12,7 @@ import json
 import logging
 import os
 import time
+import traceback
 
 import torch
 
@@ -85,6 +86,49 @@ def _items(group):
     return out
 
 
+def _caption_rules(group):
+    """{item key: its dataset's caption_replace}: how the run reads that picture's caption (Fizgig LoRA Isolation's
+    joined trigger word, "zwxem, a woman" -> "zwxemwoman"). A picture whose dataset has none is left out."""
+    out = {}
+    for ds in group.datasets:
+        rules = getattr(getattr(ds, "datasource", None), "caption_replace", None)
+        if rules and getattr(ds, "batch_manager", None) is not None:
+            out.update((str(it.item_key), rules) for bucket in ds.batch_manager.buckets.values() for it in bucket)
+    return out
+
+
+def _before_pictures(group, items):
+    """{item key: (its before-pictures, their recorded sizes)} for the edit pairs among `items` ({key: ItemInfo}): the
+    pictures the text stage encoded with each caption, at the sizes its text cache recorded (cache.save_cond's
+    reference_sizes - only an edit run writes them). None in place of the pictures when they can't be read now."""
+    from safetensors import safe_open
+    from fizgig.dataset.image_dataset import resize_image_to_bucket
+    out = {}
+    for ds in group.datasets:
+        src, prefix = getattr(ds, "datasource", None), str(getattr(ds, "item_prefix", "") or "")
+        if not getattr(src, "has_control", False):
+            continue
+        at = {prefix + os.path.splitext(os.path.basename(p))[0]: i for i, p in enumerate(src.image_paths)}
+        for k in items:
+            if k in out or k not in at:
+                continue
+            sizes = ""
+            try:
+                with safe_open(items[k].text_encoder_output_cache_path, framework="pt") as f:
+                    sizes = (f.metadata() or {}).get("reference_sizes", "")
+                if not sizes:
+                    continue                             # a slider's pair: its caption is encoded on its own
+                pics = src.get_image_data(at[k])[3]
+                want = [tuple(int(n) for n in s.split("x")) for s in sizes.split(",")]
+                if len(want) != len(pics):
+                    raise ValueError(f"{len(pics)} before-picture(s), the run was cached with {len(want)}")
+                out[k] = ([resize_image_to_bucket(c, wh) for c, wh in zip(pics, want)], sizes)
+            except Exception:
+                logger.warning(f"[caption-fix] '{k}': its before-picture could not be read", exc_info=True)
+                out[k] = (None, sizes)
+    return out
+
+
 def _reg_keys(group):
     """The item keys of the run's regularisation set (dataset blocks marked is_reg)."""
     out = set()
@@ -112,11 +156,14 @@ class Watch:
         self.instr, self.instr_detailed = recaption_instruction, recaption_instruction_detailed
         self.revise = bool(recaption_revise)      # the first try corrects the caption there is (#244)
         self.recaptioned = {}
+        self.failed = 0                     # epochs in a row whose new captions could not be encoded
         self.captioner_path = captioner_path
         self.watch = None
         self.reg = _reg_keys(group)         # the regularisation set's pictures: never recorded or judged
         if not resume:
             _cleanup(output_dir)
+        elif start_epoch > 0:
+            _rewind(output_dir, start_epoch)
         if auto_recaption and not (captioner_path and os.path.isfile(captioner_path)):
             logger.warning("[auto-recaption] needs the captioner (--captioner: the Krea 2 Qwen3-VL-4B text encoder "
                            "file) - off")
@@ -302,52 +349,65 @@ class Watch:
             return
         logger.info(f"[caption-fix] epoch boundary {epoch}: {len(todo)} manual edit(s), {len(auto)} stuck image(s) "
                     f"to auto-recaption...")
-        from fizgig.families import cache, quant
-        if parkable:
+        # an edit pair's caption is encoded together with its before-picture(s), as the text stage does it
+        before = _before_pictures(self.group, {r[0]: items[r[0]] for r in todo + auto})
+        unread = {k for k, (pics, _s) in before.items() if pics is None}
+        if unread:
+            logger.warning(f"[caption-fix] {len(unread)} edit pair(s) keep the caption they started with")
+            todo, auto = [r for r in todo if r[0] not in unread], [r for r in auto if r[0] not in unread]
+            if not todo and not auto:
+                _remove(processing)
+                return
+        from fizgig.families import quant
+        # room for the encoder: the driver's own park (H3), or the whole model on the CPU. A block-swapped model is
+        # small enough to stay, unless the encoder has to see pictures
+        tok = (self.driver.park_for(dit, device, self.driver.encoder_room_gb(self.te_path, references=bool(before)),
+                                    "the new captions' text encoder") if parkable or before else None)
+        park = parkable and tok is None
+        if park:
             quant.move(dit, "cpu")
             gc.collect()
             torch.cuda.empty_cache()
-        ok = False
+        failed = False
         try:
+            short = self.driver.encoder_ram_short(self.te_path, device, references=True) if before else ""
+            if short:
+                logger.warning(f"[caption-fix] {len(before)} edit pair(s) keep the caption they started with for this "
+                               f"run: {short}. The new captions are saved with the pictures, and the next run uses "
+                               f"them.")
+                self.auto_recaption = self.auto_recaption and not auto        # don't caption them again every epoch
+                todo, auto = [r for r in todo if r[0] not in before], [r for r in auto if r[0] not in before]
             if auto:
                 todo += self._recaption(auto, items, device)
-            if not todo:        # every stuck image failed to caption: nothing to re-encode, they retry next time
-                _remove(processing)
-                return
-            te = self.driver.load_text_encoder(self.te_path, device)
-            try:
-                desc = self.driver.description
-                from fizgig.dataset.image_dataset import caption_lines, text_cache_alt_path, text_cache_alts
-                jobs = []          # (item, None for its own cache or the line's path, text): one per caption line
-                for _k, item, cap, _a in todo:
-                    lines = (caption_lines(cap) or [cap]) if self.multi_caption else [cap]
-                    jobs += [(item, None if j == 0 else text_cache_alt_path(item.text_encoder_output_cache_path, j),
-                              line) for j, line in enumerate(lines)]
-                for i in range(0, len(jobs), 4):
-                    chunk = jobs[i:i + 4]
-                    for (item, alt, text), cond in zip(chunk, self.driver.encode_text(te, [t for _, _, t in chunk])):
-                        if alt is None:
-                            item.caption = text
-                            self.driver.save_text_cache(item, cond)   # the loader reads this file every step
-                        else:
-                            cache.save_cond_file(desc, alt, text, cond, item.item_key)
-                if self.multi_caption:     # a caption that lost lines: its old lines' caches go, or they'd still train
-                    for _k, item, cap, _a in todo:
-                        keep = max(0, len(caption_lines(cap) or [cap]) - 1)
-                        for extra in text_cache_alts(item.text_encoder_output_cache_path)[keep:]:
-                            _remove(extra)
-                ok = True
-            finally:
-                self.driver.unload_text_encoder(te)
-                del te
-                gc.collect()
-                torch.cuda.empty_cache()
-        finally:
-            if parkable:
+            if todo:
+                self._encode(todo, before, device)
+        except Exception:
+            failed = True
+            # as text: a log handler that keeps the record would keep the traceback, and the encoder it holds
+            logger.warning("[caption-fix] the new captions could not be encoded - training continues\n"
+                           + traceback.format_exc())
+        finally:           # after the except: a failed encoder is held by its traceback until then
+            gc.collect()
+            torch.cuda.empty_cache()
+            if tok is not None:
+                self.driver.unpark(dit, device, tok)
+            if park:
                 quant.move(dit, device)
-        if not ok:     # already-written AI captions re-queue as if manual: no need to regenerate them
-            _requeue(path, processing, {**updates, **{k: c for k, _, c, a in todo if a > 0}})
+        if failed:
+            self.failed += 1
+            if self.failed < 2:        # tried once more: AI captions as if manual, no need to write them again
+                logger.info("[caption-fix] trying them again after the next epoch")
+                _requeue(path, processing, {**updates, **{k: c for k, _, c, a in todo if a > 0}})
+                return
+            logger.warning("[caption-fix] it failed twice: these pictures keep the caption they started with for this "
+                           "run. The new captions are saved with the pictures, and the next run uses them.")
+            self.auto_recaption = False
+            _remove(processing)
             return
+        if not todo:        # every stuck image failed to caption: nothing to re-encode, they retry next time
+            _remove(processing)
+            return
+        self.failed = 0
         for k, _, _, attempt in todo:
             if attempt > 0:
                 self.recaptioned[k] = max(self.recaptioned.get(k, 0), attempt)
@@ -361,6 +421,49 @@ class Watch:
         _remove(processing)
         logger.info(f"[caption-fix] {len(todo)} caption(s) re-encoded - next epoch trains on the fixed text. "
                     f"Loss-watch history reset for: " + ", ".join(k for k, _, _, _ in todo))
+
+    def _encode(self, todo, before, device):
+        """Encode the new captions into the pictures' text caches, which the loader reads every step. todo: (key, item,
+        caption, attempt) rows; before: the edit pairs among them (_before_pictures)."""
+        from fizgig.dataset.image_dataset import caption_lines, text_cache_alt_path, text_cache_alts
+        from fizgig.families import cache
+        desc = self.driver.description
+        te = (self.driver.load_reference_text_encoder if before else self.driver.load_text_encoder)(self.te_path, device)
+        try:
+            for k, item, cap, _a in todo:
+                if k in before:
+                    pics, sizes = before[k]
+                    cond = self.driver.encode_text_with_references(te, [cap], [pics])[0]
+                    item.caption = cap
+                    cache.save_cond(desc, item, cond, sizes)
+            rules = _caption_rules(self.group)     # read as the dataset reads it (Isolation's joined trigger word)
+            jobs = []          # (item, None for its own cache or the line's path, text): one per caption line
+            for _k, item, cap, _a in todo:
+                if _k in before:
+                    continue           # done above, with its pictures
+                lines = (caption_lines(cap) or [cap]) if self.multi_caption else [cap]
+                for pat, to in rules.get(_k, ()):
+                    lines = [pat.sub(lambda _m, w=to: w, line) for line in lines]
+                jobs += [(item, None if j == 0 else text_cache_alt_path(item.text_encoder_output_cache_path, j),
+                          line) for j, line in enumerate(lines)]
+            for i in range(0, len(jobs), 4):
+                chunk = jobs[i:i + 4]
+                for (item, alt, text), cond in zip(chunk, self.driver.encode_text(te, [t for _, _, t in chunk])):
+                    if alt is None:
+                        item.caption = text
+                        self.driver.save_text_cache(item, cond)   # the loader reads this file every step
+                    else:
+                        cache.save_cond_file(desc, alt, text, cond, item.item_key)
+            if self.multi_caption:     # a caption that lost lines: its old lines' caches go, or they'd still train
+                for _k, item, cap, _a in todo:
+                    keep = max(0, len(caption_lines(cap) or [cap]) - 1)
+                    for extra in text_cache_alts(item.text_encoder_output_cache_path)[keep:]:
+                        _remove(extra)
+        finally:
+            self.driver.unload_text_encoder(te)
+            del te
+            gc.collect()
+            torch.cuda.empty_cache()
 
     def _recaption(self, auto, items, device):
         """Caption the stuck images with the shared captioner (Krea 2's Qwen3-VL-4B, loaded for the call and freed
@@ -511,6 +614,50 @@ def _cleanup(output_dir):
             os.replace(jl, jl + "." + time.strftime("%Y%m%d%H%M%S") + ".bak")
         except OSError:
             pass
+
+
+def _rewind(output_dir, epoch):
+    """A run continued from a state older than its log's end (stopped or crashed after its last save) trains those
+    epochs again: their lines leave the per-image log, as they leave the loss graph's (training/step_log.py), or every
+    later resume and the per-image charts would count both. A caption fixed after that state is still the picture's
+    caption, so its fix moves back to the state's epoch and the resume starts that picture's history afresh there."""
+    ll = os.path.join(output_dir, "loss_log")
+    log = os.path.join(ll, "per_image_loss.jsonl")
+    try:
+        kept, dropped = [], 0
+        with open(log, encoding="utf-8") as f:
+            for line in f:
+                try:
+                    keep = int(json.loads(line)["epoch"]) <= epoch
+                except (ValueError, KeyError, TypeError):
+                    keep = False                         # cut short by the crash
+                if keep:
+                    kept.append(line if line.endswith("\n") else line + "\n")
+                else:
+                    dropped += 1
+        if dropped:
+            with open(log + ".tmp", "w", encoding="utf-8") as f:
+                f.writelines(kept)
+            os.replace(log + ".tmp", log)
+    except FileNotFoundError:
+        pass
+    except OSError as e:
+        logger.warning(f"[loss-watch] could not drop the epochs this run trains again from the per-image log ({e})")
+    ledger = os.path.join(ll, "caption_updates_applied.json")
+    try:
+        with open(ledger, encoding="utf-8") as f:
+            fixes = {k: (v if isinstance(v, list) else [v]) for k, v in json.load(f).items()}
+        late = [e for v in fixes.values() for e in v if int(e.get("epoch", 0) or 0) > epoch]
+        for e in late:
+            e["epoch"] = epoch
+        if late:
+            with open(ledger + ".tmp", "w", encoding="utf-8") as f:
+                json.dump(fixes, f, indent=2)
+            os.replace(ledger + ".tmp", ledger)
+    except FileNotFoundError:
+        pass
+    except (OSError, ValueError, AttributeError, TypeError) as e:
+        logger.warning(f"[loss-watch] could not read this run's caption fixes ({e})")
 
 
 def _remove(path):

@@ -233,10 +233,11 @@ def subject(folder, trigger, cls="", ext=".txt", kind="auto"):
     if not phrase:
         # the trigger, then "a" / "an", up to three describing words, then a known class word: "zwxem, a young woman"
         # gives "a woman" (never "a young")
-        pat = re.compile(r"^\s*" + re.escape(trigger) + r"\s*,?\s*(an?)\s+(?:[A-Za-z'-]+\s+){0,3}?(" +
+        pat = re.compile(r"^\s*" + re.escape(trigger) + r"\s*,?\s*(?:an?)\s+(?:[A-Za-z'-]+\s+){0,3}?(" +
                          "|".join(CLASS_WORDS) + r")\b", re.I)
         caps = _captions(folder, ext)
-        found = collections.Counter(f"{m.group(1).lower()} {m.group(2).lower()}" for c in caps if (m := pat.match(c)))
+        # the class word's own article: "an old man" is "a man"
+        found = collections.Counter(class_phrase(m.group(1).lower()) for c in caps if (m := pat.match(c)))
         if not found:        # no "<trigger>, a woman" opening: the class word the trigger's captions use most
             anywhere = re.compile(r"(?<!\w)(" + "|".join(CLASS_WORDS) + r")(?!\w)", re.I)
             trig = re.compile(r"(?<!\w)" + re.escape(trigger) + r"(?!\w)", re.I)
@@ -310,6 +311,13 @@ class _Faces:
         self.log, self.det, self.broken = log, None, False
 
     def center(self, im):
+        f = self.largest(im)
+        return f.center if f else None
+
+    def usable(self):
+        return not self.broken
+
+    def largest(self, im):
         if self.broken:
             return None
         try:
@@ -318,18 +326,99 @@ class _Faces:
                 self.det = FaceDetector()
                 if not self.det.available:
                     raise RuntimeError("no face detector installed")
-            f = self.det.get_largest(self.det.detect_from_pil(im))
-            return f.center if f else None
+            return self.det.get_largest(self.det.detect_from_pil(im))
         except Exception as e:      # no detector: centre crops, as before
             self.broken = True
             self.log(f"[multi-person] face detection unavailable ({e}) - side-by-sides use centre crops")
             return None
 
 
-def _picks(photos, rng, face_first, faces, load):
+CLIP_SHOTS = 8               # frames looked at in each clip, spread through it
+CLIPS_MAX = 24               # clips looked at: enough for a different one behind every side-by-side
+FRONT_ON = 0.6               # front_on() at or above this: the face looks at the camera (0.5 is about 35 degrees)
+
+
+def front_on(kps):
+    """How front-on a face is, 0-1, from its eyes and nose: the nose sits on the line down from the middle of the eyes
+    when the face looks at the camera, and slides towards one eye as it turns. None without the points."""
+    if not kps or len(kps) < 3:
+        return None
+    (lx, ly), (rx, ry), (nx, ny) = kps[:3]
+    ex, ey = rx - lx, ry - ly
+    d2 = ex * ex + ey * ey
+    if d2 <= 0:
+        return 0.0
+    along = ((nx - (lx + rx) / 2) * ex + (ny - (ly + ry) / 2) * ey) / d2      # measured along the eyes: a tilt is fine
+    return max(0.0, 1.0 - 2.0 * abs(along))
+
+
+def _sharpness(im):
+    """How much fine detail a face holds, at one size so a big soft face doesn't win over a smaller sharp one."""
+    import numpy as np
+    a = np.asarray(im.convert("L").resize((128, 128)), dtype=np.float32)
+    lap = 4 * a[1:-1, 1:-1] - a[:-2, 1:-1] - a[2:, 1:-1] - a[1:-1, :-2] - a[1:-1, 2:]
+    return float(lap.var())
+
+
+def _clip_shots(path, n=CLIP_SHOTS, short=1080):
+    """`n` frames spread through a clip, upright, the short side at most `short` pixels."""
+    from fizgig.utils import video_in
+    i = video_in.info(path)
+    w, h, secs = i["width"], i["height"], i["seconds"]
+    k = min(1.0, short / max(1, min(w, h)))
+    return video_in.read(path, secs / (2 * n), n, (0, 0, w, h), max(2, round(w * k)), max(2, round(h * k)),
+                         n / secs if secs > 0 else 1.0)[0]
+
+
+def clip_frames(clips, rng, faces, want, face_first=True, log=print, shots=None):
+    """Up to `want` (picture, face centre) from a subject's clips for their side-by-sides: sharp, front-on frames with
+    a good-sized face, one from each clip before a second from any. face_first: framed on the face, as Image Prep's
+    face crops are; off: the whole frame. A clip with no front-on frame gives its best one, after the others'."""
+    shots = shots or _clip_shots
+    order = list(clips)
+    rng.shuffle(order)
+    ranked = []                                  # per clip: [(front-on?, score, picture, centre)], best first
+    for path in order[:CLIPS_MAX]:
+        try:
+            frames = shots(path)
+        except Exception as e:                   # one unreadable clip never stops the run
+            log(f"[multi-person] {os.path.basename(path)}: no frame could be read ({e})")
+            continue
+        seen = []
+        for im in frames:
+            f = faces.largest(im)
+            if f is None:
+                continue
+            x0, y0, x1, y1 = f.bbox
+            face = im.crop((max(0, x0), max(0, y0), min(im.width, x1), min(im.height, y1)))
+            if min(face.size) < 48:              # too small to show who it is
+                continue
+            front = front_on(f.kps)
+            seen.append((front, _sharpness(face), min(1.0, min(face.size) / 256.0), im, f))
+        top = max((s[1] for s in seen), default=0.0) or 1.0
+        best = []
+        for front, sharp, size, im, f in seen:
+            fr = 0.5 if front is None else front       # a face finder without the points: judged on the rest
+            pic, centre = im, f.center
+            if face_first:
+                from fizgig.face_utils import crop_to_face
+                pic, centre = crop_to_face(im, f, 60.0), None
+            best.append((fr >= FRONT_ON, (0.1 + fr) * size * (sharp / top) ** 0.5, pic, centre))
+        if not best and frames and not faces.usable():       # no face finder installed: the middle frame, as it is
+            best = [(False, 0.0, frames[len(frames) // 2], None)]
+        if best:
+            ranked.append(sorted(best, key=lambda b: (b[0], b[1]), reverse=True))
+    fronts = [[b for b in r if b[0]] for r in ranked]
+    out = [(r[k][2], r[k][3]) for k in range(max((len(r) for r in fronts), default=0)) for r in fronts if k < len(r)]
+    out += [(r[0][2], r[0][3]) for r, f in zip(ranked, fronts) if not f]
+    return out[:want]
+
+
+def _picks(photos, rng, face_first, faces, load, frames=None):
     """PER_SUBJECT (photo, face centre) picks, no photo twice until every usable one is used. face_first: Image Prep's
     face crops first, then photos with a face found, photos without one only if nothing else is left; off: every
-    photo in one random order. A face crop is never cropped further (only trimmed square); others centre on the face."""
+    photo in one random order. A face crop is never cropped further (only trimmed square); others centre on the face.
+    frames(n): up to n (picture, face centre) from the subject's clips, asked for when the photos don't fill them."""
     crops = [n for n in photos if n.startswith(FACECROP)]
     rest = [n for n in photos if not n.startswith(FACECROP)]
     rng.shuffle(crops)
@@ -343,23 +432,31 @@ def _picks(photos, rng, face_first, faces, load):
             continue
         c = faces.center(load(n))
         (out if c or not face_first else faceless).append((n, c))
+    if frames is not None and len(out) < PER_SUBJECT:
+        out += frames(PER_SUBJECT - len(out))
     out += faceless                     # face_first: photos without a face only as a last resort
     return [out[k % len(out)] for k in range(PER_SUBJECT)]
 
 
-def build(subjects, ext=".txt", seed=42, log=print, face_first=True):
+def build(subjects, ext=".txt", seed=42, log=print, face_first=True, clips=False):
     """Each subject's composites: {"folder", "fused", "out", "index"} -> PER_SUBJECT side-by-sides in `out` (a
     training photo next to a stranger, side at random, the caption stranger-first with the fused trigger). The
-    training photo's half: see _picks. Rebuilt only when what it was built from changes."""
+    training photo's half: see _picks. clips (a model that trains them): frames from the folder's clips fill what its
+    photos don't. Rebuilt only when what it was built from changes."""
     from PIL import Image
     people = strangers()
     faces = _Faces(log)
     for s in subjects:
         photos = sorted(n for n in os.listdir(s["folder"]) if n.lower().endswith(_IMG) and not is_mask_file(n))
-        if not photos:
-            raise ValueError(f"no photos in {s['folder']}")
+        vids = []
+        if clips:
+            from fizgig.dataset.image_dataset import VIDEO_EXTENSIONS
+            vids = sorted(n for n in os.listdir(s["folder"])
+                          if os.path.splitext(n)[1].lower() in {e.lower() for e in VIDEO_EXTENSIONS})
+        if not photos and not vids:
+            raise ValueError(f"no photos{' or clips' if clips else ''} in {s['folder']}")
         stamps = []                              # a photo edited or replaced under the same name rebuilds them
-        for n in photos:
+        for n in photos + vids:
             st = os.stat(os.path.join(s["folder"], n))
             stamps.append([n, int(st.st_mtime), st.st_size])
         sig = {"photos": stamps, "fused": s["fused"], "n": PER_SUBJECT, "seed": seed, "index": s["index"],
@@ -380,11 +477,19 @@ def build(subjects, ext=".txt", seed=42, log=print, face_first=True):
         rng = random.Random(seed * 1000 + s["index"])
         order = list(range(len(people)))
         rng.shuffle(order)
-        load = lambda n: flatten(open_upright(os.path.join(s["folder"], n)))
-        picks = _picks(photos, rng, face_first, faces, load)
-        n_crops = sum(1 for n, _c in picks if n.startswith(FACECROP))
+        # a pick is a photo's name, or a frame from a clip (the picture itself)
+        load = lambda n: flatten(open_upright(os.path.join(s["folder"], n))) if isinstance(n, str) else n.convert("RGB")
+        paths = [os.path.join(s["folder"], n) for n in vids]
+        picks = _picks(photos, rng, face_first, faces, load,
+                       (lambda want: clip_frames(paths, rng, faces, want, face_first, log)) if vids else None)
+        if not picks:
+            raise ValueError(f"no face found in the clips in {s['folder']}: add a few photos of this person")
+        n_frames = sum(1 for n, _c in picks if not isinstance(n, str))
+        n_crops = sum(1 for n, _c in picks if isinstance(n, str) and n.startswith(FACECROP))
         log(f"[multi-person] {s['fused']}: side-by-sides from {n_crops} face crop(s) and "
-            f"{PER_SUBJECT - n_crops} other photo(s)" + ("" if face_first else " (face crops not put first)"))
+            f"{PER_SUBJECT - n_crops - n_frames} other photo(s)" +
+            (f" and {n_frames} frame(s) from clips" if vids else "") +
+            ("" if face_first else " (face crops not put first)"))
         for k in range(PER_SUBJECT):
             path, desc = people[order[k % len(order)]]
             mine, center = picks[k]

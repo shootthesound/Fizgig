@@ -91,6 +91,11 @@ def release_memory():
         import torch
         if torch.cuda.is_available():
             torch.cuda.empty_cache()
+            # page-locked system memory is kept for reuse too, by an allocator of its own: H3's streamed encoder left
+            # 15 GB held for the whole run
+            host = getattr(torch._C, "_host_emptyCache", None)
+            if host is not None:
+                host()
     except ImportError:
         pass
 
@@ -236,6 +241,10 @@ class FamilyDriver:
         """The run's --family_option KEY=VALUE pairs, before the dataset is built (an option may shape it)."""
         self.options = dict(options)
 
+    def set_checkpoint(self, dit_path: str) -> None:
+        """The run's DiT file, named before anything loads: captions and preview prompts are encoded first, and what
+        the model is can shape that (SDXL's empty prompt). Default: nothing."""
+
     def prepare_training(self, dit, group, net=None) -> None:
         """After the DiT and the LoRA (`net`, the FamilyLoRA) are built, before the first step: install model-side
         training state (H3: TREAD, the caption-dropout embed, the preview Turbo). Default: nothing."""
@@ -261,6 +270,15 @@ class FamilyDriver:
     def run_metadata(self) -> dict:
         """Extra ss_* keys this run's family options put in every saved LoRA. Default: none."""
         return {}
+
+    def checkpoint_metadata(self) -> dict:
+        """What a saved fine-tune says about itself so that it loads as it was trained. Default: nothing."""
+        return {}
+
+    def preview_sampler(self, settings, dit_path) -> tuple:
+        """(sampler, scheduler) as the previews' settings list names them. Default: the recipe's. A driver whose
+        sampler follows the checkpoint (SDXL's zero-terminal-SNR ones) says which it uses."""
+        return settings.sampler, settings.scheduler
 
     def step_policy(self, batch: dict, epoch: int) -> tuple:
         """(skip, lr_multiplier) for this item's step in 1-based `epoch`: skip = no forward, no loss, no record
@@ -563,6 +581,16 @@ class FamilyDriver:
 
     def unpark(self, dit, device, token) -> None:
         """Undo park_for."""
+
+    def encoder_room_gb(self, path, references=False) -> float:
+        """Free VRAM to ask park_for for before the text encoder loads during a run (references: the build that sees
+        an edit's pictures)."""
+        return (os.path.getsize(path) / 1024 ** 3 if path and os.path.exists(path) else 0.0) + 2.0
+
+    def encoder_ram_short(self, path, device, references=False) -> str:
+        """Why this machine's system memory can't hold the text encoder beside the parked training model, or "" when
+        it can. Asked with the model already parked; a family whose encoder waits in system memory answers it."""
+        return ""
 
     # ---- training previews on the preview checkpoint (descriptions with train_preview_checkpoint) ----------------
     def park_for_preview(self, dit, device):

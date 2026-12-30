@@ -163,6 +163,14 @@ class MiniMaxH3ImageDriver(FamilyDriver):
             restore_parked_dit(dit, device, getattr(self, "_n_swap", 0))
             torch.cuda.empty_cache()
 
+    def encoder_room_gb(self, path, references=False):
+        from fizgig.minimax.embedder import mid_run_room_gb
+        return mid_run_room_gb(references)
+
+    def encoder_ram_short(self, path, device, references=False):
+        from fizgig.minimax.embedder import mid_run_ram_short
+        return mid_run_ram_short(path, device) if references else ""
+
     # ---- text encoder: H3's ----------------------------------------------------------------------
     def load_text_encoder(self, path, device):
         from fizgig.minimax.embedder import load_minimax_h3_te_planned

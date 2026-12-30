@@ -324,6 +324,7 @@ MINIMAX = FamilyDescription(
         "caption_dropout": "H3 has its own caption dropout option (H3_CAPTION_DROPOUT), not the shared row",
         "detail_crops": "a crop of a clip's frame isn't a clip",
         "resolution_stages": "clips train at their own size: not measured with stages",
+        "background_thinning": "a video model: only a still can have a mask, and its driver has no kept-token path",
     },
     slider_training=True,             # prompt pairs, photo pairs and clip pairs (driver: _slider_loss / predict)
     preview_keyframes=("first", "last"),   # clip previews can start / end on a picture (an i2v dataset, #376)

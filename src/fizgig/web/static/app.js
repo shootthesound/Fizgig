@@ -1160,6 +1160,8 @@ function renderPrefs() {
   if (qt) host.append(qt);                 // between Theme (above) and Web UI
   host.append(webPortCard());
   if (!S.pod) host.append(networkCard());
+  if (!S.pod) host.append(deckCard());
+  if (!S.pod) host.append(statusScreenCard());
   if (!S.onPod && !pageIsElsewhere()) host.append(fileWindowCard());
   host.append(dataFolderCard());
   host.append(outputFolderCard());
@@ -2114,6 +2116,12 @@ const RUN_LABELS = {idle: "Idle", starting: "Starting", running: "Running", paus
 
 async function pollRun() {
   try { S.run = await api("/api/run"); } catch (e) { return; }
+  const dt = S.run.deck_tab;                      // the Stream Deck asked for a tab: show it (not on the first poll)
+  if (dt && dt.at) {
+    if (S.deckTabAt !== undefined && dt.at > S.deckTabAt && dt.tab) showTab(dt.tab);
+    S.deckTabAt = dt.at;
+  } else if (S.deckTabAt === undefined) S.deckTabAt = 0;
+  if (S.run.deck_on && $("tab-studio").classList.contains("active")) deckStudioLoop();   // Studio on the deck
   startupOffer();
   resumeMarks();
   jobPillShow();
@@ -4529,6 +4537,7 @@ function imageLossToCaptions(im) {
         return;
       }
       $("capSearch").value = name.replace(/\.[^.]+$/, "");
+      $("capBlankFilter").value = $("capLossFilter").value = "";       // a filter left on would hide the picture
       S.cap.page = 0;
       showTab("captions");
     }});
@@ -6592,7 +6601,8 @@ function prepTest() {
 // A different training folder picked on Start: its subjects (one subject, an ordinary LoRA) and regularisation
 // sets start over for every model, instead of the last run's carrying into a new training (Peter, 4 Dec 2026). The
 // same list as families/form.py's FOLDER_KEYS; the server clears every model's saved copy too.
-const FOLDER_KEYS = ["FAMILY_SUBJECTS", "FAMILY_MULTICONCEPT", "FAMILY_CONCEPT_COUNT", "FAMILY_CONCEPT_DIR",
+const FOLDER_KEYS = ["FAMILY_SUBJECT_FIX", "FAMILY_DOP_TRIGGER", "FAMILY_DOP_CLASS", "FAMILY_SUBJECT_KIND",
+  "FAMILY_SUBJECTS", "FAMILY_MULTICONCEPT", "FAMILY_CONCEPT_COUNT", "FAMILY_CONCEPT_DIR",
   "FAMILY_CONCEPT_DIR3", "FAMILY_CONCEPT_DIR4", "FAMILY_CONCEPT_BALANCE", "FAMILY_SUBJECT_KIND2",
   "FAMILY_SUBJECT_KIND3", "FAMILY_SUBJECT_KIND4", "FAMILY_DOP_TRIGGER2", "FAMILY_DOP_CLASS2",
   "FAMILY_DOP_TRIGGER3", "FAMILY_DOP_CLASS3", "FAMILY_DOP_TRIGGER4", "FAMILY_DOP_CLASS4",
@@ -8969,6 +8979,7 @@ function studioSync(ids) {
     if (!ids || ids.includes(box.dataset.id)) box._rows.forEach((r) => r._sync());
   });
   studioFreezeState();
+  deckStudioReport();
 }
 
 // ---- I'm feeling lucky's pill: how many blocks a roll changes, and Freeze / Unfreeze the ones you've moved ----------
@@ -9660,6 +9671,7 @@ async function studioPollOnce() {
     $("stReport").href = `/api/studio/report?t=${encodeURIComponent(TOKEN)}`;
   }
   if (st.saved && st.saved.out !== S.st.savedShown) { S.st.savedShown = st.saved.out; studioSavedSay(st.saved); }
+  deckStudioReport();
   const se = st.save_error;                    // a save that failed says so in its card, not "Saving…" for ever (#413)
   if (se && se.n !== S.st.saveErrShown) {
     S.st.saveErrShown = se.n;
@@ -9742,6 +9754,109 @@ async function studioSave(overwrite) {
     $("stSaveMsg").replaceChildren(el("div", {class: "field-hint", text: "Saving…"}));
     studioPoll();
   } catch (e) { $("stSaveMsg").replaceChildren(el("div", {class: "problems", text: e.message})); }
+}
+
+// ---- Studio on the Stream Deck (web/deck/controller.py): while the deck is connected and this tab is Studio, the
+// deck's presses arrive here (/api/deck/studio/wait) and move the sliders as the page's own buttons would; what
+// Studio shows goes back (/api/deck/studio/state) for the deck to draw. Groups: the model's category masters (Klein),
+// else its block groups, a long one in runs of about ten blocks
+function deckStudioZones() {
+  const L = S.st.layout;
+  if (!L) return [];
+  const rgb = (c) => { const m = /var\((--[\w-]+)\)/.exec(c || ""); return m ? themeColor(m[1]) : ""; };
+  if (L.masters.length) return L.masters.map((m) => ({key: "c:" + m.cat, label: m.label, color: rgb(m.color),
+    ids: Object.entries(L.category_of).filter(([, c]) => c === m.cat).map(([id]) => id)}));
+  const out = [], num = (b) => ((/(\d+)\s*$/.exec(b.label) || [])[1] ?? b.label);
+  for (const g of L.groups) {
+    const parts = Math.max(1, Math.round(g.blocks.length / 10));
+    const size = Math.ceil(g.blocks.length / parts);
+    for (let i = 0; i < g.blocks.length; i += size) {
+      const bs = g.blocks.slice(i, i + size);
+      out.push({key: `g:${g.label}:${i}`, color: "", ids: bs.map((b) => b.id),
+        label: parts > 1 ? `${g.label} ${num(bs[0])}–${num(bs[bs.length - 1])}` : g.label});
+    }
+  }
+  return out;
+}
+
+function deckStudioReport() {
+  if (!S.deckStudio || !$("tab-studio").classList.contains("active")) return;
+  clearTimeout(S.deckStudio.rep);
+  S.deckStudio.rep = setTimeout(() => {
+    const L = S.st.layout;
+    if (!L) return;
+    const rgb = (c) => { const m = /var\((--[\w-]+)\)/.exec(c || ""); return m ? themeColor(m[1]) : ""; };
+    const blocks = L.groups.flatMap((g) => g.blocks.map((b) => ({id: b.id, label: b.label, color: rgb(b.color)})));
+    const vals = {};
+    for (const [id, b] of Object.entries(S.st.blocks)) vals[id] = [b.pe, b.ps, b.de, b.ds];
+    const ids = Object.keys(S.st.blocks);
+    api("/api/deck/studio/state", {family: L.key, name: L.name, ready: !!S.st.ready, donor: !!S.st.donor,
+      zones: deckStudioZones(), blocks, vals, primary: [...S.st.primaryBlocks], donorBlocks: [...S.st.donorBlocks],
+      locks: [...S.st.locks], dlocks: [...S.st.dlocks],
+      undo: Math.max(0, S.st.hist.length - 1), redo: S.st.redo.length,
+      fresh: ids.filter((id) => studioTweaked(id, "p") && !S.st.locks.has(id)).length +
+        ids.filter((id) => studioTweaked(id, "d") && !S.st.dlocks.has(id)).length,
+      frozen: S.st.frozen ? S.st.frozen.size + S.st.dfrozen.size : 0,
+      prompt: !!$("stPrompt").value.trim(), status: $("stStatus").textContent,
+      out: ($("stOut").value || "").split(/[\\/]/).pop(), saveMsg: $("stSaveMsg").textContent}).catch(() => {});
+  }, 60);
+}
+
+function deckStudioApply(c) {
+  const L = S.st.layout;
+  if (!L) return;
+  if (c.op === "start") return studioStart();
+  if (!S.st.ready) return;
+  const side = c.side === "d" ? "d" : "p", sv = side === "p" ? "ps" : "ds", en = side === "p" ? "pe" : "de";
+  const has = side === "p" ? S.st.primaryBlocks : S.st.donorBlocks, locks = side === "p" ? S.st.locks : S.st.dlocks;
+  const zone = c.zone ? (deckStudioZones().find((z) => z.key === c.zone) || {ids: []}).ids : c.block ? [c.block] : [];
+  const ids = zone.filter((id) => S.st.blocks[id] && has.has(id) && !locks.has(id));
+  const settle = () => {                           // one undo step for a run of presses
+    clearTimeout(S.deckStudio.commit);
+    S.deckStudio.commit = setTimeout(studioCommit, 700);
+  };
+  if (c.op === "nudge" && ids.length) {
+    // each block moves by the step (the group's shape kept), within -3..3; a block that's off comes on
+    for (const id of ids) {
+      const b = S.st.blocks[id];
+      b[sv] = Math.max(-3, Math.min(3, Math.round((b[sv] + c.delta) * 100) / 100));
+      b[en] = true;
+    }
+    studioSync(); studioSchedule(true); settle();
+  } else if (c.op === "set" && ids.length) {           // a status screen's slider dragged: the group's mean goes there
+    const mean = ids.reduce((a, id) => a + S.st.blocks[id][sv], 0) / ids.length;
+    for (const id of ids) {
+      const b = S.st.blocks[id];
+      b[sv] = Math.max(-3, Math.min(3, Math.round((b[sv] + c.value - mean) * 100) / 100));
+      b[en] = true;
+    }
+    studioSync(); studioSchedule(true); settle();
+  } else if (c.op === "toggle" && ids.length) {
+    const on = !ids.some((id) => S.st.blocks[id][en]);
+    for (const id of ids) S.st.blocks[id][en] = on;
+    studioSync(); studioSchedule(); studioCommit();
+  } else if (c.op === "one" && ids.length) {          // the group (or block) back to 1, on
+    for (const id of ids) Object.assign(S.st.blocks[id], {[sv]: 1, [en]: true});
+    studioSync(); studioSchedule(); studioCommit();
+  } else if (c.op === "undo" || c.op === "redo") studioUndo(c.op === "redo");
+  else if (c.op === "lucky") studioBulk("lucky");
+  else if (c.op === "reset") studioBulk("reset");
+  else if (c.op === "freeze") studioFreeze(!!c.on);
+  else if (c.op === "save") studioSave(false);
+  if (L.masters.length) studioMastersFollow();
+}
+
+async function deckStudioLoop() {
+  if (S.deckStudio) return;
+  S.deckStudio = {};
+  deckStudioReport();
+  while (S.run && S.run.deck_on && $("tab-studio").classList.contains("active")) {
+    let r;
+    try { r = await api("/api/deck/studio/wait"); } catch (e) { await new Promise((ok) => setTimeout(ok, 2000)); continue; }
+    for (const c of r.cmds || []) { try { await deckStudioApply(c); } catch (e) { /* the deck shows the result */ } }
+    deckStudioReport();
+  }
+  S.deckStudio = null;
 }
 
 // ---- the preview kept in view: the Preview card's panes moved into a panel that floats (move it, resize it from the
@@ -9991,7 +10106,8 @@ function wireStudio() {
       catch (e) { $("stStatus").textContent = e.message; return; }
     }
     if (!p) return;
-    $("stUpDen").value = p.den;                                // the size is yours: no preset sets it $("stUpSteps").value = p.steps; $("stUpSec").value = p.sec || ""; $("stUpBias").value = p.bias || 0;
+    // the size is yours: no preset sets it
+    $("stUpDen").value = p.den; $("stUpSteps").value = p.steps; $("stUpSec").value = p.sec || ""; $("stUpBias").value = p.bias || 0;
     $("stUpAdv").checked = !!p.adv; S.st.upLow = Number(p.low) || 0; $("stUpRangeRow").hidden = !p.adv;
     $("stUpFirst").checked = p.first !== false; $("stUpLast").checked = p.last !== false;
     for (const [id, g] of [["stUpGuide", p.guide], ["stUpGuideL", p.guideL]])                       // a preset of yours
@@ -10786,8 +10902,19 @@ async function loadCaptions() {
   S.cap.items = r.items;                      // the pictures, then the largest detail crops (it.crop: their folder)
   // the loss watch's verdicts for these pictures, from the run training on this folder or its last run with a log
   S.cap.loss = await api(`/api/captions/loss?folder=${encodeURIComponent(capFolder())}`).catch(() => ({items: {}}));
+  capBlankFilterFill();
   capLossFilterFill();
   renderCaptions();
+}
+
+// the Captions filter (above Loss watch): the files still to caption, with their count; greyed out, and back on All
+// files, when every file has one (#475). Counted when the captions load, so a file you just captioned stays on show
+const capBlank = (i) => !(i.caption || "").trim();
+function capBlankFilterFill() {
+  const sel = $("capBlankFilter"), n = S.cap.items.filter(capBlank).length;
+  sel.options[1].textContent = `Without a caption (${n})`;
+  sel.disabled = !n;
+  if (!n) sel.value = "";
 }
 
 // the Loss watch filter (between Sort and View): All pictures, then each verdict the pictures here have, worst
@@ -10859,6 +10986,8 @@ function renderCaptions() {
   const q = capQuery();
   const all = S.cap.items;
   let items = q ? all.filter((i) => i.name.toLowerCase().includes(q) || (i.caption || "").toLowerCase().includes(q)) : all;
+  const bf = $("capBlankFilter").value;          // the Captions filter: the files still to caption
+  if (bf) items = items.filter(capBlank);
   const lf = $("capLossFilter").value;           // the Loss watch filter: one verdict's pictures
   if (lf) items = items.filter((i) => ((((S.cap.loss || {}).items || {})[capLossKey(i)] || {}).verdict || "mid") === lf &&
     ((S.cap.loss || {}).items || {})[capLossKey(i)]);
@@ -10874,14 +11003,14 @@ function renderCaptions() {
   }
   const pages = Math.max(1, Math.ceil(items.length / CAP_PAGE));
   S.cap.page = Math.min(S.cap.page, pages - 1);
-  const missing = all.filter((i) => i.caption === null).length;
+  const missing = all.filter(capBlank).length;
   // Add text's Every line choice: only where some caption has several lines
   const multi = all.filter((i) => capLines(i.caption) > 1).length;
   $("frEachLineRow").hidden = !multi;
   if (!multi) $("frEachLine").checked = false;
   capLinesWarn();
   $("captionsSummary").textContent = `${all.length} files${missing ? `, ${missing} without a caption` : ""}` +
-    (q || lf ? ` · ${items.length} match` : "") + (pages > 1 ? ` · page ${S.cap.page + 1} of ${pages}` : "");
+    (q || bf || lf ? ` · ${items.length} match` : "") + (pages > 1 ? ` · page ${S.cap.page + 1} of ${pages}` : "");
   $("capPrev").disabled = S.cap.page === 0; $("capNext").disabled = S.cap.page >= pages - 1;
   host.classList.toggle("captions-as-table", $("capView").value === "table");
   if ($("capView").value === "table") {
@@ -11259,6 +11388,7 @@ function wireCaptions() {
   $("frApply").addEventListener("click", held($("frApply"), () => findReplace(true)));
   $("capSearch").addEventListener("input", debounce(() => { S.cap.page = 0; renderCaptions(); }, 250));
   $("capSort").addEventListener("change", () => { S.cap.page = 0; renderCaptions(); });
+  $("capBlankFilter").addEventListener("change", () => { S.cap.page = 0; renderCaptions(); });
   $("capLossFilter").addEventListener("change", () => { S.cap.page = 0; renderCaptions(); });
   $("captionsGrid").addEventListener("mouseover", capLossTip);       // a loss-watch pill's words, on hover
   $("captionsGrid").addEventListener("mouseleave", capLossTip);

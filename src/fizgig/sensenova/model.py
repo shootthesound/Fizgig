@@ -528,7 +528,8 @@ class SenseNovaGenTransformer2DModel(nn.Module):
         del context, transformer_options  # the conditioning is the prefix K/V in kwargs
         return self._forward(x, timesteps, **kwargs)
 
-    def _forward(self, x, timesteps, prefix_keys=None, prefix_values=None, prefix_time=None, **kwargs):
+    def _forward(self, x, timesteps, prefix_keys=None, prefix_values=None, prefix_time=None, token_keep=None,
+                 **kwargs):
         if prefix_keys is None or prefix_values is None or prefix_time is None:
             raise ValueError("SenseNova-U1.6 requires text conditioning (the prefix K/V)")
 
@@ -563,6 +564,11 @@ class SenseNovaGenTransformer2DModel(nn.Module):
             (image_positions // token_width)[None].expand(batch, image_length),
             (image_positions % token_width)[None].expand(batch, image_length),
         ))
+        if token_keep is not None:
+            # Background kept (masked training, families/thinning.py): only these picture tokens run, each with
+            # its own position. The noise scale above stays the whole picture's.
+            token_keep = token_keep.to(image.device)
+            image, image_indexes = image[:, token_keep], image_indexes[:, :, token_keep]
         image_rope = _prepare_mrope(image_indexes, image.device, image.dtype)
 
         # The block loop is where the offloader the driver attached gets consulted: the wait sits
@@ -579,6 +585,11 @@ class SenseNovaGenTransformer2DModel(nn.Module):
                 self.offloader.submit_move_blocks_forward(layers, index)
 
         image = self.norm(image)
+        if token_keep is not None:
+            # back on the whole grid for the pixel head, zeros where a token was left out. Its two 3x3 convs reach
+            # into the next token, so only a token with all its neighbours kept comes out as in the whole picture
+            # (thinning.whole_neighbours): the driver takes the loss there and nowhere else.
+            image = image.new_zeros(batch, image_length, image.shape[-1]).index_copy(1, token_keep, image)
         image = image.view(batch, token_height, token_width, HIDDEN_SIZE).permute(0, 3, 1, 2)
         predicted = self.head(image)
         denominator = (1.0 - timesteps).clamp_min(X0_FLOOR).view(batch, 1, 1, 1)

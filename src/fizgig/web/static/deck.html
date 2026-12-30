@@ -1,0 +1,26 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+  <meta name="fizgig-token" content="__FIZGIG_TOKEN__">
+  <title>Fizgig deck</title>
+  <link rel="icon" href="/icon.png">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <meta name="theme-color" content="#0E1218">
+  <script>
+    try { var t = localStorage.getItem("fizgig.theme"); if (t) document.documentElement.dataset.theme = t; } catch (e) {}
+  </script>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body class="deckpage">
+  <div id="deck" class="hw-deck"></div>
+  <div id="bar" class="deckpage-bar">
+    <select id="setup" aria-label="What it shows"></select>
+    <select id="size" aria-label="How many keys"></select>
+    <button id="full" class="btn btn-sm" type="button">Full screen</button>
+    <span id="note" class="field-hint"></span>
+  </div>
+  <script src="/deck.js"></script>
+</body>
+</html>

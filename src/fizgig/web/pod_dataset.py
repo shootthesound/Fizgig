@@ -1,6 +1,7 @@
 """Start tab, on a pod: download a training folder from a link (to-do #13, @girzai #308). Runs
 scripts/fetch_dataset.py as its own process (Stop ends it; a second try picks up where it stopped), checks the disk
 first, and reports progress from the folder's size."""
+import hashlib
 import os
 import re
 import shutil
@@ -9,9 +10,10 @@ import sys
 import threading
 import time
 
-from fizgig.scripts.fetch_dataset import ARCHIVES, parse
+from fizgig.scripts.fetch_dataset import ARCHIVES, hf_revision, parse
 
 _lock = threading.Lock()
+FROM = ".fizgig_download_from"            # in a downloaded folder: which link it came from
 _job = {"proc": None, "folder": "", "total": 0, "start": 0.0, "state": "idle", "message": "", "link": ""}
 
 
@@ -28,8 +30,9 @@ def size_of(link):
     if kind == "hf":
         from huggingface_hub import HfApi
         repo, sub = target
-        info = HfApi().dataset_info(repo, files_metadata=True, token=os.environ.get("HF_TOKEN") or None)
-        files = [f for f in info.siblings if not sub or f.rfilename.startswith(sub.rstrip("/") + "/")]
+        info = HfApi().dataset_info(repo, revision=hf_revision(link), files_metadata=True,
+                                    token=os.environ.get("HF_TOKEN") or None)
+        files = [f for f in info.siblings if not sub or f.rfilename == sub or f.rfilename.startswith(sub + "/")]
         return sum(int(f.size or 0) for f in files), any(f.rfilename.lower().endswith(ARCHIVES) for f in files)
     if kind == "url":
         import requests
@@ -63,7 +66,32 @@ def _name(link):
     for ext in ARCHIVES:
         if raw.lower().endswith(ext):
             raw = raw[:-len(ext)]
-    return re.sub(r"[^A-Za-z0-9_.-]+", "_", raw).strip("._") or "dataset"
+    return _clean(raw) or "dataset"
+
+
+def _clean(name):
+    """A folder name, letters of any alphabet kept (two names in Japanese both became "_")."""
+    return re.sub(r"[^\w.-]+", "_", name).strip("._")
+
+
+def _mark(link):
+    return hashlib.sha256(link.strip().encode("utf-8")).hexdigest()
+
+
+def _own_folder(link):
+    """The folder a link's name gives, or name_2, name_3... when that one holds something else: two links ending in
+    images or dataset.zip are two training folders. The same link finds its own again, and carries on."""
+    base, n = os.path.join(root(), _name(link)), 1
+    while True:
+        folder = base if n == 1 else f"{base}_{n}"
+        try:
+            with open(os.path.join(folder, FROM), encoding="utf-8") as f:
+                if f.read().strip() == _mark(link):
+                    return folder
+        except OSError:
+            if not os.path.isdir(folder) or not os.listdir(folder):
+                return folder
+        n += 1
 
 
 def start(link, name=""):
@@ -71,7 +99,7 @@ def start(link, name=""):
         if _job["proc"] is not None and _job["proc"].poll() is None:
             raise ValueError("A download is already running.")
     parse(link)                                    # a link it can't take: the reason, before anything starts
-    folder = os.path.join(root(), re.sub(r"[^A-Za-z0-9_.-]+", "_", name.strip()) if name.strip() else _name(link))
+    folder = os.path.join(root(), _clean(name)) if _clean(name) else _own_folder(link)
     os.makedirs(folder, exist_ok=True)
     try:
         total, is_archive = size_of(link)
@@ -80,6 +108,8 @@ def start(link, name=""):
     problem = disk_problem(total, is_archive, shutil.disk_usage(folder).free)
     if problem:
         raise ValueError(problem)
+    with open(os.path.join(folder, FROM), "w", encoding="utf-8") as f:
+        f.write(_mark(link))
     log = open(os.path.join(folder, ".fizgig_download.log"), "a", encoding="utf-8")
     proc = subprocess.Popen([sys.executable, "-m", "fizgig.scripts.fetch_dataset", link, folder], stdout=log,
                             stderr=subprocess.STDOUT, env={**os.environ, "PYTHONUNBUFFERED": "1"})

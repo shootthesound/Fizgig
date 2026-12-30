@@ -1018,6 +1018,7 @@ class ImageDataset(torch.utils.data.Dataset):
         clip_megapixels: Optional[float] = None,
         caption_replace: Optional[list] = None,
         photos_only: bool = False,
+        no_voice: bool = False,
         mask_directory: Optional[str] = None,
         item_prefix: str = "",
         multi_caption: bool = False,
@@ -1068,14 +1069,16 @@ class ImageDataset(torch.utils.data.Dataset):
         self.family = _described_family(architecture)
         _media = tuple(getattr(self.family, "media", ()) or ())
         _extra = () if photos_only else ((VIDEO_EXTENSIONS if "clip" in _media else ()) +
-                                         (AUDIO_EXTENSIONS if "voice" in _media else ()))
+                                         (AUDIO_EXTENSIONS if "voice" in _media and not no_voice else ()))
         self.extra_extensions = _extra
-        if photos_only and os.path.isdir(image_directory):
+        if (photos_only or no_voice) and os.path.isdir(image_directory):
+            _out = AUDIO_EXTENSIONS + (VIDEO_EXTENSIONS if photos_only else ())
             _left = [f for f in os.listdir(image_directory)
-                     if os.path.splitext(f)[1].lower() in {e.lower() for e in VIDEO_EXTENSIONS + AUDIO_EXTENSIONS}]
+                     if os.path.splitext(f)[1].lower() in {e.lower() for e in _out}]
             if _left:
-                logger.info(f"[isolation] {len(_left)} clip/voice file(s) in {image_directory} left out: "
-                            f"Fizgig LoRA Isolation trains people from their photos")
+                logger.info(f"[dataset] {len(_left)} {'clip/voice file' if photos_only else 'voice recording'}(s) in "
+                            f"{image_directory} left out" +
+                            ("" if photos_only else ": Fizgig LoRA Isolation trains people from their photos and clips"))
         self.datasource = ImageDirectoryDatasource(image_directory, caption_extension,
                                                    control_directory, extra_extensions=_extra,
                                                    family=self.family, caption_replace=caption_replace,

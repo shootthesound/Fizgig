@@ -1784,8 +1784,8 @@ def dataset_toml(desc, inputs, cache_suffix=""):
             import json as _json
             if mp[f][0]["rules"]:            # none when the captions are used as written
                 lines.append(f"caption_replace = {_json.dumps(mp[f][0]['rules'])}")
-            if isolation_photos_only(desc):  # a clip / voice family trains Isolation's subjects from their stills
-                lines.append("photos_only = true")
+            if "voice" in desc.media:        # their photos and clips train; a voice recording has no face to keep apart
+                lines.append("no_voice = true")
     head = len(lines)
     lines += ["", "[[datasets]]", f'image_directory = "{folder.replace(chr(92), "/")}"']
     if reps.get(folder, 1) > 1:
@@ -2065,12 +2065,6 @@ def multi_person_on(desc, st):
     return bool(st.get("FAMILY_MULTI_PERSON")) and desc.subject_isolation and         not (slider_on(desc, st) or edit_on(desc, st) or ft_on(desc, st) or lora_reg_on(desc, st))
 
 
-def isolation_photos_only(desc):
-    """Fizgig LoRA Isolation trains people from their stills: a family that also trains clips or voice (MiniMax H3)
-    leaves those out of the subjects' folders - the side-by-sides are stills and DOP's preservation pass is a picture's."""
-    return "photo" in desc.media and bool({"clip", "voice"} & set(desc.media))
-
-
 def multi_person_subjects(desc, st):
     """[(folder, subject or None, problem, composites folder)] for each subject folder, in order: its one trigger
     word fused with its class ("zwxem" + "a woman" -> "zwxemwoman"), and where its composites are built."""
@@ -2099,14 +2093,14 @@ def multi_person_problems(desc, v):
     if not multi_person_on(desc, v):
         return []
     out = [why for _f, _s_, why, _w in multi_person_subjects(desc, v) if why]
-    if isolation_photos_only(desc):      # it trains people from their stills: a folder of only clips has none
+    if "voice" in desc.media:            # it trains people from photos and clips: a folder of only voice has neither
         folders = [_s(v.get("image_folder"))] + ([_s(f) for f in v.get("extra_folders") or []]
                                                  if v.get("multiconcept") else [])
         for (name, _t, _c), f in zip(_dop_folders(v), folders):
-            if f and "photo" not in dataset_media(f):
-                out.append(f"Fizgig LoRA Isolation: {name.lower()} has no photos. It trains people from their photos "
-                           f"(clips and voice are left out), so add some photos of them to its folder, or pick "
-                           f"another option under Your subject and other people.")
+            if f and not dataset_media(f) & {"photo", "clip"}:
+                out.append(f"Fizgig LoRA Isolation: {name.lower()} has no photos or clips. It trains people from those "
+                           f"(voice recordings are left out), so add some to its folder, or pick another option "
+                           f"under Your subject and other people.")
     return out
 
 
@@ -2336,6 +2330,8 @@ def plan(desc, inputs):
                "--ext", _s(inputs.get("caption_ext")) or ".txt"]
         if not inputs.get("FAMILY_MP_FACECROPS_FIRST", True):
             cmd.append("--no_face_first")
+        if "clip" in desc.media:        # front-on frames from the clips where there aren't enough photos
+            cmd.append("--clips")
         for f, s, w in people:
             cmd += ["--subject", f, s["fused"], w]
         p.stages.append(Stage("Multi-person composites", cmd))

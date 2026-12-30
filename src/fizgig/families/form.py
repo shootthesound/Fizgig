@@ -518,7 +518,9 @@ def form(desc):
         _row("FAMILY_MP_FACECROPS_FIRST", "Side-by-side pictures: face crops first", "check",
              "The 16 pictures of your subject beside a stranger use Image Prep's face crops (FaceCrop_ files) "
              "first, then photos where a face is found. Untick to pick from every photo, e.g. for more body "
-             "shape. A face crop is never cropped further; other photos are framed on the face, never zoomed."),
+             "shape. A face crop is never cropped further; other photos are framed on the face, never zoomed." +
+             (" With fewer than 16 photos, sharp, front-facing frames from their clips fill the rest."
+              if "clip" in desc.media else "")),
         _row("FAMILY_SUBJECT_FIX", "Correct a trigger word, or what a subject is", "check",
              "Fizgig reads each subject's trigger word, and what they are, from their captions. Tick this only if "
              "the line under a subject shows the wrong word."),

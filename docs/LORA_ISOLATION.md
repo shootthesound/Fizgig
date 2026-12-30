@@ -95,6 +95,8 @@ Training time is about 1.5× a normal LoRA.
 
 On the Training tab, the **Subjects** card: choose how many subjects, pick each one's folder and what it is, and set **Your subject and other people** to **Fizgig LoRA Isolation**. Under each subject the card shows exactly what training will use. Captioning guide: [MULTI_PERSON.md](MULTI_PERSON.md). Command-line flags: [CLI.md](CLI.md#keeping-a-subject-to-its-trigger-dop).
 
+To try it on photos that are known to work, [make the test set](ISOLATION_TEST_SET.md): one command builds a dataset of two women with captions and masks, and a preset to train it with.
+
 ## Credits
 
 Thanks to Ostris for DOP (Differential Output Preservation, from [AI-Toolkit](https://github.com/ostris/ai-toolkit)), one of the core components this method builds upon. Likeness scoring uses [insightface](https://github.com/deepinsight/insightface) (`buffalo_l`). The strangers set is rendered with Qwen Image 2.1.

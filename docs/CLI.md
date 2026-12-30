@@ -1178,6 +1178,8 @@ python -m fizgig.scripts.extract_finetune --base /models/base.safetensors --tune
 
 `--identity` gives the model's identity blocks 4x each rank (MOSS-Image blocks 24-35, Qwen Image 2.1 blocks 10-14; `_id` in the file name), which keeps a character's likeness in a smaller LoRA.
 
+**LoRA Isolation test set** — `python src/fizgig/scripts/isolation_test_set.py <folder> [--model <key>] [--clips]` builds a dataset of two women with captions and masks, plus a preset and prompts to train it with. See [ISOLATION_TEST_SET.md](ISOLATION_TEST_SET.md).
+
 **Model files** — `python -m fizgig.scripts.fetch_models --family <key> --include-optional` downloads a family's files (`--all` for every family, `--dry-run` to list them first, `--token` for gated repos, `--models-dir` to save somewhere other than `user_data/models`, `--choose PREF=alt` for a file offered in a second build).
 
 ---

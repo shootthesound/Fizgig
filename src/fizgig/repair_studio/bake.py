@@ -28,7 +28,7 @@ import re
 from typing import Dict, List, Optional, Tuple
 
 import torch
-from safetensors.torch import load_file, save_file
+from safetensors.torch import load as load_bytes, save_file
 
 from fizgig.repair_studio.state import SliderState
 
@@ -45,6 +45,13 @@ _BLOCK_KEY_RE = re.compile(r"(?:lora_unet_)?(double_blocks|single_blocks)_(\d+)_
 _KREA2_TXT_KEY_RE = re.compile(r"txtfusion_(layerwise|refiner)_blocks_(\d+)_")
 _H3_REFINER_KEY_RE = re.compile(r"token_refiner_blocks_(\d+)_")
 _MAIN_BLOCKS_KEY_RE = re.compile(r"lora_unet_blocks_(\d+)_")
+
+
+def _read(path: str) -> Dict[str, torch.Tensor]:
+    """A LoRA file read whole into memory. load_file maps it, and the save may be over that very file (Studio's
+    Replace on the loaded LoRA): Windows refuses to write a mapped file, Linux empties it under the tensors."""
+    with open(path, "rb") as f:
+        return load_bytes(f.read())
 
 
 def _block_id_from_key(key: str, state_block_ids=None) -> Optional[str]:
@@ -215,7 +222,7 @@ def save_repaired_lora(
         raise FileNotFoundError(primary_path)
 
     # Load primary.
-    sd_p_raw: Dict[str, torch.Tensor] = load_file(primary_path)
+    sd_p_raw: Dict[str, torch.Tensor] = _read(primary_path)
     sd_p = ensure_kohya_lora_state_dict(sd_p_raw)
     fmt_p = detect_lora_format(sd_p)
     if fmt_p == "glora":
@@ -236,7 +243,7 @@ def save_repaired_lora(
     # Load donor (optional).
     sd_d: Optional[Dict[str, torch.Tensor]] = None
     if donor_path and os.path.isfile(donor_path):
-        sd_d_raw = load_file(donor_path)
+        sd_d_raw = _read(donor_path)
         sd_d = ensure_kohya_lora_state_dict(sd_d_raw)
         fmt_d = detect_lora_format(sd_d)
         if fmt_d == "glora":

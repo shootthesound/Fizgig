@@ -185,7 +185,11 @@ MINIMAX_IMAGE = FamilyDescription(
     # int8 18.7 train / 19.8 preview -> 0.36 GB (the header's 0.387 GB of int8 weights less what stays resident); NF4
     # 10.3 / 11.3 -> 0.18. HQQ (a manual pick, not in Auto) 1 MP: 17.0 train / 17.3 preview, 10 swapped 14.8 / 15.2
     # -> 0.26 (RTX PRO 6000, 11 Nov 2026).
-    train_memory={"int8": (((0.25, 22.7), (1.0, 22.7)), 0.36), "nf4": (((0.25, 12.8), (1.0, 12.8)), 0.18),
+    # INT8 above 1 MP: 96 GB card - rank 16, adamw8bit, EMA 0.98, masked training on, compiled with the
+    # checkpoint outside the compiled region (compile_boundary). Previews on sets the peak at 1.05/1.5 MP
+    # (22.79 GB at a 2048px 6-step render), training sets it at 2.0 MP (23.3 GB); higher of previews on/off
+    # at 1.05 MP: 22.79 vs 21.8 GB. The old RTX 5090 row was a flat 22.7 GB - these land within 0.1 GB.
+    train_memory={"int8": (((0.25, 22.7), (1.0, 22.7), (1.05, 22.79), (1.5, 22.79), (2.0, 23.3)), 0.36), "nf4": (((0.25, 12.8), (1.0, 12.8)), 0.18),
                   "hqq": (((0.25, 17.3), (1.0, 17.3)), 0.26)},
     swap_ring_slots=2,
     # Under 20 GB the 2048 preview's peak above doesn't apply: the decode parks tail blocks until ~3 GB is free

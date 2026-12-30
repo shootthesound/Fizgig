@@ -194,6 +194,10 @@ MOSS_IMAGE = FamilyDescription(
     # / NF4). Training alone: bf16 9.2 GB at 0.25 MP with 10 blocks swapped (7.97 resident -> 1.2 GB overhead,
     # ~11.3 GB unswapped), 13.4 at 1 MP; INT8 8.8 and NF4 7.3 at 1 MP. Per swapped block: 0.211 GB bf16 (10 blocks
     # cut the preview peak 2.1 GB), 0.105 INT8.
+    # INT8 above 1 MP, measured on a 96 GB card (rank 16, adamw8bit, EMA 0.98, compiled with checkpointing inside
+    # the graph, masked training on): the training step takes 8-10 GB; the preview render (1024x1024) sets the peak,
+    # 14.49 GB at 1.05 MP and 14.50 at 1.5 and 2.0 (7.8 at 1.05 with previews off). Not in the row below: a preview
+    # sizes itself to the card's free memory, so a big card's preview peak says nothing about what a small one needs.
     train_memory={"bf16": (((0.25, 15.1), (1.0, 15.1)), 0.211), "int8": (((0.25, 10.5), (1.0, 10.5)), 0.105),
                   "nf4": (((0.25, 8.5), (1.0, 8.5)), 0.0)},
     # without gradient checkpointing: reserved peaks, compiled, ranks 8-16, previews on, RTX PRO 6000 (24 Oct 2026 night; the 2.0 points on real 2 MP photos)

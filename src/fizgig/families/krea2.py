@@ -160,8 +160,11 @@ KREA2 = FamilyDescription(
     # NF4 at 1 MP is 15.0: rank 16 with previews on peaked 14.9 training / 15.2 previewing on a simulated 16 GB card
     # (#185, 11 Oct 2026) - the old 13.4 (rank 8, previews off) put 16 GB cards on NF4 at 1 MP and filled them;
     # INT8 + 16 swapped blocks peaked 12.7 / 12.9 on the same run
+    # bf16 above 1 MP: 96 GB card - rank 16, adamw8bit, EMA 0.98, compiled with checkpointing
+    # inside the graph, masked training on, previews included (higher of previews on/off: 29.7 vs 29.2 GB at
+    # 1.05 MP). The old extrapolation predicted 29.1 / 30.8 / 32.8 GB at these sizes, within 0.6 GB.
     train_memory={"int8": (((0.25, 16.2), (1.0, 19.1)), 0.42), "nf4": (((0.25, 11.4), (1.0, 15.0)), 0.0),
-                  "bf16": (((0.25, 26.0), (1.0, 28.9)), 0.84)},
+                  "bf16": (((0.25, 26.0), (1.0, 28.9), (1.05, 29.7), (1.5, 31.1), (2.0, 32.4)), 0.84)},
     # without gradient checkpointing: reserved peaks, compiled, ranks 8-16, previews on, RTX PRO 6000 (24 Oct 2026 night; the 2.0 points on real 2 MP photos)
     train_memory_nogc={"int8": ((0.25, 23.2), (0.37, 26.8), (0.5, 30.4), (0.75, 37.6), (1.05, 44.9), (1.5, 57.7), (2.0, 69.9)),
                        "bf16": ((0.25, 34.4), (0.37, 38.1), (0.5, 41.8), (0.75, 49.2), (1.05, 56.9), (1.5, 69.8), (2.0, 82.4))},

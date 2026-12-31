@@ -82,6 +82,7 @@ def test_the_preset_trains_both_people_isolated_and_masked(key, made, tmp_path):
                       cache_root=str(tmp_path / "cache"), samples_dir=str(tmp_path / "s"))
     assert launch.multi_person_on(desc, inp) and launch.dop_on(desc, inp)
     assert inp["extra_folders"] == [str(folder / "thrisk")] and v["MASKED_TRAINING"] is True
+    assert int(v["MAX_TRAIN_EPOCHS"]) <= 30 or "clip" in desc.media          # a picture model has both by 10-15
     assert not launch.multi_person_problems(desc, inp) and not launch.dop_problems(desc, inp)
 
 

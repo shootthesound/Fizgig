@@ -189,7 +189,10 @@ def preset(desc, second_folder):
     # two women need about 1.6 times the epochs (docs/LORA_ISOLATION.md), and the earlier ones kept to compare
     rows = {r["key"]: r.get("default") for s in form.form(desc)["sections"] for r in s["rows"] if r}
     epochs = int(v.get("MAX_TRAIN_EPOCHS") or rows["MAX_TRAIN_EPOCHS"])
-    v.update({"MAX_TRAIN_EPOCHS": 5 * round(epochs * 1.6 / 5), "SAVE_EVERY_N_EPOCHS": every(desc)})
+    epochs = 5 * round(epochs * 1.6 / 5)
+    if "clip" not in desc.media:      # Krea 2 and MOSS-Image both had the two women by epoch 10-15 on this set
+        epochs = min(epochs, 30)
+    v.update({"MAX_TRAIN_EPOCHS": epochs, "SAVE_EVERY_N_EPOCHS": every(desc)})
     return v
 
 

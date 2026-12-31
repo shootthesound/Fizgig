@@ -20,9 +20,17 @@ The settings are the model's first built-in preset with 2 subjects, Fizgig LoRA 
 - **The bearded man between them** looks like neither.
 - **"A woman" with no trigger word** looks like neither.
 
-Two women take about 1.6 times the epochs of a man and a woman, so don't judge it early. In our run on MiniMax H3 (0.25 megapixels, 80 epochs, about 35 minutes of training on an RTX PRO 6000), the blonde woman was herself by epoch 50 and the dark-haired one only by epoch 60. If one person isn't there yet at the end, press **Continue** on the run's card in Runs & outputs and train on.
+How long it takes depends on the model. In our runs at 0.25 megapixels:
 
-Every photo has a plain white background. The masks keep that out of the LoRA: without them, previews can drift towards plain white scenes.
+| Model | Both women there | Settled |
+|---|---|---|
+| Krea 2 | epoch 5 | epoch 15 |
+| MOSS-Image | epoch 10 | epoch 15 |
+| MiniMax H3 (video) | epoch 60 | epoch 60-80 |
+
+So a picture model is set to 30 epochs and a video model to more, with a save and a preview every 5 (10 on a video model). If one person isn't there yet at the end, press **Continue** on the run's card in Runs & outputs and train on.
+
+Every photo has a plain white background. The masks keep most of that out of the LoRA, but some previews can still come out on plain white, more so the longer it trains.
 
 ## Or make it from a terminal
 

@@ -67,7 +67,7 @@ def test_the_form_it_loads_starts_isolated_and_masked_whatever_was_there(key, fo
     assert not launch.multi_person_problems(desc, inp) and not launch.dop_problems(desc, inp)
 
 
-@pytest.mark.parametrize("key,epochs,every", [("krea2", 50, 5), ("moss_image", 110, 5), ("klein", 90, 5),
+@pytest.mark.parametrize("key,epochs,every", [("krea2", 30, 5), ("moss_image", 30, 5), ("klein", 30, 5),
                                               ("minimax", 80, 10)])
 def test_it_trains_long_enough_for_two_women_and_keeps_the_earlier_epochs(key, epochs, every, folder):
     v = test_set.setup(get(key), {})

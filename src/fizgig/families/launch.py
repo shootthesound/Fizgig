@@ -540,6 +540,35 @@ def caption_line_counts(folder, ext=".txt", desc=None, no_voice=False):
     return out
 
 
+def _left_out(desc, st, folder):
+    """Start's warnings for the pictures the dataset leaves out, in every folder the run trains: one without a caption
+    file, and a subject's folder holding nothing this model reads (clips, for a picture model)."""
+    out, exts = [], _media_extensions(desc, no_voice_on(desc, st))
+    cap = _s(st.get("DATASET_CAPTION_EXT")) or ".txt"
+    cap = cap if cap.startswith(".") else "." + cap
+    crops = {f for _r, f in detail_crop_folders(desc, st)}
+    where = [("", folder)] + [(f" in {r}", f) for r, f in run_subfolders(desc, st) if f not in crops]
+    if desc.multi_concept and st.get("multiconcept"):
+        where += [(f" in subject {i}'s folder", _s(f)) for i, f in enumerate(st.get("extra_folders") or [], start=2)]
+    for at, d in where:
+        if not d or not os.path.isdir(d):
+            continue
+        names = os.listdir(d)
+        items = sorted(f for f in names if os.path.splitext(f)[1].lower() in exts and not is_mask_file(f))
+        if not items and "subject" in at:
+            out.append(f"There is nothing {desc.gui_label} can train on{at} ({os.path.basename(d.rstrip('/' + chr(92)))})"
+                       f": the run trains without that subject.")
+            continue
+        have = {f.lower() for f in names}
+        none = [f for f in items if (os.path.splitext(f)[0] + cap).lower() not in have]
+        if none:
+            one = len(none) == 1
+            out.append(f"{len(none)} of {len(items)} pictures{at} {'has' if one else 'have'} no caption file "
+                       f"({', '.join(none[:3])}{', ...' if len(none) > 3 else ''}): {'it is' if one else 'they are'} "
+                       f"left out of the run.")
+    return out
+
+
 def start_checks(desc, st, image_folder):
     """Warnings for Start, each one line, never a block (Start anyway goes on): pictures with no caption, captions
     without the trigger word, a learning rate outside the model's usual band (description start_lr_bands)."""
@@ -557,10 +586,11 @@ def start_checks(desc, st, image_folder):
                 texts[f] = read_caption(p)          # as training reads it: UTF-16, Windows-1252 too
             except OSError:
                 texts[f] = None
-        none = [f for f, t in texts.items() if t is None or not t.strip()]
+        out += _left_out(desc, st, folder)
+        none = [f for f, t in texts.items() if t is not None and not t.strip()]
         if none:
-            out.append(f"{len(none)} of {len(items)} pictures {'has' if len(none) == 1 else 'have'} no caption ({', '.join(none[:3])}"
-                       f"{', ...' if len(none) > 3 else ''}): {'it trains' if len(none) == 1 else 'they train'} on an empty caption.")
+            out.append(f"{len(none)} of {len(items)} pictures {'has' if len(none) == 1 else 'have'} an empty caption file ({', '.join(none[:3])}"
+                       f"{', ...' if len(none) > 3 else ''}): {'it trains' if len(none) == 1 else 'they train'} without words.")
         trig = _s(st.get("CAPTION_TRIGGER_WORD"))
         if trig and trig.lower() != "trigger_word" and not multi_person_on(desc, st):
             pat = re.compile(r"(?<!\w)" + re.escape(trig) + r"(?!\w)", re.I)

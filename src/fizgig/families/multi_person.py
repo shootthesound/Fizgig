@@ -36,7 +36,6 @@ PANEL = 512                                                 # each half of a 102
 # the side-by-sides' last words: what they are (two separate portraits joined), in words a prompt with two subjects
 # together doesn't use - "two people side by side" did, and the subjects borrowed each other's looks more (#407)
 TAIL = "a split-screen diptych of two separate close-up portraits"
-_IMG = (".png", ".jpg", ".jpeg", ".webp", ".bmp")
 # what a subject can be, read from the captions when the folder's "replace it with" box is empty
 CLASS_WORDS = ("woman", "man", "girl", "boy", "lady", "guy", "person", "child", "kid", "baby", "teenager", "dog", "cat",
                "puppy", "kitten", "horse")
@@ -444,13 +443,14 @@ def build(subjects, ext=".txt", seed=42, log=print, face_first=True, clips=False
     training photo's half: see _picks. clips (a model that trains them): frames from the folder's clips fill what its
     photos don't. Rebuilt only when what it was built from changes."""
     from PIL import Image
+    from fizgig.dataset.image_dataset import IMAGE_EXTENSIONS, VIDEO_EXTENSIONS
+    pics = tuple(e.lower() for e in IMAGE_EXTENSIONS)      # every type training reads, AVIF too
     people = strangers()
     faces = _Faces(log)
     for s in subjects:
-        photos = sorted(n for n in os.listdir(s["folder"]) if n.lower().endswith(_IMG) and not is_mask_file(n))
+        photos = sorted(n for n in os.listdir(s["folder"]) if n.lower().endswith(pics) and not is_mask_file(n))
         vids = []
         if clips:
-            from fizgig.dataset.image_dataset import VIDEO_EXTENSIONS
             vids = sorted(n for n in os.listdir(s["folder"])
                           if os.path.splitext(n)[1].lower() in {e.lower() for e in VIDEO_EXTENSIONS})
         if not photos and not vids:

@@ -67,6 +67,14 @@ def test_the_form_it_loads_starts_isolated_and_masked_whatever_was_there(key, fo
     assert not launch.multi_person_problems(desc, inp) and not launch.dop_problems(desc, inp)
 
 
+@pytest.mark.parametrize("key,epochs,every", [("krea2", 50, 5), ("moss_image", 110, 5), ("klein", 90, 5),
+                                              ("minimax", 80, 10)])
+def test_it_trains_long_enough_for_two_women_and_keeps_the_earlier_epochs(key, epochs, every, folder):
+    v = test_set.setup(get(key), {})
+    assert (int(v["MAX_TRAIN_EPOCHS"]), int(v["SAVE_EVERY_N_EPOCHS"])) == (epochs, every)
+    assert int(v["SAMPLE_EVERY_N_EPOCHS"]) == every
+
+
 def test_a_failed_try_says_why_and_a_model_without_isolation_is_refused(folder, tmp_path, monkeypatch):
     from fizgig.dataset import automask
     monkeypatch.setattr(automask, "available", lambda: True)

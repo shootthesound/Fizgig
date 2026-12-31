@@ -83,8 +83,9 @@ def setup(desc, values):
                 "SAMPLE_PROMPT": "\n".join(its.PROMPTS), "__preset": its.NAME})
     out.update({k: "" for k in ("SAMPLE_REFERENCE", "SAMPLE_FIRST_FRAME", "SAMPLE_LAST_FRAME") if k in rows})
     out.update({k: rows[k]["default"] for k in ("SAMPLE_WIDTH", "SAMPLE_HEIGHT") if k in rows})
-    if desc.key == "minimax":                         # as the guide's run: room for three people, a preview per save
-        out.update({"SAMPLE_WIDTH": "1024", "SAMPLE_HEIGHT": "768", "SAMPLE_EVERY_N_EPOCHS": "10"})
+    out["SAMPLE_EVERY_N_EPOCHS"] = str(its.every(desc))                        # a preview per save
+    if desc.key == "minimax":                         # as the guide's run: room for three people
+        out.update({"SAMPLE_WIDTH": "1024", "SAMPLE_HEIGHT": "768"})
     return out
 
 

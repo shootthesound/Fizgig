@@ -176,9 +176,16 @@ def preset(desc, second_folder):
               "FAMILY_CONCEPT_COUNT": form.CONCEPT_COUNTS[0], "FAMILY_CONCEPT_DIR": second_folder,
               "FAMILY_PEOPLE_MODE": form.PEOPLE_MODES[2], "FAMILY_DOP": True, "FAMILY_MULTI_PERSON": True,
               "MASKED_TRAINING": True})
-    if desc.key == "minimax":
-        v.update({"MAX_TRAIN_EPOCHS": 80, "SAVE_EVERY_N_EPOCHS": 10})     # two women on H3: 50 is too short to judge by
+    # two women need about 1.6 times the epochs (docs/LORA_ISOLATION.md), and the earlier ones kept to compare
+    rows = {r["key"]: r.get("default") for s in form.form(desc)["sections"] for r in s["rows"] if r}
+    epochs = int(v.get("MAX_TRAIN_EPOCHS") or rows["MAX_TRAIN_EPOCHS"])
+    v.update({"MAX_TRAIN_EPOCHS": 5 * round(epochs * 1.6 / 5), "SAVE_EVERY_N_EPOCHS": every(desc)})
     return v
+
+
+def every(desc):
+    """Epochs between the saves, and the previews: a video model's take longer to make."""
+    return 10 if "clip" in desc.media else 5
 
 
 def offered():

@@ -4,6 +4,8 @@
 
 One button makes a dataset of two women that's ready to train: 24 photos each, with captions and masks. Use it to see what LoRA Isolation should give you, or to find out whether a weak result comes from your settings or your own photos.
 
+**Training a picture model?** The photos are stills taken from video, so that the same set can also show LoRA Isolation working on MiniMax H3 video. Your results may not look as sharp as they would from a set of real photos. Judge whether each person keeps her own face, not the fine detail.
+
 ## Make it and load it
 
 1. On the **Training** tab, pick the model you want to test.

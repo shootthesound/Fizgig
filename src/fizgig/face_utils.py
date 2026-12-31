@@ -1130,7 +1130,7 @@ class LookMatchDecision(NamedTuple):
 
 _DECISIONS: Dict[tuple, LookMatchDecision] = {}
 _DECISION_LOCK = threading.Lock()
-IMAGE_EXTS = (".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tif", ".tiff")
+IMAGE_EXTS = (".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tif", ".tiff", ".avif")
 
 
 def probe_sample(paths, max_n: int = AUTO_PROBE_MAX) -> List[str]:

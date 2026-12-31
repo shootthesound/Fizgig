@@ -22,7 +22,7 @@ from fizgig.utils.upright import open_upright, upright_size
 from fizgig.dataset.masks import is_mask_file
 
 IMAGE_EXTENSIONS = {'.jpg', '.jpeg', '.png', '.gif', '.bmp', '.webp', '.tiff', '.tif', '.avif'}
-LOOK_EXTS = ('.png', '.jpg', '.jpeg', '.webp', '.bmp')
+LOOK_EXTS = ('.png', '.jpg', '.jpeg', '.webp', '.bmp', '.avif')
 MODES = ("Auto Prep (Face Crops)", "Resize Only", "Face Crop Only", "Detail Crops (Style)")
 FACE_MODES = ("Auto Prep (Face Crops)", "Face Crop Only")
 MEGAPIXELS = ["0.25", "0.37", "0.5", "0.75", "1.0", "1.5", "2.0", "2.4", "3.0", "4.2"]
@@ -129,7 +129,7 @@ def atomic_png_save(img, output_path):
 
 def source_stats(folder, max_sample=40):
     """(image count, median area, median size) of the folder's top-level images, from headers only (cheap)."""
-    exts = {".jpg", ".jpeg", ".png", ".webp", ".bmp", ".tif", ".tiff"}
+    exts = {".jpg", ".jpeg", ".png", ".webp", ".bmp", ".tif", ".tiff", ".avif"}
     try:
         files = [os.path.join(folder, f) for f in os.listdir(folder) if os.path.splitext(f)[1].lower() in exts
                  and not is_mask_file(f)]

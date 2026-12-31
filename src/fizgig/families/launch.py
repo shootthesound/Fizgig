@@ -53,7 +53,7 @@ from fizgig.dataset.masks import is_mask_file
 PRECISION_LABELS = {"auto": "Auto (fits your free VRAM)", "bf16": "bf16 (full precision)",
                     "int8": "INT8 (8-bit, fastest)", "nf4": "4-bit NF4 (smallest)",
                     "hqq": "4-bit HQQ (more accurate 4-bit)"}
-PAIR_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".bmp"}
+PAIR_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".avif"}
 
 
 @dataclass

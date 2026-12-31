@@ -586,7 +586,7 @@ def write_all_captions(text, folder, ext, overwrite=False):
     if not os.path.isdir(folder):
         raise ValueError("Set the training folder on the Start tab first.")
     photos = sorted(f for f in os.listdir(folder) if os.path.splitext(f)[1].lower() in
-                    (".png", ".jpg", ".jpeg", ".webp", ".bmp") and not is_mask_file(f))
+                    launch.PAIR_EXTS and not is_mask_file(f))
     if not photos:
         raise ValueError(f"No photos in {folder}.")
     if not ext.startswith("."):

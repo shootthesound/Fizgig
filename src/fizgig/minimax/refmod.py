@@ -245,7 +245,7 @@ def reference_face_centres(refs, image_dirs, face_sizes: Optional[dict] = None) 
     except Exception as exc:
         logger.info(f"[refmod] face-centred cropping unavailable ({exc}); centre crops")
         return out
-    exts = (".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tif", ".tiff")
+    exts = (".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tif", ".tiff", ".avif")
     for stem, _z, _kind in refs:
         istem = image_stem(stem)
         path = None

@@ -82,7 +82,8 @@ class Segmenter:
 
     def __init__(self, path):
         from ai_edge_litert.interpreter import Interpreter
-        self.it = Interpreter(model_path=path)
+        with open(path, "rb") as f:     # the bytes: on Windows it can't open a path with an accent or Chinese letters
+            self.it = Interpreter(model_content=f.read())
         self.it.allocate_tensors()
         self.inp = self.it.get_input_details()[0]
         self.out = self.it.get_output_details()[0]

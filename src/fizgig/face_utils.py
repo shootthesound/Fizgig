@@ -712,9 +712,12 @@ class FaceDetector:
             # Test face detection shows exactly what it showed before
             import cv2
             bgr = cv2.imread(image_path)
-            if bgr is None:
-                raise ValueError(f"Could not load image: {image_path}")
-            if os.path.splitext(image_path)[1].lower() in (".png", ".webp"):
+            if bgr is None:     # an accent or Chinese letters in the path on Windows, or an AVIF: OpenCV can't open it
+                try:
+                    bgr = _pil_to_bgr(_load_pil(image_path))
+                except Exception as e:
+                    raise ValueError(f"Could not load image: {image_path} ({e})")
+            elif os.path.splitext(image_path)[1].lower() in (".png", ".webp"):
                 with Image.open(image_path) as im:
                     if im.mode in ("RGBA", "LA", "PA") or "transparency" in im.info:
                         bgr = _pil_to_bgr(_load_pil(image_path))    # see-through: on white, upright

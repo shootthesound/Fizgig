@@ -625,8 +625,8 @@ def start_checks(desc, st, image_folder):
         if twins:                        # a.jpg + a.png: one caption file, one cache name (the stem) for the two
             shown = ", ".join(" and ".join(fs) for fs in twins[:2]) + (", ..." if len(twins) > 2 else "")
             out.append(f"{len(twins)} name{'s are' if len(twins) != 1 else ' is'} used by two pictures ({shown}): "
-                       "the two share one caption file and one cache file name, so at the same size only one of "
-                       "them trains. Rename one of each.")
+                       "the two share one caption file and one cache file name, so the run stops before it "
+                       "trains. Rename one of each.")
     trig = _s(st.get("CAPTION_TRIGGER_WORD"))
     for rel, d in (detail_crop_folders(desc, st) if trig and trig.lower() != "trigger_word" else []):
         # the detail crops for this size: a caption edited without the trigger (the crop stage writes it in)

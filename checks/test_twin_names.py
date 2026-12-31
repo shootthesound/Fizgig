@@ -1,9 +1,11 @@
 """Two pictures with one name (a.jpg and a.png) share one caption file and one cache file name (the cache is named by
-the stem: a_0512x0512_<arch>.safetensors), so at the same size the second overwrites the first and only one trains,
-with nothing said. Start now warns, naming the pairs."""
+the stem: a_0512x0512_<arch>.safetensors), so the dataset refuses them. Start warns first, naming the pairs."""
 import sys
 
+import pytest
 from PIL import Image
+
+from fizgig.dataset.image_dataset import ImageDirectoryDatasource
 
 from fizgig.families import form, launch
 from fizgig.families.registry import get
@@ -30,6 +32,9 @@ def _warnings(tmp_path, names):
 def test_twins_are_named(tmp_path):
     w = _warnings(tmp_path, ["a.jpg", "a.png", "b.png", "c.webp", "c.bmp"])
     assert len(w) == 1 and w[0].startswith("2 names are used by two pictures (a.jpg and a.png, c.bmp and c.webp)")
+    with pytest.raises(ValueError, match="share the name"):        # what the run does with them
+        ImageDirectoryDatasource(str(tmp_path / "pics"), ".txt")
+    assert "the run stops before it trains" in w[0]
 
 
 def test_no_twins_no_warning(tmp_path):

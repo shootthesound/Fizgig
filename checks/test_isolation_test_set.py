@@ -90,3 +90,26 @@ def test_saved_where_the_page_looks(tmp_path):
     assert (tmp_path / "presets" / "Krea 2" / (its.NAME + ".json")).is_file()
     lines = (tmp_path / "presets" / "sample_prompts" / (its.NAME + ".txt")).read_text(encoding="utf-8").splitlines()
     assert lines == list(its.PROMPTS)
+
+
+def test_a_dropped_download_is_tried_again_and_says_so_when_it_keeps_failing(monkeypatch):
+    import http.client
+    import io
+    data, fails = bytes(range(256)) * 40, [http.client.IncompleteRead(b"x"), ConnectionResetError("gone")]
+
+    class Answer(io.BytesIO):
+        headers = {"Content-Range": f"bytes 0-0/{len(data)}"}
+
+    def urlopen(req, timeout):
+        a, b = map(int, req.get_header("Range")[6:].split("-"))
+        if b and fails:
+            raise fails.pop()
+        return Answer(data[a:b + 1])
+    monkeypatch.setattr(its.urllib.request, "urlopen", urlopen)
+    monkeypatch.setattr(its.time, "sleep", lambda s: None)
+    f = its.WebFile("https://zenodo.org/x")
+    f.seek(100)
+    assert f.read(500) == data[100:600] and not fails
+    fails.extend([http.client.IncompleteRead(b"x")] * 9)
+    with pytest.raises(OSError, match="keeps failing"):
+        f.read(10)

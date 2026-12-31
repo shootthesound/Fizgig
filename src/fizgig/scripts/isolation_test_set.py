@@ -10,11 +10,13 @@ Each person's folder gets 24 photos, each with a caption and a mask of the perso
 masked training on, and the Samples tab a set of prompts, both called "Isolation test set".
 Guide: docs/ISOLATION_TEST_SET.md."""
 import argparse
+import http.client
 import io
 import json
 import os
 import subprocess
 import sys
+import time
 import urllib.request
 import zipfile
 
@@ -62,14 +64,23 @@ class WebFile(io.RawIOBase):
 
     def __init__(self, url):
         self.url, self.pos = url, 0
-        with self._open("0-0") as r:
-            total = r.headers.get("Content-Range", "").rpartition("/")[2]
+        total = self._get("0-0", lambda r: r.headers.get("Content-Range", "").rpartition("/")[2])
         if not total.isdigit():
             raise OSError(f"{url} can't be read in parts right now. Try again later.")
         self.size = int(total)
 
-    def _open(self, span):
-        return urllib.request.urlopen(urllib.request.Request(self.url, headers={"Range": "bytes=" + span}), timeout=60)
+    def _get(self, span, read):
+        """read(answer) for these bytes. A dropped connection or a busy site gets four more tries."""
+        for wait in (1, 3, 8, 20, None):
+            try:
+                with urllib.request.urlopen(
+                        urllib.request.Request(self.url, headers={"Range": "bytes=" + span}), timeout=60) as r:
+                    return read(r)
+            except (OSError, http.client.HTTPException) as e:
+                if wait is None:
+                    raise OSError("The download from zenodo.org keeps failing "
+                                  f"({type(e).__name__}: {e}). Try again later: it carries on from here.") from e
+                time.sleep(wait)
 
     def readable(self):
         return True
@@ -88,8 +99,7 @@ class WebFile(io.RawIOBase):
         n = min(len(buf), self.size - self.pos)
         if n <= 0:
             return 0
-        with self._open(f"{self.pos}-{self.pos + n - 1}") as r:
-            data = r.read(n)
+        data = self._get(f"{self.pos}-{self.pos + n - 1}", lambda r: r.read(n))
         buf[:len(data)] = data
         self.pos += len(data)
         return len(data)

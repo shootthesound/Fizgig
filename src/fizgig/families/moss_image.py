@@ -362,6 +362,9 @@ MOSS_IMAGE = FamilyDescription(
         source=f"https://huggingface.co/{_COMFY}; OpenMOSS/MOSS-Image-SFT model card"),
     preview_width=1024,
     preview_height=1024,
+    # Studio's Width / Height go as far as H3 Image's (Peter, 31 Dec 2026): the same list
+    studio_more_sizes=(2144, 2176, 2560, 3072, 3552, 3584, 4096, 4480, 4736, 5120, 5632, 6144, 6656, 7168, 7680, 8192,
+                       9216, 10240, 11264, 12288),
     presets=(
         # Standard at 1 MP (MOSS-Image pretrained to 1024²); Fast is Standard at 0.25 MP and rank 16, which does very
         # well on face-cropped datasets (Peter's runs, 18 Oct 2026). 70 epochs: a 53-image run was still

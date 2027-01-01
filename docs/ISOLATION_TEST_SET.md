@@ -32,7 +32,7 @@ How long it takes depends on the model. In our runs at 0.25 megapixels:
 
 So a picture model is set to 30 epochs and a video model to more, with a save and a preview every 5 (10 on a video model). If one person isn't there yet at the end, press **Continue** on the run's card in Runs & outputs and train on.
 
-Every photo has a plain white background. The masks keep most of that out of the LoRA, but some previews can still come out on plain white, more so the longer it trains.
+Every photo has a plain white background (not a reqirement, just a feature of this particaular dataset). The masks keep most of that out of the LoRA, but some previews can still come out on plain white, more so the longer it trains.
 
 ## Or make it from a terminal
 

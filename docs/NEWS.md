@@ -1,5 +1,15 @@
 # Fizgig news
 
+## 1 Jan 2027: Krea 2 Fast Identity Mode
+
+**Train a person on Krea 2 about 1.5x faster a step.** Fast Identity Mode trains only the blocks that hold the likeness. In our tests on three people, the likeness matched training every block. Pick its preset, or tick it under Training Parameters. Leave it off for a style or concept.
+
+**LoRA Isolation has a ready-made test set.** One button on the Subjects card makes a dataset of two people with captions and masks, and fills in the settings for your model. [The guide](ISOLATION_TEST_SET.md) shows what to look for. On the video models, Isolation now trains each person's clips too.
+
+**SDXL V-Pred checkpoints, such as NoobAI V-Pred, train and preview.** Fizgig reads the type from the checkpoint. Added by @kisuka.
+
+[Fizgig v10.0.2 release notes](https://github.com/shootthesound/Fizgig/releases/tag/v10.0.2)
+
 ## 29 Dec 2026: New AMD installs work again
 
 **The AMD installer finishes again, on Linux and Windows.** Since 17 December it stopped with an error about `amdclang++`. If yours did, run `git pull` in the Fizgig folder and then the AMD installer again. An AMD install that already works isn't affected.

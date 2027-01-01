@@ -34,6 +34,7 @@
 </p>
 
 > ### 📰 Latest news
+> - **Fizgig 10.0.2 — Krea 2 Fast Identity Mode, and a test set for LoRA Isolation.** Train a person on Krea 2 about 1.5x faster a step, with the same likeness in our tests. One button makes a two-person test set for LoRA Isolation, which now trains video clips on the video models. Also SDXL V-Pred checkpoints such as NoobAI V-Pred (@kisuka). [Release notes](https://github.com/shootthesound/Fizgig/releases/tag/v10.0.2)
 > - **Fizgig 10.0.1 — New AMD installs work again.** The AMD installer had stopped with an `amdclang++` error since 17 December, on Linux and Windows. Also the fixes made since Fizgig 10, for captions changed during a run, LoRA Isolation previews and pod downloads. [Release notes](https://github.com/shootthesound/Fizgig/releases/tag/v10.0.1)
 > - **Fizgig 10 — your Stream Deck, a spare screen or your phone as Fizgig's controls.** Watch a run, steer it and work Studio's sliders from any of them, and choose what every key and card does in Fizgig's own editors. Other hardware takes one Python file. Also SenseNova U1.6 fixes and quicker presets. [Release notes](https://github.com/shootthesound/Fizgig/releases/tag/v10.0.0)
 > - **Fizgig 9.9.9 — SenseNova U1.6.** SenseNova's 8B image model trains in Fizgig: LoRA, LoKR, sliders, edit LoRAs and masked training, with Studio, LoRA Royale, the Profiler and Extract, from a 12 GB card with about 11 GB free (@spaghettified26). [Release notes](https://github.com/shootthesound/Fizgig/releases/tag/v9.9.9)

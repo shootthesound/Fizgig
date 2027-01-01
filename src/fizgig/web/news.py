@@ -7,6 +7,19 @@ _ARTICLE = "https://github.com/shootthesound/Fizgig/blob/master/docs/NEWS.md"
 
 NEWS = [
     {
+        "date": "1 Jan 2027",
+        "title": "Krea 2 Fast Identity Mode",
+        "body": (
+            "Train a person on Krea 2 about 1.5x faster a step. Fast Identity Mode trains only the blocks that hold the "
+            "likeness, which matched training every block in our tests on three people. Pick its preset, or tick it under "
+            "Training Parameters.\n\n"
+            "Also: a ready-made test set for LoRA Isolation on the Subjects card, Isolation trains video clips on the "
+            "video models, and SDXL V-Pred checkpoints such as NoobAI V-Pred train and preview."
+        ),
+        "links": [{"text": "Read more", "href": _ARTICLE + "#1-jan-2027-krea-2-fast-identity-mode"},
+                  {"text": "Release notes", "href": "https://github.com/shootthesound/Fizgig/releases/tag/v10.0.2"}],
+    },
+    {
         "date": "29 Dec 2026",
         "title": "New AMD installs work again",
         "body": (

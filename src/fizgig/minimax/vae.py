@@ -742,19 +742,25 @@ def load_video_decoder(path, dtype=torch.float16):
     Without the int8 GEMM (no NVIDIA CUDA card, comfy-kitchen missing, FIZGIG_NO_INT8_LINEAR=1) the int8 file's
     Linears are dequantized to dense fp16 here instead: kept as int8 they would run the rotate-and-cast path,
     measured 1.5x slower than the fp16 file (12 Nov 2026, 5090: 7.2 s against 4.7 s for a 124-frame 512x512
-    clip; on the kernel 2.8 s). Dense, the decode costs what the fp16 file's does."""
+    clip; on the kernel 2.8 s). Dense, the decode costs what the fp16 file's does.
+
+    Built without its weights: made at full size first they were 9 GB of fp32 random numbers in system RAM, to be
+    replaced by the file's a moment later."""
+    from accelerate import init_empty_weights
     from safetensors import safe_open
     from fizgig.minimax.convrot import ConvRotInt8Linear, dequantize_int8_convrot, parse_comfy_quant
     keep_int8 = int8_gemm_usable()
-    dec = MiniMaxH3VideoVAEDecoder()
+    with init_empty_weights(include_buffers=False):
+        dec = MiniMaxH3VideoVAEDecoder()
     own = set(dec.state_dict().keys())
     with safe_open(path, framework="pt", device="cpu") as f:
         keys = set(f.keys())
         quant = sorted(k[:-len(".comfy_quant")] for k in keys if k.endswith(".comfy_quant")
                        and k[:-len(".comfy_quant")] + ".weight" in own)
         held = {q + sfx for q in quant for sfx in (".weight", ".bias")}
-        dec.load_state_dict({k: f.get_tensor(k) for k in keys if k in own and k not in held}, strict=False)
-        dec = dec.to(dtype).eval()
+        dec = dec.to(dtype).eval()                   # the fixed tables it computes itself
+        dec.load_state_dict({k: f.get_tensor(k).to(dtype, copy=True) for k in keys if k in own and k not in held},
+                            strict=False, assign=True)
         for q in quant:
             conf = parse_comfy_quant(f.get_tensor(q + ".comfy_quant"))
             if conf.get("format") != "int8_tensorwise":
@@ -764,9 +770,10 @@ def load_video_decoder(path, dtype=torch.float16):
             parent, _, name = q.rpartition(".")
             if not keep_int8:
                 old = dec.get_submodule(q)
-                old.weight.data = dequantize_int8_convrot(codes, f.get_tensor(q + ".weight_scale"), conf, dtype)
+                old.weight = nn.Parameter(dequantize_int8_convrot(codes, f.get_tensor(q + ".weight_scale"), conf,
+                                                                  dtype), requires_grad=False)
                 if has_bias:
-                    old.bias.data = f.get_tensor(q + ".bias").to(dtype)
+                    old.bias = nn.Parameter(f.get_tensor(q + ".bias").to(dtype), requires_grad=False)
                 continue
             # built 1x1 and resized: a full-size Linear would allocate and initialise a dense weight it then drops
             lin = ConvRotInt8Linear(1, 1, bias=has_bias,

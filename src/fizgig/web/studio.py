@@ -521,7 +521,7 @@ def load(desc, primary, donor, kw, settings, status, turbo, canvas=None):
     def go():                                    # the worker's first start imports torch: not in the request
         try:
             if other:                            # another model's worker: a fresh process (an engine's reset can
-                stop_worker()                    # leave enough on the card to crawl the next model - ACE then H3)
+                stop_worker(loading=True)        # leave enough on the card to crawl the next model - ACE then H3)
             _ensure_worker()
             with _lock:
                 _S["status"] = status
@@ -805,12 +805,17 @@ def reset():
     Start pressed straight after finds no half-stopped worker)."""
     stop_worker()
     with _lock:
-        _S.update(state="idle", primary="", donor="", primary_blocks=[], donor_blocks=[], hash="", profile=None,
-                  rendering=False, pending=None, progress=None, family="", status="Models unloaded.")
+        _S.update(**_UNLOADED)
 
 
-def stop_worker():
-    """Quit the worker (the GPU is wanted for a training run, or the server is stopping)."""
+_UNLOADED = {"state": "idle", "primary": "", "donor": "", "primary_blocks": [], "donor_blocks": [], "hash": "",
+             "profile": None, "rendering": False, "pending": None, "progress": None, "family": "",
+             "status": "Models unloaded."}
+
+
+def stop_worker(loading=False):
+    """Quit the worker (the GPU is wanted for a training run, or the server is stopping). loading=True: a load's own
+    stop, another model's worker on its way - Studio stays "loading"."""
     with _lock:
         p = _S["proc"]
     if p is None or p.poll() is not None:
@@ -823,6 +828,8 @@ def stop_worker():
     with _lock:                                  # ours to stop: its reader says nothing when it ends
         if _S["proc"] is p:
             _S.update(proc=None, sock=None, port=0)
+            if _S["state"] in ("loading", "ready") and not loading:   # its model went too: a render (or a load) left
+                _S.update(**_UNLOADED)                                # going here held up every training run after it
             if _R["state"] == "rendering":
                 _R.update(state="failed", error="Stopped (the GPU was wanted elsewhere).", status="Stopped.")
             for t in _T.values():

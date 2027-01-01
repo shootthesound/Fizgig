@@ -5959,7 +5959,8 @@ class Handler(BaseHTTPRequestHandler):
                 meta = {str(k): str(v) for k, v in (b.get("meta") or {}).items() if str(v).strip()}
                 for stale in ("sshs_model_hash", "sshs_legacy_hash", "modelspec.hash_sha256"):
                     meta.pop(stale, None)                  # the hashes were of the old bytes (as the desktop's save)
-                write_metadata(src, dest, meta)
+                from fizgig.training.metadata import add_other_tools_fields
+                write_metadata(src, dest, add_other_tools_fields(meta))      # edited tags: in the list other tools read too
                 return self.json({"ok": True, "dest": dest})
             if path == "/api/metadata/thumbnail":    # a picture as the thumbnail ComfyUI shows (a data URI)
                 from fizgig.training.metadata import thumbnail_data_uri

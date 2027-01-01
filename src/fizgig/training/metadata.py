@@ -201,6 +201,41 @@ def build_metadata(
     return metadata
 
 
+TYPED_TAGS = "fizgig_tags"           # the folder name our ss_tag_frequency goes under: kohya's is a training folder's
+
+
+def other_tools_fields(metadata: dict) -> dict:
+    """The keys other LoRA tools look in (LoRA Manager, the web viewers), from the modelspec ones (#487):
+    ss_tag_frequency (kohya's tag list) holds the trigger phrase, then the Tags box split at its commas - only what
+    the user typed, never a caption; ss_base_model_version names the model. A tag list or a model name that came from
+    another trainer stays."""
+    import json
+    out = {}
+    try:
+        ours = list(json.loads(metadata.get("ss_tag_frequency") or "{}")) in ([], [TYPED_TAGS])
+    except (ValueError, TypeError):
+        ours = False
+    if ours:
+        words = [metadata.get("modelspec.trigger_phrase") or ""] + re.split(r"[,\r\n]", metadata.get("modelspec.tags") or "")
+        words = list(dict.fromkeys(w.strip() for w in words if w.strip()))
+        out["ss_tag_frequency"] = json.dumps({TYPED_TAGS: {w: 1 for w in words}}) if words else None
+    arch = (metadata.get("modelspec.architecture") or "").split("/")[0]
+    if arch and not metadata.get("ss_base_model_version"):
+        # SDXL under the name kohya writes, which tools know it by
+        out["ss_base_model_version"] = "sdxl_base_v1-0" if arch.startswith("stable-diffusion-xl") else arch
+    return out
+
+
+def add_other_tools_fields(metadata: dict) -> dict:
+    """`metadata` with other_tools_fields put in (an emptied tag list taken out)."""
+    for k, v in other_tools_fields(metadata).items():
+        if v is None:
+            metadata.pop(k, None)
+        else:
+            metadata[k] = v
+    return metadata
+
+
 def latest_sample_image(output_dir: Optional[str]) -> Optional[str]:
     """Most recently written preview under <output_dir>/sample/, if any.
 

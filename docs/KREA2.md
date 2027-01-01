@@ -12,6 +12,7 @@ Everything works on Krea 2:
 - **Weight averaging (EMA)**, on by default at 0.98 — checkpoints and previews come from a running average of the adapter's recent steps. Measured on Krea 2 and MiniMax H3, it lifts late-epoch likeness and steadies the epochs.
 - **LoKR training** — pick it from Network Type, factor 8 or below, and drop the learning rate to 5e-5 whichever preset you started from (or, with Adaptive LR, set Min 5e-5 and Max 1e-4). Standard LoRA is ~20% faster and is the default.
 - **Automagic v3** (`automagic3`) and **v4** (`automagic4`) in the Optimizer Type row. Each sets its own learning rate, so the scheduler and Adaptive LR stand down while it owns the rate; the Learning Rate box is only its start. See the optimizer notes in [MINIMAX_H3.md](MINIMAX_H3.md).
+- **Fast Identity Mode** for a person or character: a tick under Training Parameters, or the **✨ Krea 2 Fast Identity Mode (rank 8)** preset. It trains only the blocks that hold likeness (8-19), about 1.5x faster per step, and likeness matched training every block on three people. Leave it off for a style or concept.
 - **Full fine-tuning** of the base model itself — see [FINETUNE.md](FINETUNE.md).
 
 Output is ComfyUI-ready.
@@ -103,9 +104,9 @@ Edit any caption yourself mid-run from that view — no restart. When nothing is
 
 Fizgig's AI captioning — the Captions tab's Qwen3-VL option and auto-recaption — uses Krea 2's Qwen3-VL-4B for every model. Florence-2 is the zero-setup alternative on the Captions tab.
 
-## Help map Krea 2's blocks
+## Krea 2's blocks
 
-Krea 2's per-block roles aren't charted yet, which is why Repair Studio's colour-coded sliders and Model Area targeting are Klein-only. The Profiler's weight-only report is the instrument — [open an issue](https://github.com/shootthesound/Fizgig/issues) with what you find and it drives the presets and Repair Studio colour-coding to come.
+Likeness sits in **blocks 8-19** of 28, strongest in 8-15; the other blocks and the text fusion shape the picture. That comes from the Profiler on three people's LoRAs, then training from scratch on those blocks alone. Studio colours its sliders that way and has **✨Identity only**, **✨Look only** and **✨Identity ×0.5** presets, and Extract's **Identity mode** keeps 4x the rank in those blocks. The blocks that carry the person also make a plain "a woman" look like them, so Fast Identity Mode doesn't reduce that.
 
 The four **text fusion** blocks have more to give. Load a Krea 2 LoRA in Repair Studio and pick **✨Text fusion ×2** or **×3** (experimental) — measured across several LoRAs, ×3 lifted the detail meter and likeness on every one with the composition unchanged; an overtrained LoRA is the one case it works against. Save Repaired LoRA bakes it in, so the boosted file works anywhere at strength 1.0.
 

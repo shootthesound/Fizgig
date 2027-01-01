@@ -171,14 +171,25 @@ def model_prefix(keys) -> str:
 
 def identity_layout(base_keys, prefix=""):
     """(model name, block numbers, pattern) for a checkpoint laid out as a model with identity blocks
-    (description.identity_blocks): its block list under its fine-tune spec's name, as many blocks as its block map;
-    the pattern's group 1 is a key's block number. None when no such model matches."""
+    (description.identity_blocks): its block list under its fine-tune spec's name, as many blocks as its block map,
+    and not another model's layer names in them (Anima has Krea 2's 28 "blocks" too); the pattern's group 1 is a
+    key's block number. None when no such model matches."""
     import re
     try:
         from fizgig.families.registry import training_families
-        fams = [d for d in training_families() if d.finetune and d.identity_blocks and d.block_categories]
+        tunable = [d for d in training_families() if d.finetune]
+        fams = [d for d in tunable if d.identity_blocks and d.block_categories]
     except Exception:
         return None
+
+    def named(d, pat, found):
+        """Whether the checkpoint has this model's blocks: as many of them, with its LoRA's layer names."""
+        try:
+            keys = [f"{prefix}{m}.weight" for g in d.load_driver().block_map() for b in g.blocks for m in b.modules]
+        except Exception:
+            return False
+        return {int(m.group(1)) for m in map(pat.match, keys) if m} == found and any(k in base_keys for k in keys)
+
     for d in fams:
         try:
             blocks = d.load_driver().ft_spec(None).blocks
@@ -186,7 +197,8 @@ def identity_layout(base_keys, prefix=""):
             continue
         pat = re.compile(rf"^{re.escape(prefix)}{re.escape(blocks)}\.(\d+)\.")
         found = {int(m.group(1)) for m in (pat.match(k) for k in base_keys) if m}
-        if found and len(found) == len(d.block_categories):
+        if (found and len(found) == len(d.block_categories)
+                and (named(d, pat, found) or not any(named(o, pat, found) for o in tunable if o is not d))):
             return d.display_name, {int(b.rsplit("_", 1)[1]) for b in d.identity_blocks}, pat
     return None
 

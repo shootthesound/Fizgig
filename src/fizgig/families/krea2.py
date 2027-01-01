@@ -27,6 +27,7 @@ def _preset(rank, lr=1e-4, adaptive=None, epochs=30, slider=False, mp="0.25"):
         "KREA2_WARMUP_LOOK": False,
         # a prompt slider's push strength: 3 on Krea 2 (Peter's slider tests, 1 Oct 2026; Qwen's is 2)
         "FAMILY_SLIDER_GUIDANCE": "3",
+        "FAMILY_FAST_ID": False,
     }
 
 
@@ -151,7 +152,22 @@ KREA2 = FamilyDescription(
     # an overtrained one, composition unchanged
     repair_presets=tuple((f"✨Text fusion ×{m}",
                           tuple((f"txt_{s}_{i}", float(m)) for s in ("lw", "rf") for i in range(2)))
-                         for m in (2, 3)),
+                         for m in (2, 3)) + (
+        ("✨Identity only", tuple((f"block_{i}", 1.0 if 8 <= i <= 19 else 0.0) for i in range(28)) +
+         tuple((b, 0.0) for b in ("txt_lw_0", "txt_lw_1", "txt_rf_0", "txt_rf_1", "io"))),
+        ("✨Look only (no identity)", tuple((f"block_{i}", 0.0) for i in range(8, 20))),
+        ("✨Identity ×0.5", tuple((f"block_{i}", 0.5) for i in range(8, 20))),
+    ),
+    # Identity in blocks 8-19 (1 Jan 2027, RTX 4090, Ultra Fast preset at 0.25 MP, 30 epochs, AdaFace vs the photos).
+    # The Profiler on three people's LoRAs: 8-11 alone gave 31-50% of the likeness, 12-15 40-42%, 16-19 22-29%, every
+    # other group 0-13%; the bleed sits in the same blocks. Trained from scratch on 8-19 only, likeness at epochs
+    # 20 / 30 vs every block: .655/.653 vs .657/.641 (53 photos), .544/.621 vs .523/.539 and, seed 43, .521/.550 vs
+    # .575/.566 (24 photos), .597/.606 vs .554/.604 (24 photos). Narrower ranges learn slower: 12-19 .632/.493/.571
+    # and 12-15 .541/.494/.561 at epoch 30; 10-19 .641/.559 on the first two, 10% faster than 8-19. Twelve other
+    # blocks (16-27) reached only .540 on the first. INT8 steps: compiled 0.57 -> 0.38 s (1.5x), uncompiled 0.77 ->
+    # 0.54 (1.4x); whole 30-epoch runs 1.3-1.4x. The subjects were three women.
+    block_categories=tuple((f"block_{i}", "identity" if 8 <= i <= 19 else "look") for i in range(28)),
+    identity_blocks=tuple(f"block_{i}" for i in range(8, 20)),
     # The original's measured 0.25 MP peaks (utils/capabilities.py: 5090, batch 1, rank 32; 0.42 GB saved per swapped
     # INT8 block) and the driver's measured growth to 1 MP on full-size photos (5090, rank 8, previews off): INT8
     # +2.9 GB (15.3 -> 18.2 GB whole-GPU; the original grows +2.6 on the same data), NF4 13.3 GB at 1 MP under a
@@ -218,6 +234,9 @@ KREA2 = FamilyDescription(
 
     presets=(
         ("✨ Krea 2 Ultra Fast (rank 8, adaptive LR)", _preset(8, adaptive=("2e-4", "4e-4"))),
+        # Ultra Fast's recipe on the identity blocks only (see identity_blocks above)
+        ("✨ Krea 2 Fast Identity Mode (rank 8) - for a person or character, ~1.5x faster",
+         {**_preset(8, adaptive=("2e-4", "4e-4")), "FAMILY_FAST_ID": True}),
         ("✨ Krea 2 Standard (rank 32, full model)", _preset(32, epochs=64)),
         # Style: CAME at a fixed 5e-5, the MOSS-Image Style recipe (Peter, 28 Nov 2026): the style by epoch 20 on a
         # papercut set; it was Muon with Adaptive LR 5e-5 to 2e-4

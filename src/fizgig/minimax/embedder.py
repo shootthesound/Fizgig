@@ -913,12 +913,13 @@ def load_minimax_h3_te(path: str, device="cuda", compute_dtype=torch.bfloat16,
                                 cpu_embed=cpu_embed)
 
 
-# The text-only resident build measures 12.78 GB resident + a 1.6-1.9 GB forward peak
-# (tests/diag_minimax_te_peak.py, quoted in minimax_cache_text.py) — it genuinely fits a
-# 16 GB card, which keeps the shipped resident path there. Below this, streaming wins.
-# 15, not 16: a 16 GB card reports ~15.9 GB total (same lesson as the block-swap
-# thresholds), and the measured ~14.7 GB peak fits inside that.
-_TEXT_RESIDENT_NEED_GB = 15.0
+# The text-only resident build measures 12.78 GiB resident + a 1.6-1.9 GiB forward peak
+# (quoted in minimax_cache_text.py): 14.65 GiB, which is 15.7 GB in the units
+# plannable_free_vram counts in (1e9 bytes; a 16 GB card is 17.2 of them), plus room for
+# captions longer than the 42 tokens it was measured with. It was 15.0, the GiB figure read
+# as GB: a 16 GB card with 1.3 to 2 GiB in use loaded the encoder whole and ran out at the
+# first batch of captions.
+_TEXT_RESIDENT_NEED_GB = 16.5
 # The streamed build keeps the packed nvfp4 model (~19 GB) in system RAM; the pin
 # degrades gracefully (#94) but a machine that can't even HOLD it would page-storm,
 # which is worse than the slow resident path. @mabseyuk's own caveat on his streamer.
@@ -986,8 +987,8 @@ def load_minimax_h3_te_planned(path: str, device="cuda", **kw):
 
     Vision (reference) encodes: the resident build peaks at 25.8 GB; the streamed build
     (#79, rintic-13) peaks at 12.7 GB with bit-for-bit identical output, ~2% slower —
-    streamed below 27 GB free. Text-only: the resident build fits 16 GB (12.78 GB
-    resident + ~1.9 GB forward peak); below that the planner picks @mabseyuk's text-only
+    streamed below 27 GB free. Text-only: the resident build needs 16.5 GB free
+    (_TEXT_RESIDENT_NEED_GB); below that the planner picks @mabseyuk's text-only
     layer streaming (~1.7 GB VRAM — the 12 GB tier's precache went from ~235 s/image to
     ~2.8 s/batch), gated on system RAM actually holding the ~19 GB packed model.
     FIZGIG_NO_TE_H2D=1 is the debug kill-switch back to always-resident."""
@@ -1019,7 +1020,7 @@ def load_minimax_h3_te_planned(path: str, device="cuda", **kw):
             ram_ok=os.environ.get("FIZGIG_TE_RAM_OK") == "1")
         if _plan == "stream":
             from fizgig.minimax.embedderH2D import load_minimax_h3_te as _load_h2d
-            print(f"[minimax-te] {free_gb:.1f} GB free < {_TEXT_RESIDENT_NEED_GB:.0f} GB "
+            print(f"[minimax-te] {free_gb:.1f} GB free < {_TEXT_RESIDENT_NEED_GB:.1f} GB "
                   "the resident text encoder needs — streaming layers host-to-device "
                   "instead (~2 GB VRAM at caching batch sizes; @mabseyuk)", flush=True)
             return _load_h2d(path, device=device, layer_streaming=True, **kw)

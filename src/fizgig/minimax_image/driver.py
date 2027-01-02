@@ -174,7 +174,10 @@ class MiniMaxH3ImageDriver(FamilyDriver):
     # ---- text encoder: H3's ----------------------------------------------------------------------
     def load_text_encoder(self, path, device):
         from fizgig.minimax.embedder import load_minimax_h3_te_planned
-        return load_minimax_h3_te_planned(path, device=device, compute_dtype=DTYPE, quantize=True)
+        from fizgig.scripts.minimax_cache_text import _report_headroom
+        te = load_minimax_h3_te_planned(path, device=device, compute_dtype=DTYPE, quantize=True)
+        te.captions_per_forward = _report_headroom(device, 16)      # fewer when the card is tight, as H3's clips do
+        return te
 
     supports_references = True
     # training previews render with comfy-kitchen's INT8 attention, as the checkpoint asks (every block's
@@ -196,7 +199,12 @@ class MiniMaxH3ImageDriver(FamilyDriver):
     def encode_text(self, te, captions):
         # H3's batched encode: right padding on a causal stack, so each row equals its single encode (embedder.py
         # encode_batch, verified to 4.5e-8); one forward per batch instead of per caption
-        return [{"hidden_states": h[0].detach().cpu()} for h in te.encode_batch(list(captions), batch_size=16)]
+        captions, n, out = list(captions), getattr(te, "captions_per_forward", 16), []
+        for i in range(0, len(captions), n):
+            if n <= 2 and torch.cuda.is_available():
+                torch.cuda.empty_cache()            # tight: each forward wants ~0.5 GB in one piece
+            out += [{"hidden_states": h[0].detach().cpu()} for h in te.encode_batch(captions[i:i + n], batch_size=n)]
+        return out
 
     @staticmethod
     def _vision_size(w, h):

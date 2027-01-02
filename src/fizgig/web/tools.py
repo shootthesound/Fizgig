@@ -199,7 +199,7 @@ def profile_prefill(lora):
     try:                                 # the photos remembered for the run's training folder (gallery_likeness)
         import re
         from fizgig.web import gallery_likeness, history
-        run = re.sub(r"-\d{6}$", "", os.path.splitext(os.path.basename(lora))[0])
+        run = re.sub(r"-(?:\d{6}|step\d{7})$", "", os.path.splitext(os.path.basename(lora))[0])
         ds = history.image_folder_of(run, os.path.dirname(lora))
         if ds:
             baselines = [os.path.join(ds, n) for n in gallery_likeness.dataset_pick(ds)]
@@ -221,7 +221,7 @@ def _run_sample_prompt(lora, trig):
     from fizgig.web import history
     from fizgig.families import registry
     from fizgig.families.form import _kind
-    name = re.sub(r"-\d{6}$", "", os.path.splitext(os.path.basename(lora))[0])       # an epoch file: its run's name
+    name = re.sub(r"-(?:\d{6}|step\d{7})$", "", os.path.splitext(os.path.basename(lora))[0])   # the run's name
     try:
         run = next((r for r in history.runs() if history._same_run(r, name, os.path.dirname(lora))), None)
     except Exception:

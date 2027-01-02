@@ -76,13 +76,23 @@ def dense_weight(handle, key: str, keyset, device) -> torch.Tensor:
     difference of two models: the codes live in a rotated basis and each file carries its own
     scales. It does not fail — it produces a confident, meaningless LoRA, which is worse.
 
-    So: decode first, then diff. Files that store ordinary float weights are returned as-is.
+    So: decode first, then diff. An fp8 file with a scale beside each weight (Klein's own fp8 base) is the same trap:
+    its numbers are the weight divided by that scale. Files that store ordinary float weights are returned as-is.
     """
     w = handle.get_tensor(key)
+    stem = key[: -len(".weight")]
+    if w.dtype in (torch.float8_e4m3fn, torch.float8_e5m2):
+        scale_key = next((k for k in (f"{stem}.weight_scale", f"{stem}.scale_weight") if k in keyset), None)
+        w = w.to(device, torch.float32)
+        if scale_key is None:
+            return w
+        scale = handle.get_tensor(scale_key).to(device, torch.float32)
+        if scale.numel() not in (1, w.shape[0]):           # one scale for the matrix, or one per output row
+            raise RuntimeError(f"{key}: can't read its fp8 scale of shape {list(scale.shape)}")
+        return w * scale.reshape(-1, 1)
     if w.dtype != torch.int8:
         return w.to(device, torch.float32)
 
-    stem = key[: -len(".weight")]
     conf_key, scale_key = f"{stem}.comfy_quant", f"{stem}.weight_scale"
     if conf_key not in keyset or scale_key not in keyset:
         raise RuntimeError(

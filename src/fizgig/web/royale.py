@@ -214,11 +214,16 @@ def export(rendered, out_dir, run, fmt="MP4", speed="Normal", pingpong=True, sho
 def save_stills(rendered, folder, run):
     """Every epoch's still as a full-size PNG, named so they sort in order (epochs zero-padded)."""
     os.makedirs(folder, exist_ok=True)
-    saved = []
+    saved, used = [], set()
     for label, _path, png in rendered:
-        name = (f"{run}-epoch{int(label):04d}.png" if str(label).isdigit()
-                else f"{run}-{re.sub(r'[^A-Za-z0-9_-]', '_', str(label))}.png")
-        dest = os.path.join(folder, name)
+        stem = (f"{run}-epoch{int(label):04d}" if str(label).isdigit()
+                else f"{run}-{re.sub(r'[^\w-]', '_', str(label))}")     # letters of any alphabet stay
+        name, n = stem, 1
+        while name.casefold() in used:               # two LoRAs whose names come out the same: a file each
+            n += 1
+            name = f"{stem}_{n}"
+        used.add(name.casefold())
+        dest = os.path.join(folder, name + ".png")
         shutil.copyfile(png, dest)
         saved.append(dest)
     return saved

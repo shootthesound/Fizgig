@@ -77,10 +77,11 @@ def _decorate(img: Image.Image, epoch_label=None, brand=True, badge=None) -> Ima
     """Burn a corner badge (bottom-left, gold) + brand pill (bottom-right).
 
     `badge` is raw text; `epoch_label` is a convenience that renders as
-    "EPOCH <n>". Pass at most one. The badge keeps the default font size for
-    short text; only when it's long enough to reach the Fizgig tag does it
+    "EPOCH <n>", or as it is when it isn't an epoch number ("step 4064", a
+    LoRA's name). Pass at most one. The badge keeps the default font size for short text; only when it's long enough to reach the Fizgig tag does it
     shrink the font and wrap to multiple lines to avoid colliding."""
-    badge_text = badge if badge is not None else (f"EPOCH {epoch_label}" if epoch_label is not None else None)
+    badge_text = badge if badge is not None else (
+        None if epoch_label is None else f"EPOCH {epoch_label}" if str(epoch_label).isdigit() else str(epoch_label))
     if badge_text is None and not brand:
         return img.convert("RGB")
     base = img.convert("RGBA")

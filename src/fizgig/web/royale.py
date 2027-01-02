@@ -10,6 +10,7 @@ import threading
 
 from fizgig.lora_royale.scan import run_name_for_folder, scan_checkpoints
 from fizgig.utils.image import flatten
+from fizgig.utils.upright import upright
 
 _lock = threading.Lock()
 _like = {"gen": 0, "scores": {}, "ref": "", "best": None}          # the last scoring, for its render generation
@@ -192,7 +193,7 @@ def export(rendered, out_dir, run, fmt="MP4", speed="Normal", pingpong=True, sho
         if like["gen"] != gen or not like["scores"]:
             raise ValueError("Score likeness first - the clip shows each epoch's score beside your subject image.")
         with Image.open(like["ref"]) as ri:
-            ref_img = flatten(ri)
+            ref_img = flatten(upright(ri))       # a phone photo lies on its side with a flag saying so
         scores = {lbl: (float("nan") if like["scores"].get(str(lbl)) is None else like["scores"][str(lbl)])
                   for lbl, _ in images}
         frames = rexport.build_likeness_frames(ref_img, images, scores, speed=speed, pingpong=pingpong, brand=brand,

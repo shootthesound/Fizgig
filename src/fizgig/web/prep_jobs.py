@@ -453,4 +453,4 @@ def stop_masks():
 def _open_rgb(path):
     from PIL import Image
     with Image.open(path) as im:
-        return flatten(im)
+        return flatten(upright(im))
